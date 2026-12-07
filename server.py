@@ -67,6 +67,7 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/notification-moose.svg": ("notification-moose.svg", "image/svg+xml"),
 }
 
 

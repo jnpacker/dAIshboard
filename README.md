@@ -13,6 +13,10 @@ A local, dependency-free dashboard that shows, in one page:
   connect/disconnect events
 
 Notifications are informational only — no links or session commands.
+Use **Enable alerts** in the Notifications panel to allow a browser/Windows
+notification and chime for newly completed sessions. Permission is requested
+by the browser; alerts are enabled for the current page until turned off or
+reloaded.
 
 ## Run
 

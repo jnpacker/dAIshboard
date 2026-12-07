@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <title>Friendly AI moose</title>
+  <rect width="96" height="96" rx="20" fill="#0a0e0c"/>
+  <!-- Broad antlers make the moose silhouette readable at notification size. -->
+  <g fill="none" stroke="#e6a65d" stroke-linecap="round" stroke-linejoin="round" stroke-width="7">
+    <path d="M35 35 26 26 17 25 19 16M26 26 28 15 23 10M61 35 70 26 79 25 77 16M70 26 68 15 73 10"/>
+  </g>
+  <g fill="#e6a65d">
+    <ellipse cx="17" cy="15" rx="5" ry="7"/>
+    <ellipse cx="23" cy="9" rx="5" ry="5"/>
+    <ellipse cx="79" cy="15" rx="5" ry="7"/>
+    <ellipse cx="73" cy="9" rx="5" ry="5"/>
+    <path d="M25 36Q48 25 71 36L75 58Q72 78 48 83Q24 78 21 58Z"/>
+    <path d="M25 45Q12 40 12 50Q14 59 27 57M71 45Q84 40 84 50Q82 59 69 57"/>
+    <ellipse cx="48" cy="66" rx="18" ry="12" fill="#f2c184"/>
+  </g>
+  <g fill="#0a0e0c">
+    <ellipse cx="38" cy="51" rx="3.2" ry="4"/>
+    <ellipse cx="58" cy="51" rx="3.2" ry="4"/>
+    <ellipse cx="48" cy="63" rx="5" ry="3.5"/>
+  </g>
+  <!-- Tiny glowing AI badge on the forehead. -->
+  <rect x="40" y="34" width="16" height="10" rx="3" fill="#102018" stroke="#4ade80" stroke-width="2"/>
+  <path d="M44 39h3l2-2 3 3" fill="none" stroke="#4ade80" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
+</svg>

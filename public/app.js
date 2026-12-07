@@ -9,6 +9,10 @@ const POLL_MS = 2000;
 
 let lastFetchOk = 0;
 let backendOnline = true;
+let alertsEnabled = false;
+let alertAudio = null;
+let completionAlertsInitialized = false;
+const seenCompletionNotes = new Set();
 
 /* ---------- helpers ---------- */
 
@@ -224,6 +228,120 @@ function renderNotifications(notes) {
     .join("");
 }
 
+function isSessionCompletion(note) {
+  return note.kind === "ok" && note.text === "Session completed";
+}
+
+function completionNoteKey(note) {
+  return [note.ts, note.kind, note.text, note.detail].join("|");
+}
+
+function playCompletionChime() {
+  if (!alertsEnabled || !alertAudio || alertAudio.state !== "running") return;
+
+  const start = alertAudio.currentTime;
+  const oscillator = alertAudio.createOscillator();
+  const volume = alertAudio.createGain();
+  oscillator.type = "sine";
+  oscillator.frequency.setValueAtTime(880, start);
+  oscillator.frequency.setValueAtTime(1175, start + 0.14);
+  volume.gain.setValueAtTime(0.0001, start);
+  volume.gain.exponentialRampToValueAtTime(0.12, start + 0.02);
+  volume.gain.setValueAtTime(0.12, start + 0.12);
+  volume.gain.exponentialRampToValueAtTime(0.0001, start + 0.3);
+  oscillator.connect(volume);
+  volume.connect(alertAudio.destination);
+  oscillator.start(start);
+  oscillator.stop(start + 0.31);
+}
+
+function alertForCompletedSession(note) {
+  if (!alertsEnabled) return;
+  const detail = note.detail || "An OpenCode session has completed.";
+  try {
+    const notification = new Notification("Session complete", {
+      body: detail,
+      icon: "/notification-moose.svg",
+      tag: `session-complete-${note.ts}`,
+      silent: true,
+    });
+    notification.onclick = () => window.focus();
+  } catch (err) {
+    // Keep the chime useful even if the browser blocks the desktop notification.
+  }
+  playCompletionChime();
+}
+
+function processCompletionAlerts(notes) {
+  const completions = (notes || []).filter(isSessionCompletion);
+  if (!completionAlertsInitialized) {
+    completions.forEach((note) => seenCompletionNotes.add(completionNoteKey(note)));
+    completionAlertsInitialized = true;
+    return;
+  }
+
+  for (const note of completions) {
+    const key = completionNoteKey(note);
+    if (seenCompletionNotes.has(key)) continue;
+    seenCompletionNotes.add(key);
+    alertForCompletedSession(note);
+  }
+  while (seenCompletionNotes.size > 100) {
+    seenCompletionNotes.delete(seenCompletionNotes.values().next().value);
+  }
+}
+
+function setAlertButton(label, title, disabled = false) {
+  const button = $("session-alerts");
+  button.textContent = label;
+  button.title = title;
+  button.disabled = disabled;
+  button.setAttribute("aria-pressed", String(alertsEnabled));
+}
+
+async function toggleSessionAlerts() {
+  if (alertsEnabled) {
+    alertsEnabled = false;
+    if (alertAudio) {
+      alertAudio.close();
+      alertAudio = null;
+    }
+    setAlertButton("Enable alerts", "Enable a Windows notification and chime for completed sessions");
+    return;
+  }
+
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!("Notification" in window) || !AudioContextClass) {
+    setAlertButton("Alerts unsupported", "This browser does not support desktop notifications or audio alerts", true);
+    return;
+  }
+
+  try {
+    // Start both permission-gated actions directly from the button click.
+    const permissionPromise = Notification.permission === "default"
+      ? Notification.requestPermission()
+      : Promise.resolve(Notification.permission);
+    alertAudio = new AudioContextClass();
+    const resumePromise = alertAudio.resume();
+    const permission = await permissionPromise;
+    await resumePromise;
+    if (permission !== "granted") {
+      alertAudio.close();
+      alertAudio = null;
+      setAlertButton("Alerts blocked", "Allow notifications for this site in your browser settings", true);
+      return;
+    }
+    alertsEnabled = true;
+    setAlertButton("Alerts on", "Click to turn off session completion notifications and chime");
+  } catch (err) {
+    if (alertAudio) {
+      alertAudio.close();
+      alertAudio = null;
+    }
+    setAlertButton("Enable alerts", "Could not enable alerts; check browser notification and audio permissions");
+  }
+}
+
 /* ---------- main loop ---------- */
 
 function render(summary) {
@@ -238,6 +356,7 @@ function render(summary) {
   renderLlama(llm);
   renderSessions(oc);
   renderNotifications(summary.notifications);
+  processCompletionAlerts(summary.notifications);
 }
 
 async function tick() {
@@ -272,3 +391,4 @@ function updateClock() {
 tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
+$("session-alerts").addEventListener("click", toggleSessionAlerts);
