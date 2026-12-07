@@ -349,6 +349,7 @@ li.idle .status { color: var(--dim); }
 
 .notes .icon { flex: none; width: 16px; text-align: center; }
 
+.notes li.question .icon { color: var(--amber); }
 .notes li.warn .icon { color: var(--amber); }
 .notes li.err .icon { color: var(--red); }
 .notes li.ok .icon { color: var(--green); }

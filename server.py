@@ -33,6 +33,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -67,6 +68,7 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/notification-beaver.svg": ("notification-beaver.svg", "image/svg+xml"),
     "/notification-moose.svg": ("notification-moose.svg", "image/svg+xml"),
 }
 
@@ -96,20 +98,38 @@ class State:
             "notifications": [],
         }
         self._last_note = None  # (kind, text, ts) for dedupe
+        self._seen_event_ids = set()
+        self._event_id_order = deque()
 
     def update(self, section: str, payload: dict) -> None:
         with self.lock:
             self.data[section] = payload
 
-    def notify(self, kind: str, text: str, detail: str = "") -> None:
+    def notify(self, kind: str, text: str, detail: str = "", event_id: str = "") -> None:
         ts = now_ms()
         with self.lock:
+            if event_id and event_id in self._seen_event_ids:
+                return
             last = self._last_note
-            if last and last[0] == kind and last[1] == text and ts - last[2] < 3000:
+            if (
+                not event_id
+                and last
+                and last[0] == kind
+                and last[1] == text
+                and ts - last[2] < 3000
+            ):
                 return
             self._last_note = (kind, text, ts)
             notes = self.data["notifications"]
-            notes.append({"ts": ts, "kind": kind, "text": text, "detail": detail})
+            note = {"ts": ts, "kind": kind, "text": text, "detail": detail}
+            if event_id:
+                note["event_id"] = event_id
+                self._seen_event_ids.add(event_id)
+                self._event_id_order.append(event_id)
+                if len(self._event_id_order) > 256:
+                    expired_id = self._event_id_order.popleft()
+                    self._seen_event_ids.discard(expired_id)
+            notes.append(note)
             if len(notes) > MAX_NOTIFICATIONS:
                 del notes[:-MAX_NOTIFICATIONS]
 
@@ -578,6 +598,7 @@ class OpenCodeCollector:
 
 WATCHED_EVENTS = {
     "permission.asked": ("warn", "Permission needed"),
+    "form.created": ("question", "Question needs response"),
     "session.execution.succeeded": ("ok", "Session completed"),
     "session.execution.failed": ("err", "Session failed"),
 }
@@ -614,12 +635,13 @@ def handle_event(state: State, event: dict) -> None:
         return
     kind, text = WATCHED_EVENTS[etype]
     data = event.get("data") or {}
-    session_id = data.get("sessionID") or ""
+    form = (data.get("form") or {}) if etype == "form.created" else {}
+    session_id = form.get("sessionID") or data.get("sessionID") or ""
     title, agent = state.session_label(session_id)
     if title is None:
         title = f"session …{session_id[-6:]}" if session_id else "unknown session"
     detail_bits = [bit for bit in (agent, title) if bit]
-    state.notify(kind, text, " · ".join(detail_bits))
+    state.notify(kind, text, " · ".join(detail_bits), event_id=form.get("id", ""))
 
 
 # --------------------------------------------------------------------------

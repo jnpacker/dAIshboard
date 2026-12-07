@@ -11,8 +11,8 @@ let lastFetchOk = 0;
 let backendOnline = true;
 let alertsEnabled = false;
 let alertAudio = null;
-let completionAlertsInitialized = false;
-const seenCompletionNotes = new Set();
+let attentionAlertsInitialized = false;
+const seenAttentionNotes = new Set();
 
 /* ---------- helpers ---------- */
 
@@ -203,7 +203,9 @@ function renderSessions(oc) {
     .join("");
 }
 
-const NOTE_ICONS = { warn: "⚠", err: "✗", ok: "✓", gpu: "▲", system: "●" };
+const NOTE_ICONS = {
+  warn: "⚠", question: "?", err: "✗", ok: "✓", gpu: "▲", system: "●",
+};
 
 function renderNotifications(notes) {
   const el = $("notes");
@@ -228,12 +230,13 @@ function renderNotifications(notes) {
     .join("");
 }
 
-function isSessionCompletion(note) {
-  return note.kind === "ok" && note.text === "Session completed";
+function isAttentionNote(note) {
+  return (note.kind === "question" && note.text === "Question needs response")
+    || (note.kind === "ok" && note.text === "Session completed");
 }
 
-function completionNoteKey(note) {
-  return [note.ts, note.kind, note.text, note.detail].join("|");
+function attentionNoteKey(note) {
+  return note.event_id || [note.ts, note.kind, note.text, note.detail].join("|");
 }
 
 function playCompletionChime() {
@@ -272,22 +275,55 @@ function alertForCompletedSession(note) {
   playCompletionChime();
 }
 
-function processCompletionAlerts(notes) {
-  const completions = (notes || []).filter(isSessionCompletion);
-  if (!completionAlertsInitialized) {
-    completions.forEach((note) => seenCompletionNotes.add(completionNoteKey(note)));
-    completionAlertsInitialized = true;
+function alertForQuestion(note) {
+  if (!alertsEnabled) return;
+  const detail = note.detail
+    ? `${note.detail} is waiting for your answer.`
+    : "An OpenCode session is waiting for your answer.";
+  try {
+    const notification = new Notification("OpenCode needs you", {
+      body: detail,
+      icon: "/notification-beaver.svg",
+      tag: `question-${note.event_id || note.ts}`,
+      silent: true,
+    });
+    notification.onclick = () => window.focus();
+  } catch (err) {
+    // The spoken alert still helps if the browser blocks desktop notifications.
+  }
+
+  if ("speechSynthesis" in window && "SpeechSynthesisUtterance" in window) {
+    const utterance = new SpeechSynthesisUtterance("Huh?");
+    utterance.rate = 0.9;
+    utterance.pitch = 1.2;
+    utterance.volume = 0.8;
+    utterance.onerror = () => playCompletionChime();
+    window.speechSynthesis.speak(utterance);
+  } else {
+    playCompletionChime();
+  }
+}
+
+function processAttentionAlerts(notes) {
+  const attentionNotes = (notes || []).filter(isAttentionNote);
+  if (!attentionAlertsInitialized) {
+    attentionNotes.forEach((note) => seenAttentionNotes.add(attentionNoteKey(note)));
+    attentionAlertsInitialized = true;
     return;
   }
 
-  for (const note of completions) {
-    const key = completionNoteKey(note);
-    if (seenCompletionNotes.has(key)) continue;
-    seenCompletionNotes.add(key);
-    alertForCompletedSession(note);
+  for (const note of attentionNotes) {
+    const key = attentionNoteKey(note);
+    if (seenAttentionNotes.has(key)) continue;
+    seenAttentionNotes.add(key);
+    if (note.kind === "question") {
+      alertForQuestion(note);
+    } else {
+      alertForCompletedSession(note);
+    }
   }
-  while (seenCompletionNotes.size > 100) {
-    seenCompletionNotes.delete(seenCompletionNotes.values().next().value);
+  while (seenAttentionNotes.size > 100) {
+    seenAttentionNotes.delete(seenAttentionNotes.values().next().value);
   }
 }
 
@@ -302,11 +338,12 @@ function setAlertButton(label, title, disabled = false) {
 async function toggleSessionAlerts() {
   if (alertsEnabled) {
     alertsEnabled = false;
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     if (alertAudio) {
       alertAudio.close();
       alertAudio = null;
     }
-    setAlertButton("Enable alerts", "Enable a Windows notification and chime for completed sessions");
+    setAlertButton("Enable alerts", "Enable beaver notifications and sounds for questions and completed sessions");
     return;
   }
 
@@ -332,7 +369,7 @@ async function toggleSessionAlerts() {
       return;
     }
     alertsEnabled = true;
-    setAlertButton("Alerts on", "Click to turn off session completion notifications and chime");
+    setAlertButton("Alerts on", "Click to turn off question and session completion notifications and sounds");
   } catch (err) {
     if (alertAudio) {
       alertAudio.close();
@@ -356,7 +393,7 @@ function render(summary) {
   renderLlama(llm);
   renderSessions(oc);
   renderNotifications(summary.notifications);
-  processCompletionAlerts(summary.notifications);
+  processAttentionAlerts(summary.notifications);
 }
 
 async function tick() {

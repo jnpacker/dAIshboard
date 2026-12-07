@@ -580,8 +580,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/javascript"))
         self.assertIn("api/summary", body)
-        self.assertIn("processCompletionAlerts", body)
+        self.assertIn("processAttentionAlerts", body)
         self.assertIn("playCompletionChime", body)
+        self.assertIn('SpeechSynthesisUtterance("Huh?")', body)
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))
@@ -597,6 +598,12 @@ class TestDashboardServer(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("image/svg+xml"))
         self.assertIn("Friendly AI moose", body)
+
+    def test_question_notification_icon(self):
+        status, body, ctype = self.get("/notification-beaver.svg")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("image/svg+xml"))
+        self.assertIn("Beaver asking a question", body)
 
     def test_favicon_no_content(self):
         status, body, _ = self.get("/favicon.ico")

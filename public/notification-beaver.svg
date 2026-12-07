@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <title>Beaver asking a question</title>
+  <rect width="96" height="96" rx="20" fill="#0a0e0c"/>
+  <g fill="#a96c42">
+    <ellipse cx="48" cy="48" rx="28" ry="31"/>
+    <ellipse cx="23" cy="53" rx="12" ry="11"/>
+    <ellipse cx="73" cy="53" rx="12" ry="11"/>
+    <ellipse cx="48" cy="70" rx="24" ry="13"/>
+    <path d="M27 77q21-8 42 0l-3 9q-18 10-36 0z"/>
+  </g>
+  <g fill="#d99b68">
+    <ellipse cx="48" cy="62" rx="21" ry="13"/>
+    <ellipse cx="29" cy="25" rx="10" ry="11"/>
+    <ellipse cx="67" cy="25" rx="10" ry="11"/>
+  </g>
+  <g fill="#0a0e0c">
+    <ellipse cx="38" cy="46" rx="3" ry="4"/>
+    <ellipse cx="58" cy="46" rx="3" ry="4"/>
+    <ellipse cx="48" cy="59" rx="5" ry="3.5"/>
+  </g>
+  <path d="M69 10h16v16H69z" fill="#4ade80"/>
+  <path d="M76 13v6m0 4v.5" stroke="#0a0e0c" stroke-linecap="round" stroke-width="3"/>
+</svg>

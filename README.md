@@ -8,15 +8,16 @@ A local, dependency-free dashboard that shows, in one page:
   context usage, from `llama-server`'s `/health`, `/slots`, and `/props`
 - **Agents & sessions** — OpenCode sessions with status (working /
   completed / failed / idle), agent, model, tokens, cost, project
-- **Notifications** — permission requests, session completions and
-  failures (from the OpenCode event stream), GPU VRAM alerts, and
-  connect/disconnect events
+- **Notifications** — permission requests, unanswered OpenCode questions,
+  session completions and failures (from the OpenCode event stream), GPU VRAM
+  alerts, and connect/disconnect events
 
 Notifications are informational only — no links or session commands.
-Use **Enable alerts** in the Notifications panel to allow a browser/Windows
-notification and chime for newly completed sessions. Permission is requested
-by the browser; alerts are enabled for the current page until turned off or
-reloaded.
+Use **Enable alerts** in the Notifications panel to allow browser/Windows
+notifications and sounds for new questions and completed sessions. Questions
+show a beaver notification and speak “Huh?”; completed sessions use the moose
+notification and chime. Permission is requested by the browser; alerts are
+enabled for the current page until turned off or reloaded.
 
 ## Run
 
