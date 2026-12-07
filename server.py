@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+"""Agent & Inference Dashboard.
+
+A dependency-free local dashboard that combines:
+  * OpenCode agent/session/permission state (local OpenCode service API)
+  * llama.cpp inference server state (/health, /slots, /props)
+  * Host hardware: CPU + RAM from /proc, GPUs from nvidia-smi
+
+Run:
+    python3 server.py
+    # then open http://127.0.0.1:7860
+
+Configuration (environment variables):
+    DASH_PORT               dashboard port             (default 7860)
+    DASH_HOST               bind address               (default 127.0.0.1)
+    DASH_POLL               poll interval, seconds     (default 2)
+    LLAMA_URL               llama.cpp server base URL  (default http://127.0.0.1:8080)
+    OPENCODE_SERVICE_JSON   path to opencode service.json
+    OPENCODE_URL            explicit OpenCode server URL (overrides service.json)
+    OPENCODE_PASSWORD       explicit OpenCode password   (overrides service.json)
+
+Python 3.9+, standard library only.
+"""
+
+import base64
+import csv
+import io
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent
+PUBLIC_DIR = BASE_DIR / "public"
+
+DASH_HOST = os.environ.get("DASH_HOST", "127.0.0.1")
+DASH_PORT = int(os.environ.get("DASH_PORT", "7860"))
+POLL_SECONDS = float(os.environ.get("DASH_POLL", "2"))
+
+LLAMA_URL = os.environ.get("LLAMA_URL", "http://127.0.0.1:8080").rstrip("/")
+
+SERVICE_JSON = os.environ.get(
+    "OPENCODE_SERVICE_JSON",
+    str(Path.home() / ".local" / "state" / "opencode" / "service.json"),
+)
+OPENCODE_URL = os.environ.get("OPENCODE_URL", "").rstrip("/")
+OPENCODE_PASSWORD = os.environ.get("OPENCODE_PASSWORD", "")
+
+GPU_VRAM_ALERT_PCT = 90.0
+GPU_ALERT_COOLDOWN_S = 600.0
+MAX_NOTIFICATIONS = 50
+MAX_SESSION_ROWS = 14
+
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def log(msg: str) -> None:
+    print(f"[dashboard] {msg}", flush=True)
+
+
+# --------------------------------------------------------------------------
+# Shared state
+# --------------------------------------------------------------------------
+
+
+class State:
+    """Thread-safe snapshot of all collector sections + notification feed."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.data = {
+            "hardware": {"cpu": {}, "ram": {}, "gpus": [], "gpu_error": None},
+            "llamacpp": {"connected": False},
+            "opencode": {"connected": False},
+            "notifications": [],
+        }
+        self._last_note = None  # (kind, text, ts) for dedupe
+
+    def update(self, section: str, payload: dict) -> None:
+        with self.lock:
+            self.data[section] = payload
+
+    def notify(self, kind: str, text: str, detail: str = "") -> None:
+        ts = now_ms()
+        with self.lock:
+            if self._last_note and self._last_note[0] == kind and self._last_note[1] == text:
+                if ts - self._last_note[2] < 3000:
+                    return
+            self._last_note = (kind, text, ts)
+            notes = self.data["notifications"]
+            notes.append({"ts": ts, "kind": kind, "text": text, "detail": detail})
+            if len(notes) > MAX_NOTIFICATIONS:
+                del notes[:-MAX_NOTIFICATIONS]
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return json.loads(json.dumps(self.data))
+
+    def session_label(self, session_id: str):
+        """Best-effort (title, agent) lookup for a session id."""
+        with self.lock:
+            for row in self.data.get("opencode", {}).get("sessions", []):
+                if row.get("id") == session_id:
+                    return row.get("title", ""), row.get("agent", "")
+        return None, None
+
+
+# --------------------------------------------------------------------------
+# Small HTTP helper
+# --------------------------------------------------------------------------
+
+
+def http_json(url: str, password: str = "", timeout: float = 3.0):
+    req = urllib.request.Request(url)
+    if password:
+        token = base64.b64encode(f"opencode:{password}".encode()).decode()
+        req.add_header("Authorization", f"Basic {token}")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def unwrap(payload):
+    """OpenCode endpoints return bare values or {location?, data, cursor?} wrappers."""
+    if isinstance(payload, dict) and "data" in payload:
+        return payload["data"]
+    return payload
+
+
+# --------------------------------------------------------------------------
+# Hardware collector (CPU, RAM, GPUs)
+# --------------------------------------------------------------------------
+
+
+def find_nvidia_smi():
+    found = shutil.which("nvidia-smi")
+    if found:
+        return found
+    for candidate in (
+        "/usr/lib/wsl/lib/nvidia-smi",
+        "/usr/bin/nvidia-smi",
+        "/usr/local/cuda/bin/nvidia-smi",
+    ):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+NVIDIA_SMI = find_nvidia_smi()
+GPU_QUERY = ",".join(
+    [
+        "index",
+        "name",
+        "utilization.gpu",
+        "utilization.memory",
+        "memory.used",
+        "memory.total",
+        "temperature.gpu",
+        "power.draw",
+    ]
+)
+
+
+class HardwareCollector:
+    def __init__(self, state: State) -> None:
+        self.state = state
+        self.cpu_prev = None  # (idle, total)
+        self.gpu_last_alert = {}  # index -> ts
+
+    def _cpu_percent(self) -> float:
+        with open("/proc/stat") as fh:
+            parts = fh.readline().split()[1:]
+        vals = [int(x) for x in parts]
+        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+        total = sum(vals)
+        pct = 0.0
+        if self.cpu_prev and total > self.cpu_prev[1]:
+            d_idle = idle - self.cpu_prev[0]
+            d_total = total - self.cpu_prev[1]
+            if d_total > 0:
+                pct = 100.0 * (1.0 - d_idle / d_total)
+        self.cpu_prev = (idle, total)
+        return max(0.0, min(100.0, pct))
+
+    @staticmethod
+    def _loadavg() -> float:
+        try:
+            with open("/proc/loadavg") as fh:
+                return float(fh.read().split()[0])
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def _ram():
+        info = {}
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                info[key] = int(rest.strip().split()[0])  # kB
+        total = info.get("MemTotal", 0)
+        avail = info.get("MemAvailable", info.get("MemFree", 0))
+        used = max(0, total - avail)
+        return {
+            "total_mb": total // 1024,
+            "used_mb": used // 1024,
+            "percent": round(100.0 * used / total, 1) if total else 0.0,
+        }
+
+    def _gpus(self):
+        if not NVIDIA_SMI:
+            return [], "nvidia-smi not found"
+        try:
+            proc = subprocess.run(
+                [NVIDIA_SMI, f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+        except Exception as exc:
+            return [], f"nvidia-smi failed: {exc}"
+        if proc.returncode != 0:
+            return [], "nvidia-smi failed"
+
+        def num(value):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+
+        gpus = []
+        for row in csv.reader(io.StringIO(proc.stdout)):
+            if len(row) < 8:
+                continue
+            cells = [c.strip() for c in row]
+            mem_total = num(cells[5])
+            mem_used = num(cells[4])
+            gpus.append(
+                {
+                    "index": int(num(cells[0]) or 0),
+                    "name": cells[1],
+                    "util": num(cells[2]),
+                    "mem_util": num(cells[3]),
+                    "mem_used_mb": mem_used,
+                    "mem_total_mb": mem_total,
+                    "mem_percent": round(100.0 * mem_used / mem_total, 1)
+                    if mem_used is not None and mem_total
+                    else None,
+                    "temp_c": num(cells[6]),
+                    "power_w": num(cells[7]),
+                }
+            )
+        return gpus, None
+
+    def _check_gpu_alerts(self, gpus) -> None:
+        ts = now_ms()
+        for gpu in gpus:
+            idx = gpu["index"]
+            pct = gpu.get("mem_percent")
+            if pct is None or pct < GPU_VRAM_ALERT_PCT:
+                continue
+            if ts - self.gpu_last_alert.get(idx, 0) < GPU_ALERT_COOLDOWN_S * 1000:
+                continue
+            self.gpu_last_alert[idx] = ts
+            self.state.notify(
+                "gpu",
+                f"GPU {idx} VRAM above {GPU_VRAM_ALERT_PCT:.0f}%",
+                f"{gpu['mem_used_mb']:.0f} / {gpu['mem_total_mb']:.0f} MiB "
+                f"({pct:.0f}%) · {gpu['name']}",
+            )
+
+    def collect(self) -> None:
+        cpu = {"percent": round(self._cpu_percent(), 1), "cores": os.cpu_count(), "load1": self._loadavg()}
+        gpus, gpu_error = self._gpus()
+        self._check_gpu_alerts(gpus)
+        self.state.update(
+            "hardware",
+            {"cpu": cpu, "ram": self._ram(), "gpus": gpus, "gpu_error": gpu_error, "ts": now_ms()},
+        )
+
+
+# --------------------------------------------------------------------------
+# llama.cpp collector
+# --------------------------------------------------------------------------
+
+
+class LlamaCollector:
+    def __init__(self, state: State) -> None:
+        self.state = state
+        self.prev_totals = None  # (ts, prompt, gen)
+        self.ema_prompt = 0.0
+        self.ema_gen = 0.0
+        self.props = {}
+        self.props_ts = 0.0
+        self.was_connected = None
+
+    def _fetch_props(self, now: float) -> None:
+        if now - self.props_ts < 20:
+            return
+        try:
+            self.props = http_json(f"{LLAMA_URL}/props", timeout=4)
+            self.props_ts = now
+        except Exception:
+            self.props_ts = now  # retry later, keep old values
+
+    def collect(self) -> None:
+        now = time.time()
+        try:
+            health = http_json(f"{LLAMA_URL}/health", timeout=3)
+            slots = http_json(f"{LLAMA_URL}/slots", timeout=3)
+            if not isinstance(slots, list):
+                slots = []
+        except Exception as exc:
+            self.state.update(
+                "llamacpp",
+                {"connected": False, "error": str(exc), "url": LLAMA_URL, "ts": now_ms()},
+            )
+            self._maybe_notify(False)
+            self.prev_totals = None
+            return
+
+        self._fetch_props(now)
+
+        prompt_total = sum(s.get("n_prompt_tokens_processed") or 0 for s in slots)
+        decoded_total = sum(
+            sum(seg.get("n_decoded") or 0 for seg in (s.get("next_token") or [])) for s in slots
+        )
+        cached_total = sum(s.get("n_prompt_tokens_cache") or 0 for s in slots)
+        ctx_total = sum(s.get("n_ctx") or 0 for s in slots)
+        processing = sum(1 for s in slots if s.get("is_processing"))
+
+        if self.prev_totals:
+            dt = max(0.001, now - self.prev_totals[0])
+            rate_p = max(0.0, prompt_total - self.prev_totals[1]) / dt
+            rate_g = max(0.0, decoded_total - self.prev_totals[2]) / dt
+        else:
+            rate_p = rate_g = 0.0
+        self.ema_prompt = rate_p if not self.prev_totals else 0.6 * self.ema_prompt + 0.4 * rate_p
+        self.ema_gen = rate_g if not self.prev_totals else 0.6 * self.ema_gen + 0.4 * rate_g
+        self.prev_totals = (now, prompt_total, decoded_total)
+
+        props = self.props or {}
+        model_path = props.get("model_path") or ""
+        sleeping = bool(props.get("is_sleeping"))
+
+        self.state.update(
+            "llamacpp",
+            {
+                "connected": True,
+                "status": health.get("status", "unknown") if isinstance(health, dict) else "ok",
+                "sleeping": sleeping,
+                "model": os.path.basename(model_path) if model_path else None,
+                "alias": props.get("model_alias"),
+                "build": props.get("build_info"),
+                "slots_total": len(slots),
+                "slots_processing": processing,
+                "prompt_tok_s": round(self.ema_prompt, 1),
+                "gen_tok_s": round(self.ema_gen, 1),
+                "ctx_used": prompt_total + decoded_total,
+                "ctx_total": ctx_total,
+                "cached_tokens": cached_total,
+                "url": LLAMA_URL,
+                "ts": now_ms(),
+            },
+        )
+        self._maybe_notify(True)
+
+    def _maybe_notify(self, connected: bool) -> None:
+        if self.was_connected is None:
+            self.was_connected = connected
+            return
+        if connected != self.was_connected:
+            self.was_connected = connected
+            if connected:
+                self.state.notify("system", "llama.cpp connected", LLAMA_URL)
+            else:
+                self.state.notify("warn", "llama.cpp disconnected", LLAMA_URL)
+
+
+# --------------------------------------------------------------------------
+# OpenCode collector
+# --------------------------------------------------------------------------
+
+
+def opencode_auth():
+    """Return (url, password) for the local OpenCode service."""
+    if OPENCODE_URL and OPENCODE_PASSWORD:
+        return OPENCODE_URL, OPENCODE_PASSWORD
+    try:
+        with open(SERVICE_JSON) as fh:
+            doc = json.load(fh)
+        url = OPENCODE_URL or doc.get("url", "")
+        password = OPENCODE_PASSWORD or doc.get("password", "")
+        if url and password:
+            return url.rstrip("/"), password
+    except Exception:
+        pass
+    return "", ""
+
+
+class OpenCodeCollector:
+    def __init__(self, state: State) -> None:
+        self.state = state
+        self.was_connected = None
+
+    def collect(self) -> None:
+        url, password = opencode_auth()
+        if not url:
+            self.state.update(
+                "opencode",
+                {
+                    "connected": False,
+                    "error": "OpenCode service not found "
+                    f"(looked for {SERVICE_JSON}; set OPENCODE_URL/OPENCODE_PASSWORD to override)",
+                    "sessions": [],
+                    "pending_permissions": 0,
+                    "ts": now_ms(),
+                },
+            )
+            self._maybe_notify(False)
+            return
+        try:
+            info = http_json(f"{url}/api/info", password, timeout=4)
+            sessions = unwrap(http_json(f"{url}/api/session", password, timeout=6))
+            active = unwrap(http_json(f"{url}/api/session/active", password, timeout=4)) or {}
+            agents = unwrap(http_json(f"{url}/api/agent", password, timeout=4)) or []
+            perms = unwrap(http_json(f"{url}/api/permission/request", password, timeout=4)) or []
+        except Exception as exc:
+            self.state.update(
+                "opencode",
+                {"connected": False, "error": str(exc), "sessions": [], "pending_permissions": 0, "ts": now_ms()},
+            )
+            self._maybe_notify(False)
+            return
+
+        if isinstance(sessions, dict):
+            sessions = list(sessions.values())
+        sessions = [s for s in sessions if isinstance(s, dict)]
+        sessions.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
+
+        agent_names = {}
+        for agent in agents:
+            if isinstance(agent, dict) and agent.get("id"):
+                agent_names[agent["id"]] = agent.get("name") or agent["id"]
+
+        rows = []
+        for sess in sessions:
+            if sess.get("parentID"):
+                continue  # top-level sessions only (skip subagent children)
+            sid = sess.get("id", "")
+            if sid in active:
+                status = "working"
+            elif sess.get("outcome") == "failed":
+                status = "failed"
+            elif sess.get("outcome"):
+                status = "completed"
+            else:
+                status = "idle"
+            toks = sess.get("tokens") or {}
+            model = (sess.get("model") or {}).get("id") or ""
+            model_short = model.rsplit("/", 1)[-1] if model else ""
+            directory = ((sess.get("location") or {}).get("directory") or "").rstrip("/")
+            rows.append(
+                {
+                    "id": sid,
+                    "title": sess.get("title") or "(untitled)",
+                    "agent": agent_names.get(sess.get("agent"), sess.get("agent") or ""),
+                    "model": model_short,
+                    "status": status,
+                    "updated": (sess.get("time") or {}).get("updated") or 0,
+                    "tokens_in": (toks.get("input") or 0) + (toks.get("reasoning") or 0),
+                    "tokens_out": toks.get("output") or 0,
+                    "cost": sess.get("cost") or 0.0,
+                    "directory": os.path.basename(directory) or directory,
+                }
+            )
+            if len(rows) >= MAX_SESSION_ROWS:
+                break
+
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "version": info.get("version"),
+                "hostname": info.get("hostname"),
+                "url": url,
+                "sessions": rows,
+                "agents": agent_names,
+                "pending_permissions": len(perms) if isinstance(perms, list) else 0,
+                "ts": now_ms(),
+            },
+        )
+        self._maybe_notify(True)
+
+    def _maybe_notify(self, connected: bool) -> None:
+        if self.was_connected is None:
+            self.was_connected = connected
+            return
+        if connected != self.was_connected:
+            self.was_connected = connected
+            if connected:
+                self.state.notify("system", "OpenCode connected")
+            else:
+                self.state.notify("warn", "OpenCode disconnected")
+
+
+# --------------------------------------------------------------------------
+# OpenCode event listener (SSE -> notifications)
+# --------------------------------------------------------------------------
+
+WATCHED_EVENTS = {
+    "permission.asked": ("warn", "Permission needed"),
+    "session.execution.succeeded": ("ok", "Session completed"),
+    "session.execution.failed": ("err", "Session failed"),
+}
+
+
+def event_listener(state: State) -> None:
+    while True:
+        url, password = opencode_auth()
+        if not url:
+            time.sleep(5)
+            continue
+        try:
+            req = urllib.request.Request(f"{url}/api/event")
+            req.add_header("Accept", "text/event-stream")
+            token = base64.b64encode(f"opencode:{password}".encode()).decode()
+            req.add_header("Authorization", f"Basic {token}")
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue  # skip heartbeats/comments
+                    try:
+                        event = json.loads(line[5:].strip())
+                    except json.JSONDecodeError:
+                        continue
+                    handle_event(state, event)
+        except Exception:
+            time.sleep(5)
+
+
+def handle_event(state: State, event: dict) -> None:
+    etype = event.get("type", "")
+    if etype not in WATCHED_EVENTS:
+        return
+    kind, text = WATCHED_EVENTS[etype]
+    data = event.get("data") or {}
+    session_id = data.get("sessionID") or ""
+    title, agent = state.session_label(session_id)
+    if title is None:
+        title = f"session …{session_id[-6:]}" if session_id else "unknown session"
+    detail_bits = [bit for bit in (agent, title) if bit]
+    state.notify(kind, text, " · ".join(detail_bits))
+
+
+# --------------------------------------------------------------------------
+# HTTP server
+# --------------------------------------------------------------------------
+
+
+def make_handler(state: State):
+    class DashboardHandler(BaseHTTPRequestHandler):
+        server_version = "AgentDashboard/1.0"
+
+        def log_message(self, *args):  # noqa: N802 - stdlib signature
+            pass
+
+        def _send(self, code: int, body: bytes, ctype: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802 - stdlib signature
+            path = self.path.split("?", 1)[0]
+            if path == "/api/summary":
+                body = json.dumps(state.snapshot()).encode()
+                self._send(200, body, "application/json; charset=utf-8")
+                return
+            if path == "/favicon.ico":
+                self._send(204, b"", "text/plain")
+                return
+            entry = STATIC_FILES.get(path)
+            if entry:
+                try:
+                    body = (PUBLIC_DIR / entry[0]).read_bytes()
+                    self._send(200, body, entry[1])
+                except FileNotFoundError:
+                    self._send(404, b"missing asset", "text/plain")
+                return
+            self._send(404, b"not found", "text/plain")
+
+    return DashboardHandler
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+
+
+def run_loop(interval: float, fn) -> None:
+    while True:
+        started = time.time()
+        try:
+            fn()
+        except Exception as exc:  # keep collectors alive
+            log(f"{getattr(fn, '__name__', fn)} error: {exc}")
+        remaining = interval - (time.time() - started)
+        if remaining > 0:
+            time.sleep(remaining)
+
+
+def main() -> None:
+    state = State()
+    state.notify("system", "Dashboard started", f"llama.cpp: {LLAMA_URL}")
+
+    hardware = HardwareCollector(state)
+    llama = LlamaCollector(state)
+    opencode = OpenCodeCollector(state)
+
+    threads = [
+        threading.Thread(target=run_loop, args=(POLL_SECONDS, hardware.collect), daemon=True),
+        threading.Thread(target=run_loop, args=(POLL_SECONDS, llama.collect), daemon=True),
+        threading.Thread(target=run_loop, args=(POLL_SECONDS, opencode.collect), daemon=True),
+        threading.Thread(target=event_listener, args=(state,), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+
+    server = ThreadingHTTPServer((DASH_HOST, DASH_PORT), make_handler(state))
+    log(f"serving http://{DASH_HOST}:{DASH_PORT}  (llama.cpp: {LLAMA_URL})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log("stopped")
+
+
+if __name__ == "__main__":
+    main()

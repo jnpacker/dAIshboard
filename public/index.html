@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent &amp; Inference Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Agent &amp; Inference Dashboard</h1>
+      <div class="pills">
+        <span class="pill" id="pill-opencode"><span class="dot"></span><span class="label">OpenCode</span></span>
+        <span class="pill" id="pill-llama"><span class="dot"></span><span class="label">llama.cpp</span></span>
+        <span class="pill" id="pill-updated"><span class="label">—</span></span>
+      </div>
+    </header>
+
+    <section class="panel">
+      <h2>Hardware</h2>
+      <div id="hw"></div>
+    </section>
+
+    <section class="panel">
+      <h2>llama.cpp</h2>
+      <div id="llm"></div>
+    </section>
+
+    <div class="cols">
+      <section class="panel">
+        <h2>Agents &amp; Sessions <span class="count" id="agent-count"></span></h2>
+        <ul class="sessions" id="sessions"></ul>
+      </section>
+      <section class="panel">
+        <h2>Notifications</h2>
+        <ul class="notes" id="notes"></ul>
+      </section>
+    </div>
+
+    <footer>local dashboard · no data leaves this machine</footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

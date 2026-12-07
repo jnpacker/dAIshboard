@@ -1,0 +1,278 @@
+/* Agent & Inference Dashboard — frontend.
+ * Polls /api/summary every 2s and renders hardware, llama.cpp,
+ * OpenCode sessions, and notifications. Vanilla JS, no dependencies.
+ */
+
+"use strict";
+
+const POLL_MS = 2000;
+
+let lastFetchOk = 0;
+let backendOnline = true;
+
+/* ---------- helpers ---------- */
+
+const $ = (id) => document.getElementById(id);
+
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+
+const fmtTok = (n) => {
+  if (n == null) return "—";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + "k";
+  return String(n);
+};
+
+const fmtNum = (n, digits = 0) =>
+  n == null || Number.isNaN(n) ? "—" : Number(n).toFixed(digits);
+
+const fmtGB = (mb) => (mb / 1024).toFixed(mb / 1024 >= 10 ? 0 : 1);
+
+const ago = (ts) => {
+  if (!ts) return "—";
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 5) return "now";
+  if (s < 60) return Math.floor(s) + "s ago";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+};
+
+const levelClass = (pct) => (pct == null ? "" : pct >= 90 ? "hot" : pct >= 75 ? "warn" : "");
+
+const bar = (pct) => {
+  const width = pct == null ? 0 : Math.min(100, Math.max(0, pct));
+  return `<div class="track"><div class="fill ${levelClass(pct)}" style="width:${width}%"></div></div>`;
+};
+
+const setPill = (id, ok, label, offlineText) => {
+  const el = $(id);
+  el.classList.toggle("ok", ok);
+  el.classList.toggle("err", !ok);
+  el.querySelector(".label").textContent = ok ? label : (offlineText || label + " offline");
+};
+
+/* ---------- renderers ---------- */
+
+function renderHardware(hw) {
+  const parts = [];
+
+  const cpu = hw.cpu || {};
+  const cpuPct = cpu.percent;
+  parts.push(`
+    <div class="row">
+      <div class="row-label">CPU</div>
+      <div class="row-main">
+        <div class="barline">
+          <span class="val">${fmtNum(cpuPct, 1)}%</span>
+          ${bar(cpuPct)}
+          <span class="meta">${cpu.cores || "?"} cores · load ${fmtNum(cpu.load1, 2)}</span>
+        </div>
+      </div>
+    </div>`);
+
+  const ram = hw.ram || {};
+  parts.push(`
+    <div class="row">
+      <div class="row-label">RAM</div>
+      <div class="row-main">
+        <div class="barline">
+          <span class="val">${fmtGB(ram.used_mb)} / ${fmtGB(ram.total_mb)} GB</span>
+          ${bar(ram.percent)}
+          <span class="meta">${fmtNum(ram.percent, 0)}%</span>
+        </div>
+      </div>
+    </div>`);
+
+  const gpus = hw.gpus || [];
+  const gpuCount = Math.max(gpus.length, 2); // always show GPU 0 and GPU 1
+  for (let i = 0; i < gpuCount; i++) {
+    const gpu = gpus[i];
+    if (!gpu) {
+      const reason = hw.gpu_error ? ` — ${esc(hw.gpu_error)}` : "";
+      parts.push(`
+        <div class="row na">
+          <div class="row-label">GPU ${i}</div>
+          <div class="row-main">Unavailable${reason}</div>
+        </div>`);
+      continue;
+    }
+    const util = gpu.util;
+    const memPct = gpu.mem_percent;
+    const metaBits = [];
+    if (gpu.temp_c != null) metaBits.push(`${fmtNum(gpu.temp_c)}°C`);
+    if (gpu.power_w != null) metaBits.push(`${fmtNum(gpu.power_w)} W`);
+    parts.push(`
+      <div class="row">
+        <div class="row-label">GPU ${gpu.index}</div>
+        <div class="row-main">
+          <div class="gpu-name">${esc(gpu.name)}</div>
+          <div class="barline">
+            <span class="val">${fmtNum(util)}% util</span>
+            ${bar(util)}
+            <span class="meta">${metaBits.join(" · ")}</span>
+          </div>
+          <div class="barline">
+            <span class="val">VRAM ${fmtGB(gpu.mem_used_mb)} / ${fmtGB(gpu.mem_total_mb)} GB</span>
+            ${bar(memPct)}
+            <span class="meta">${fmtNum(memPct)}%</span>
+          </div>
+        </div>
+      </div>`);
+  }
+  $("hw").innerHTML = parts.join("");
+}
+
+function renderLlama(llm) {
+  const el = $("llm");
+  if (!llm || !llm.connected) {
+    const url = llm && llm.url ? llm.url : "";
+    el.innerHTML =
+      `<div class="offline">llama.cpp unreachable` +
+      (url ? ` at <span class="url">${esc(url)}</span>` : "") +
+      `</div>`;
+    return;
+  }
+
+  const ctxPct = llm.ctx_total ? (100.0 * llm.ctx_used) / llm.ctx_total : null;
+  const alias = llm.alias || "";
+  const model = llm.model || "";
+  const stat = (k, v, sub, extra) => `
+    <div class="stat"${extra ? ' style="grid-column:1/-1"' : ""}>
+      <div class="k">${k}</div>
+      <div class="v" title="${esc(v)}">${esc(v)}</div>
+      ${sub ? `<div class="sub" title="${esc(sub)}">${esc(sub)}</div>` : ""}
+      ${extra || ""}
+    </div>`;
+
+  const status = llm.sleeping ? "sleeping" : llm.status || "ok";
+  el.innerHTML = `
+    <div class="llm-grid">
+      ${stat("Model", alias || model || "—", model && alias ? model : (llm.build || ""))}
+      ${stat("Slots", `${llm.slots_processing} / ${llm.slots_total}`, "processing")}
+      ${stat("Prompt", fmtNum(llm.prompt_tok_s, 1), "tok/s")}
+      ${stat("Output", fmtNum(llm.gen_tok_s, 1), "tok/s")}
+      ${stat(
+        "Context",
+        `${fmtTok(llm.ctx_used)} / ${fmtTok(llm.ctx_total)} tokens`,
+        `cached ${fmtTok(llm.cached_tokens)} · ${fmtNum(ctxPct)}%`,
+        bar(ctxPct)
+      )}
+      ${stat("Status", status, llm.sleeping ? "server idle-sleeping" : "")}
+    </div>`;
+}
+
+function renderSessions(oc) {
+  const el = $("sessions");
+  const countEl = $("agent-count");
+  const pending = oc && oc.pending_permissions ? oc.pending_permissions : 0;
+  countEl.textContent = pending ? `· ${pending} permission${pending > 1 ? "s" : ""} pending` : "";
+
+  const rows = (oc && oc.sessions) || [];
+  if (!rows.length) {
+    const reason = oc && oc.error ? ` — ${oc.error}` : "";
+    el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions${esc(reason)}</div></li>`;
+    return;
+  }
+
+  el.innerHTML = rows
+    .map((s) => {
+      const status = s.status || "idle";
+      const bits = [
+        `${fmtTok(s.tokens_in)} in`,
+        `${fmtTok(s.tokens_out)} out`,
+        s.cost ? "$" + s.cost.toFixed(2) : "",
+        s.directory ? s.directory : "",
+      ].filter(Boolean);
+      return `
+        <li class="${status}">
+          <div class="line1">
+            <span class="sdot"></span>
+            <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>
+            <span class="agent">${esc(s.agent || "")}</span>
+            <span class="model">${esc(s.model || "")}</span>
+            <span class="ago">${ago(s.updated)}</span>
+          </div>
+          <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
+          <div class="sess-meta">${bits.map(esc).join(" · ")}</div>
+        </li>`;
+    })
+    .join("");
+}
+
+const NOTE_ICONS = { warn: "⚠", err: "✗", ok: "✓", gpu: "▲", system: "●" };
+
+function renderNotifications(notes) {
+  const el = $("notes");
+  const items = (notes || []).slice(-20).reverse();
+  if (!items.length) {
+    el.innerHTML = `<li class="empty">Nothing yet — events will appear here.</li>`;
+    return;
+  }
+  el.innerHTML = items
+    .map((n) => {
+      const icon = NOTE_ICONS[n.kind] || "·";
+      const meta = [n.detail, ago(n.ts)].filter(Boolean).map(esc).join(" · ");
+      return `
+        <li class="${esc(n.kind)}">
+          <span class="icon">${icon}</span>
+          <div style="min-width:0">
+            <div class="ntext">${esc(n.text)}</div>
+            ${meta ? `<div class="nmeta">${meta}</div>` : ""}
+          </div>
+        </li>`;
+    })
+    .join("");
+}
+
+/* ---------- main loop ---------- */
+
+function render(summary) {
+  const hw = summary.hardware || {};
+  const llm = summary.llamacpp || {};
+  const oc = summary.opencode || {};
+
+  setPill("pill-opencode", !!oc.connected, "OpenCode");
+  setPill("pill-llama", !!llm.connected, "llama.cpp");
+
+  renderHardware(hw);
+  renderLlama(llm);
+  renderSessions(oc);
+  renderNotifications(summary.notifications);
+}
+
+async function tick() {
+  try {
+    const resp = await fetch("/api/summary", { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    render(await resp.json());
+    lastFetchOk = Date.now();
+    backendOnline = true;
+  } catch (err) {
+    backendOnline = false;
+  }
+}
+
+function updateClock() {
+  const el = $("pill-updated");
+  el.classList.remove("ok", "err");
+  if (!backendOnline) {
+    el.classList.add("err");
+    el.querySelector(".label").textContent = "backend offline";
+    return;
+  }
+  if (!lastFetchOk) {
+    el.classList.add("ok");
+    el.querySelector(".label").textContent = "connecting…";
+    return;
+  }
+  el.classList.add("ok");
+  el.querySelector(".label").textContent = `updated ${ago(lastFetchOk)}`;
+}
+
+tick();
+setInterval(tick, POLL_MS);
+setInterval(updateClock, 1000);

@@ -1,0 +1,66 @@
+# Agent & Inference Dashboard
+
+A local, dependency-free dashboard that shows, in one page:
+
+- **Hardware** — CPU utilization, RAM, and per-GPU utilization / VRAM
+  (GPU 0, GPU 1, …) via `nvidia-smi`
+- **llama.cpp** — model, slot activity, prompt/output token rates,
+  context usage, from `llama-server`'s `/health`, `/slots`, and `/props`
+- **Agents & sessions** — OpenCode sessions with status (working /
+  completed / failed / idle), agent, model, tokens, cost, project
+- **Notifications** — permission requests, session completions and
+  failures (from the OpenCode event stream), GPU VRAM alerts, and
+  connect/disconnect events
+
+Notifications are informational only — no links or session commands.
+
+## Run
+
+```sh
+python3 server.py
+# open http://127.0.0.1:7860
+```
+
+Python 3.9+ standard library only; no packages to install.
+
+## Configuration (environment variables)
+
+| Variable                | Default                          | Meaning                          |
+| ----------------------- | -------------------------------- | -------------------------------- |
+| `DASH_PORT`             | `7860`                           | Dashboard HTTP port              |
+| `DASH_HOST`             | `127.0.0.1`                      | Bind address                     |
+| `DASH_POLL`             | `2`                              | Collector poll interval (seconds)|
+| `LLAMA_URL`             | `http://127.0.0.1:8080`          | llama.cpp server base URL        |
+| `OPENCODE_SERVICE_JSON` | `~/.local/state/opencode/service.json` | OpenCode service registration |
+| `OPENCODE_URL`          | _(unset)_                        | Explicit OpenCode server URL     |
+| `OPENCODE_PASSWORD`     | _(unset)_                        | Explicit OpenCode password       |
+
+The OpenCode service URL and password are read from the local service
+registration file (`opencode service status` shows the URL); the
+`OPENCODE_*` variables override that when the dashboard runs on another
+machine.
+
+## Data sources
+
+| Source        | Endpoints / files                                                     |
+| ------------- | --------------------------------------------------------------------- |
+| OpenCode      | `GET /api/info`, `/api/session`, `/api/session/active`, `/api/agent`, `/api/permission/request`, SSE `/api/event` |
+| llama.cpp     | `GET /health`, `GET /slots`, `GET /props` (no `--metrics` needed)     |
+| CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
+| GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
+
+The dashboard itself serves one endpoint: `GET /api/summary` (JSON
+snapshot of everything the collectors gathered).
+
+## Notes & limitations
+
+- **Hardware metrics are device-wide.** When several agents share the
+  machine, utilization cannot be attributed to a single session.
+- **WSL:** CPU/RAM reflect the WSL VM, not the Windows host. GPU
+  numbers come from `nvidia-smi` and reflect the real device.
+- **GPU count:** every discovered GPU gets a card; if only one GPU is
+  found, GPU 1 is shown as *Unavailable*.
+- Token rates are computed by diffing `/slots` counters between polls
+  (smoothed); enabling `--metrics` on `llama-server` is not required.
+- Everything stays on localhost; the server binds `127.0.0.1` by
+  default.
