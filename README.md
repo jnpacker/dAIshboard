@@ -23,6 +23,21 @@ python3 server.py
 
 Python 3.9+ standard library only; no packages to install.
 
+## Verification
+
+```sh
+make check    # lint + build + tests (everything below)
+make lint     # ruff check + format check, plus esprima JS syntax check
+make build    # byte-compilation of all Python sources
+make test     # 32 unit/runtime tests (loopback only, no external network)
+```
+
+The test suite covers the parsing helpers, notification pipeline
+(including a reasoning-content leak check), session row building, both
+collectors against fake llama.cpp/OpenCode HTTP services, and the
+dashboard's own HTTP server. The JavaScript syntax check needs esprima
+once: `make setup` (installs to the user site — no Node required).
+
 ## Configuration (environment variables)
 
 | Variable                | Default                          | Meaning                          |

@@ -102,9 +102,9 @@ class State:
     def notify(self, kind: str, text: str, detail: str = "") -> None:
         ts = now_ms()
         with self.lock:
-            if self._last_note and self._last_note[0] == kind and self._last_note[1] == text:
-                if ts - self._last_note[2] < 3000:
-                    return
+            last = self._last_note
+            if last and last[0] == kind and last[1] == text and ts - last[2] < 3000:
+                return
             self._last_note = (kind, text, ts)
             notes = self.data["notifications"]
             notes.append({"ts": ts, "kind": kind, "text": text, "detail": detail})
@@ -145,6 +145,10 @@ def unwrap(payload):
     return payload
 
 
+# Retryable failures treated by collectors as "remote endpoint unavailable".
+NETWORK_ERRORS = (urllib.error.URLError, OSError, ValueError, TimeoutError)
+
+
 # --------------------------------------------------------------------------
 # Hardware collector (CPU, RAM, GPUs)
 # --------------------------------------------------------------------------
@@ -165,18 +169,82 @@ def find_nvidia_smi():
 
 
 NVIDIA_SMI = find_nvidia_smi()
-GPU_QUERY = ",".join(
-    [
-        "index",
-        "name",
-        "utilization.gpu",
-        "utilization.memory",
-        "memory.used",
-        "memory.total",
-        "temperature.gpu",
-        "power.draw",
-    ]
+GPU_QUERY = (
+    "index,name,utilization.gpu,utilization.memory,"
+    "memory.used,memory.total,temperature.gpu,power.draw"
 )
+
+
+def read_proc_stat():
+    """Return (idle_ticks, total_ticks) from the aggregate /proc/stat line."""
+    with open("/proc/stat") as fh:
+        parts = fh.readline().split()[1:]
+    vals = [int(x) for x in parts]
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    return idle, sum(vals)
+
+
+def cpu_delta_percent(prev, cur):
+    """CPU utilization between two (idle, total) samples, clamped to 0..100."""
+    if not prev or cur[1] <= prev[1]:
+        return 0.0
+    d_idle = cur[0] - prev[0]
+    d_total = cur[1] - prev[1]
+    if d_total <= 0:
+        return 0.0
+    return max(0.0, min(100.0, 100.0 * (1.0 - d_idle / d_total)))
+
+
+def parse_meminfo(text):
+    """Parse /proc/meminfo content into {total_mb, used_mb, percent}."""
+    info = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.strip().split()
+        if key and fields:
+            info[key] = int(fields[0])  # kB
+    total = info.get("MemTotal", 0)
+    avail = info.get("MemAvailable", info.get("MemFree", 0))
+    used = max(0, total - avail)
+    return {
+        "total_mb": total // 1024,
+        "used_mb": used // 1024,
+        "percent": round(100.0 * used / total, 1) if total else 0.0,
+    }
+
+
+def parse_nvidia_smi_output(text):
+    """Parse `nvidia-smi --query-gpu ... --format=csv,noheader,nounits` output."""
+
+    def num(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    gpus = []
+    for row in csv.reader(io.StringIO(text)):
+        if len(row) < 8:
+            continue
+        cells = [c.strip() for c in row]
+        mem_total = num(cells[5])
+        mem_used = num(cells[4])
+        gpus.append(
+            {
+                "index": int(num(cells[0]) or 0),
+                "name": cells[1],
+                "util": num(cells[2]),
+                "mem_util": num(cells[3]),
+                "mem_used_mb": mem_used,
+                "mem_total_mb": mem_total,
+                "mem_percent": round(100.0 * mem_used / mem_total, 1)
+                if mem_used is not None and mem_total
+                else None,
+                "temp_c": num(cells[6]),
+                "power_w": num(cells[7]),
+            }
+        )
+    return gpus
 
 
 class HardwareCollector:
@@ -186,88 +254,42 @@ class HardwareCollector:
         self.gpu_last_alert = {}  # index -> ts
 
     def _cpu_percent(self) -> float:
-        with open("/proc/stat") as fh:
-            parts = fh.readline().split()[1:]
-        vals = [int(x) for x in parts]
-        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
-        total = sum(vals)
-        pct = 0.0
-        if self.cpu_prev and total > self.cpu_prev[1]:
-            d_idle = idle - self.cpu_prev[0]
-            d_total = total - self.cpu_prev[1]
-            if d_total > 0:
-                pct = 100.0 * (1.0 - d_idle / d_total)
-        self.cpu_prev = (idle, total)
-        return max(0.0, min(100.0, pct))
+        cur = read_proc_stat()
+        pct = cpu_delta_percent(self.cpu_prev, cur)
+        self.cpu_prev = cur
+        return pct
 
     @staticmethod
     def _loadavg() -> float:
         try:
             with open("/proc/loadavg") as fh:
                 return float(fh.read().split()[0])
-        except Exception:
+        except (OSError, ValueError, IndexError):
             return 0.0
 
     @staticmethod
     def _ram():
-        info = {}
         with open("/proc/meminfo") as fh:
-            for line in fh:
-                key, _, rest = line.partition(":")
-                info[key] = int(rest.strip().split()[0])  # kB
-        total = info.get("MemTotal", 0)
-        avail = info.get("MemAvailable", info.get("MemFree", 0))
-        used = max(0, total - avail)
-        return {
-            "total_mb": total // 1024,
-            "used_mb": used // 1024,
-            "percent": round(100.0 * used / total, 1) if total else 0.0,
-        }
+            return parse_meminfo(fh.read())
 
     def _gpus(self):
         if not NVIDIA_SMI:
             return [], "nvidia-smi not found"
         try:
-            proc = subprocess.run(
+            # argv is built entirely from constants; NVIDIA_SMI comes from
+            # PATH or known absolute locations, never from user input.
+            proc = subprocess.run(  # noqa: S603
                 [NVIDIA_SMI, f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits"],
                 capture_output=True,
                 text=True,
                 timeout=6,
+                check=False,
             )
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             return [], f"nvidia-smi failed: {exc}"
         if proc.returncode != 0:
             return [], "nvidia-smi failed"
-
-        def num(value):
-            try:
-                return float(value)
-            except (TypeError, ValueError):
-                return None
-
-        gpus = []
-        for row in csv.reader(io.StringIO(proc.stdout)):
-            if len(row) < 8:
-                continue
-            cells = [c.strip() for c in row]
-            mem_total = num(cells[5])
-            mem_used = num(cells[4])
-            gpus.append(
-                {
-                    "index": int(num(cells[0]) or 0),
-                    "name": cells[1],
-                    "util": num(cells[2]),
-                    "mem_util": num(cells[3]),
-                    "mem_used_mb": mem_used,
-                    "mem_total_mb": mem_total,
-                    "mem_percent": round(100.0 * mem_used / mem_total, 1)
-                    if mem_used is not None and mem_total
-                    else None,
-                    "temp_c": num(cells[6]),
-                    "power_w": num(cells[7]),
-                }
-            )
-        return gpus, None
+        return parse_nvidia_smi_output(proc.stdout), None
 
     def _check_gpu_alerts(self, gpus) -> None:
         ts = now_ms()
@@ -287,7 +309,11 @@ class HardwareCollector:
             )
 
     def collect(self) -> None:
-        cpu = {"percent": round(self._cpu_percent(), 1), "cores": os.cpu_count(), "load1": self._loadavg()}
+        cpu = {
+            "percent": round(self._cpu_percent(), 1),
+            "cores": os.cpu_count(),
+            "load1": self._loadavg(),
+        }
         gpus, gpu_error = self._gpus()
         self._check_gpu_alerts(gpus)
         self.state.update(
@@ -299,6 +325,30 @@ class HardwareCollector:
 # --------------------------------------------------------------------------
 # llama.cpp collector
 # --------------------------------------------------------------------------
+
+
+def slot_totals(slots):
+    """Aggregate llama.cpp /slots entries into token/context counters."""
+    return {
+        "prompt": sum(s.get("n_prompt_tokens_processed") or 0 for s in slots),
+        "decoded": sum(
+            sum(seg.get("n_decoded") or 0 for seg in (s.get("next_token") or [])) for s in slots
+        ),
+        "cached": sum(s.get("n_prompt_tokens_cache") or 0 for s in slots),
+        "ctx_total": sum(s.get("n_ctx") or 0 for s in slots),
+        "processing": sum(1 for s in slots if s.get("is_processing")),
+    }
+
+
+def token_rates(prev, totals, now):
+    """(prompt_tok_s, gen_tok_s) between the previous sample and this one."""
+    if not prev:
+        return 0.0, 0.0
+    dt = max(0.001, now - prev[0])
+    return (
+        max(0.0, totals["prompt"] - prev[1]) / dt,
+        max(0.0, totals["decoded"] - prev[2]) / dt,
+    )
 
 
 class LlamaCollector:
@@ -316,9 +366,9 @@ class LlamaCollector:
             return
         try:
             self.props = http_json(f"{LLAMA_URL}/props", timeout=4)
-            self.props_ts = now
-        except Exception:
-            self.props_ts = now  # retry later, keep old values
+        except NETWORK_ERRORS as exc:
+            log(f"llama.cpp /props unavailable: {exc}")  # keep old values, retry later
+        self.props_ts = now
 
     def collect(self) -> None:
         now = time.time()
@@ -327,7 +377,7 @@ class LlamaCollector:
             slots = http_json(f"{LLAMA_URL}/slots", timeout=3)
             if not isinstance(slots, list):
                 slots = []
-        except Exception as exc:
+        except NETWORK_ERRORS as exc:
             self.state.update(
                 "llamacpp",
                 {"connected": False, "error": str(exc), "url": LLAMA_URL, "ts": now_ms()},
@@ -337,24 +387,11 @@ class LlamaCollector:
             return
 
         self._fetch_props(now)
-
-        prompt_total = sum(s.get("n_prompt_tokens_processed") or 0 for s in slots)
-        decoded_total = sum(
-            sum(seg.get("n_decoded") or 0 for seg in (s.get("next_token") or [])) for s in slots
-        )
-        cached_total = sum(s.get("n_prompt_tokens_cache") or 0 for s in slots)
-        ctx_total = sum(s.get("n_ctx") or 0 for s in slots)
-        processing = sum(1 for s in slots if s.get("is_processing"))
-
-        if self.prev_totals:
-            dt = max(0.001, now - self.prev_totals[0])
-            rate_p = max(0.0, prompt_total - self.prev_totals[1]) / dt
-            rate_g = max(0.0, decoded_total - self.prev_totals[2]) / dt
-        else:
-            rate_p = rate_g = 0.0
+        totals = slot_totals(slots)
+        rate_p, rate_g = token_rates(self.prev_totals, totals, now)
         self.ema_prompt = rate_p if not self.prev_totals else 0.6 * self.ema_prompt + 0.4 * rate_p
         self.ema_gen = rate_g if not self.prev_totals else 0.6 * self.ema_gen + 0.4 * rate_g
-        self.prev_totals = (now, prompt_total, decoded_total)
+        self.prev_totals = (now, totals["prompt"], totals["decoded"])
 
         props = self.props or {}
         model_path = props.get("model_path") or ""
@@ -370,12 +407,12 @@ class LlamaCollector:
                 "alias": props.get("model_alias"),
                 "build": props.get("build_info"),
                 "slots_total": len(slots),
-                "slots_processing": processing,
+                "slots_processing": totals["processing"],
                 "prompt_tok_s": round(self.ema_prompt, 1),
                 "gen_tok_s": round(self.ema_gen, 1),
-                "ctx_used": prompt_total + decoded_total,
-                "ctx_total": ctx_total,
-                "cached_tokens": cached_total,
+                "ctx_used": totals["prompt"] + totals["decoded"],
+                "ctx_total": totals["ctx_total"],
+                "cached_tokens": totals["cached"],
                 "url": LLAMA_URL,
                 "ts": now_ms(),
             },
@@ -406,13 +443,53 @@ def opencode_auth():
     try:
         with open(SERVICE_JSON) as fh:
             doc = json.load(fh)
-        url = OPENCODE_URL or doc.get("url", "")
-        password = OPENCODE_PASSWORD or doc.get("password", "")
-        if url and password:
-            return url.rstrip("/"), password
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError):
+        return "", ""  # service not registered (yet) — collectors report it as offline
+    url = OPENCODE_URL or doc.get("url", "")
+    password = OPENCODE_PASSWORD or doc.get("password", "")
+    if url and password:
+        return url.rstrip("/"), password
     return "", ""
+
+
+def build_session_rows(sessions, active, agent_names, limit=MAX_SESSION_ROWS):
+    """Merge the session list + active map into display rows (top-level only)."""
+    sessions = [s for s in sessions if isinstance(s, dict)]
+    sessions.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
+
+    rows = []
+    for sess in sessions:
+        if sess.get("parentID"):
+            continue  # skip subagent children
+        sid = sess.get("id", "")
+        if sid in active:
+            status = "working"
+        elif sess.get("outcome") == "failed":
+            status = "failed"
+        elif sess.get("outcome"):
+            status = "completed"
+        else:
+            status = "idle"
+        toks = sess.get("tokens") or {}
+        model = (sess.get("model") or {}).get("id") or ""
+        directory = ((sess.get("location") or {}).get("directory") or "").rstrip("/")
+        rows.append(
+            {
+                "id": sid,
+                "title": sess.get("title") or "(untitled)",
+                "agent": agent_names.get(sess.get("agent"), sess.get("agent") or ""),
+                "model": model.rsplit("/", 1)[-1] if model else "",
+                "status": status,
+                "updated": (sess.get("time") or {}).get("updated") or 0,
+                "tokens_in": (toks.get("input") or 0) + (toks.get("reasoning") or 0),
+                "tokens_out": toks.get("output") or 0,
+                "cost": sess.get("cost") or 0.0,
+                "directory": os.path.basename(directory) or directory,
+            }
+        )
+        if len(rows) >= limit:
+            break
+    return rows
 
 
 class OpenCodeCollector:
@@ -442,57 +519,29 @@ class OpenCodeCollector:
             active = unwrap(http_json(f"{url}/api/session/active", password, timeout=4)) or {}
             agents = unwrap(http_json(f"{url}/api/agent", password, timeout=4)) or []
             perms = unwrap(http_json(f"{url}/api/permission/request", password, timeout=4)) or []
-        except Exception as exc:
+        except NETWORK_ERRORS as exc:
             self.state.update(
                 "opencode",
-                {"connected": False, "error": str(exc), "sessions": [], "pending_permissions": 0, "ts": now_ms()},
+                {
+                    "connected": False,
+                    "error": str(exc),
+                    "sessions": [],
+                    "pending_permissions": 0,
+                    "ts": now_ms(),
+                },
             )
             self._maybe_notify(False)
             return
 
         if isinstance(sessions, dict):
             sessions = list(sessions.values())
-        sessions = [s for s in sessions if isinstance(s, dict)]
-        sessions.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
 
         agent_names = {}
         for agent in agents:
             if isinstance(agent, dict) and agent.get("id"):
                 agent_names[agent["id"]] = agent.get("name") or agent["id"]
 
-        rows = []
-        for sess in sessions:
-            if sess.get("parentID"):
-                continue  # top-level sessions only (skip subagent children)
-            sid = sess.get("id", "")
-            if sid in active:
-                status = "working"
-            elif sess.get("outcome") == "failed":
-                status = "failed"
-            elif sess.get("outcome"):
-                status = "completed"
-            else:
-                status = "idle"
-            toks = sess.get("tokens") or {}
-            model = (sess.get("model") or {}).get("id") or ""
-            model_short = model.rsplit("/", 1)[-1] if model else ""
-            directory = ((sess.get("location") or {}).get("directory") or "").rstrip("/")
-            rows.append(
-                {
-                    "id": sid,
-                    "title": sess.get("title") or "(untitled)",
-                    "agent": agent_names.get(sess.get("agent"), sess.get("agent") or ""),
-                    "model": model_short,
-                    "status": status,
-                    "updated": (sess.get("time") or {}).get("updated") or 0,
-                    "tokens_in": (toks.get("input") or 0) + (toks.get("reasoning") or 0),
-                    "tokens_out": toks.get("output") or 0,
-                    "cost": sess.get("cost") or 0.0,
-                    "directory": os.path.basename(directory) or directory,
-                }
-            )
-            if len(rows) >= MAX_SESSION_ROWS:
-                break
+        rows = build_session_rows(sessions, active, agent_names)
 
         self.state.update(
             "opencode",
@@ -553,8 +602,8 @@ def event_listener(state: State) -> None:
                     except json.JSONDecodeError:
                         continue
                     handle_event(state, event)
-        except Exception:
-            time.sleep(5)
+        except NETWORK_ERRORS:
+            time.sleep(5)  # service gone away — reconnect shortly
 
 
 def handle_event(state: State, event: dict) -> None:
@@ -580,7 +629,7 @@ def make_handler(state: State):
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "AgentDashboard/1.0"
 
-        def log_message(self, *args):  # noqa: N802 - stdlib signature
+        def log_message(self, *args):
             pass
 
         def _send(self, code: int, body: bytes, ctype: str) -> None:
@@ -591,7 +640,7 @@ def make_handler(state: State):
             self.end_headers()
             self.wfile.write(body)
 
-        def do_GET(self):  # noqa: N802 - stdlib signature
+        def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path == "/api/summary":
                 body = json.dumps(state.snapshot()).encode()
@@ -623,7 +672,7 @@ def run_loop(interval: float, fn) -> None:
         started = time.time()
         try:
             fn()
-        except Exception as exc:  # keep collectors alive
+        except Exception as exc:  # noqa: BLE001 — last resort: a collector must never die
             log(f"{getattr(fn, '__name__', fn)} error: {exc}")
         remaining = interval - (time.time() - started)
         if remaining > 0:

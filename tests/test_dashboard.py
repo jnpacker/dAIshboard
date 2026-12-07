@@ -1,0 +1,602 @@
+"""Runtime tests for the Agent & Inference Dashboard.
+
+Covers parsing helpers, notification pipeline, session row building, the
+llama.cpp and OpenCode collectors against fake HTTP services, and the
+dashboard's own HTTP server. Loopback only; no external network.
+
+Run from the project root:
+
+    python3 -m unittest discover -s tests -t . -v
+"""
+
+import base64
+import json
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
+
+import server
+
+# --------------------------------------------------------------------------
+# Fixtures (shapes captured from llama.cpp b11669 and OpenCode 2.4.5)
+# --------------------------------------------------------------------------
+
+NVIDIA_SMI_SAMPLE = (
+    "0, NVIDIA RTX PRO 2000 Blackwell Generation Laptop GPU, 58, 8, 7288, 8151, 67, 30.57\n"
+    "1, NVIDIA RTX PRO 2000 Blackwell Generation Laptop GPU, 12, 3, 1024, 8151, 61, 18.02\n"
+)
+
+NVIDIA_SMI_NA = "0, GPU X, N/A, N/A, 7288, 8151, [Not Supported], 30.57\n"
+
+MEMINFO_SAMPLE = (
+    "MemTotal:       24000000 kB\n"
+    "MemFree:         4000000 kB\n"
+    "MemAvailable:   18000000 kB\n"
+    "Buffers:          500000 kB\n"
+)
+
+SLOTS_SAMPLE = [
+    {
+        "id": 0,
+        "n_ctx": 32768,
+        "speculative": False,
+        "is_processing": True,
+        "id_task": 4112,
+        "n_prompt_tokens": 13806,
+        "n_prompt_tokens_processed": 13294,
+        "n_prompt_tokens_cache": 512,
+        "next_token": [
+            {"has_next_token": True, "has_new_line": False, "n_remain": 4096, "n_decoded": 120}
+        ],
+    },
+    {
+        "id": 1,
+        "n_ctx": 8192,
+        "is_processing": False,
+        "n_prompt_tokens": 0,
+        "n_prompt_tokens_processed": 0,
+        "n_prompt_tokens_cache": 0,
+        "next_token": [],
+    },
+]
+
+PROPS_SAMPLE = {
+    "model_path": "/home/me/models/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+    "model_alias": "qwen3.6-35b-a3b",
+    "is_sleeping": False,
+    "build_info": "b11669-620d2225c",
+    "total_slots": 2,
+}
+
+OC_SESSIONS_SAMPLE = [
+    {
+        "id": "ses_work",
+        "agent": "Build-GLM",
+        "model": {"id": "rits/zai-org/glm-5-3"},
+        "outcome": None,
+        "time": {"created": 1000, "updated": 2000},
+        "title": "Working session",
+        "location": {"directory": "/home/x/proj"},
+        "tokens": {"input": 1000, "output": 200, "reasoning": 50},
+        "cost": 0.5,
+    },
+    {
+        "id": "ses_fail",
+        "agent": "build",
+        "outcome": "failed",
+        "time": {"updated": 3000},
+        "title": "Failed session",
+        "location": {"directory": "/home/x/other"},
+        "tokens": {},
+        "cost": 0.0,
+    },
+    {
+        "id": "ses_done",
+        "agent": "build",
+        "outcome": "succeeded",
+        "time": {"updated": 4000},
+        "title": "Done session",
+        "location": {"directory": "/home/x/other"},
+        "tokens": {},
+        "cost": 0.0,
+    },
+    {
+        "id": "ses_child",
+        "parentID": "ses_work",
+        "agent": "explore",
+        "time": {"updated": 9999},
+        "title": "subagent child (must be skipped)",
+        "location": {},
+        "tokens": {},
+    },
+]
+
+OC_AGENTS_SAMPLE = [
+    {"id": "build", "name": "Build"},
+    {"id": "Build-GLM", "name": "Build-GLM"},
+    {"id": "explore", "name": "Explore"},
+]
+
+OC_PERMS_SAMPLE = [{"sessionID": "ses_work", "type": "bash"}]
+
+
+# --------------------------------------------------------------------------
+# Pure helper tests
+# --------------------------------------------------------------------------
+
+
+class TestUnwrap(unittest.TestCase):
+    def test_bare_list(self):
+        self.assertEqual(server.unwrap([1, 2]), [1, 2])
+
+    def test_location_data_wrapper(self):
+        self.assertEqual(server.unwrap({"location": {}, "data": [1]}), [1])
+
+    def test_data_cursor_wrapper(self):
+        # regression: /api/session returns {"data": [...], "cursor": ...}
+        payload = {"data": OC_SESSIONS_SAMPLE, "cursor": "abc"}
+        self.assertEqual(server.unwrap(payload), OC_SESSIONS_SAMPLE)
+
+    def test_data_map(self):
+        # /api/session/active returns {"data": {id: status}}
+        payload = {"data": {"ses_x": {"type": "running"}}}
+        self.assertEqual(server.unwrap(payload), {"ses_x": {"type": "running"}})
+
+    def test_plain_dict_without_data(self):
+        payload = {"version": "2.4.5"}
+        self.assertEqual(server.unwrap(payload), payload)
+
+
+class TestHardwareParsing(unittest.TestCase):
+    def test_parse_nvidia_smi_two_gpus(self):
+        gpus = server.parse_nvidia_smi_output(NVIDIA_SMI_SAMPLE)
+        self.assertEqual(len(gpus), 2)
+        gpu0, gpu1 = gpus
+        self.assertEqual(gpu0["index"], 0)
+        self.assertEqual(gpu0["util"], 58.0)
+        self.assertEqual(gpu0["mem_used_mb"], 7288.0)
+        self.assertEqual(gpu0["mem_total_mb"], 8151.0)
+        self.assertEqual(gpu0["mem_percent"], 89.4)
+        self.assertEqual(gpu0["temp_c"], 67.0)
+        self.assertEqual(gpu0["power_w"], 30.57)
+        self.assertEqual(gpu1["index"], 1)
+        self.assertEqual(gpu1["util"], 12.0)
+
+    def test_parse_nvidia_smi_na_values(self):
+        gpus = server.parse_nvidia_smi_output(NVIDIA_SMI_NA)
+        self.assertEqual(len(gpus), 1)
+        self.assertIsNone(gpus[0]["util"])
+        self.assertIsNone(gpus[0]["temp_c"])
+        self.assertEqual(gpus[0]["mem_used_mb"], 7288.0)
+
+    def test_parse_nvidia_smi_short_row_skipped(self):
+        self.assertEqual(server.parse_nvidia_smi_output("0, GPU X\n"), [])
+
+    def test_cpu_delta_percent(self):
+        # 50 of 100 new ticks were busy -> 50%
+        self.assertEqual(server.cpu_delta_percent((100, 1000), (150, 1100)), 50.0)
+        self.assertEqual(server.cpu_delta_percent(None, (150, 1100)), 0.0)
+        self.assertEqual(server.cpu_delta_percent((100, 1000), (100, 1000)), 0.0)
+        self.assertEqual(server.cpu_delta_percent((100, 1000), (0, 1100)), 100.0)  # clamped
+
+    def test_parse_meminfo(self):
+        ram = server.parse_meminfo(MEMINFO_SAMPLE)
+        self.assertEqual(ram["total_mb"], 24000000 // 1024)
+        self.assertEqual(ram["used_mb"], 6000000 // 1024)
+        self.assertEqual(ram["percent"], 25.0)
+
+
+class TestSlotMath(unittest.TestCase):
+    def test_slot_totals(self):
+        totals = server.slot_totals(SLOTS_SAMPLE)
+        self.assertEqual(totals["prompt"], 13294)
+        self.assertEqual(totals["decoded"], 120)
+        self.assertEqual(totals["cached"], 512)
+        self.assertEqual(totals["ctx_total"], 40960)
+        self.assertEqual(totals["processing"], 1)
+
+    def test_slot_totals_empty(self):
+        self.assertEqual(
+            server.slot_totals([]),
+            {"prompt": 0, "decoded": 0, "cached": 0, "ctx_total": 0, "processing": 0},
+        )
+
+    def test_token_rates(self):
+        totals = {"prompt": 1000, "decoded": 100}
+        self.assertEqual(server.token_rates(None, totals, 10.0), (0.0, 0.0))
+        # 100 prompt tokens and 40 generated tokens over 2 seconds
+        self.assertEqual(server.token_rates((8.0, 900, 60), totals, 10.0), (50.0, 20.0))
+        # counters that went backwards (slot reset) clamp to zero
+        self.assertEqual(server.token_rates((8.0, 2000, 500), totals, 10.0), (0.0, 0.0))
+
+
+class TestSessionRows(unittest.TestCase):
+    def test_build_session_rows(self):
+        active = {"ses_work": {"type": "running"}}
+        agent_names = {a["id"]: a["name"] for a in OC_AGENTS_SAMPLE}
+        rows = server.build_session_rows(OC_SESSIONS_SAMPLE, active, agent_names)
+
+        self.assertEqual([r["id"] for r in rows], ["ses_done", "ses_fail", "ses_work"])
+        by_id = {r["id"]: r for r in rows}
+        self.assertEqual(by_id["ses_done"]["status"], "completed")
+        self.assertEqual(by_id["ses_fail"]["status"], "failed")
+        self.assertEqual(by_id["ses_work"]["status"], "working")
+        self.assertEqual(by_id["ses_fail"]["agent"], "Build")
+        self.assertEqual(by_id["ses_work"]["model"], "glm-5-3")
+        self.assertEqual(by_id["ses_work"]["tokens_in"], 1050)
+        self.assertEqual(by_id["ses_work"]["tokens_out"], 200)
+        self.assertEqual(by_id["ses_work"]["directory"], "proj")
+        self.assertNotIn("ses_child", by_id)  # subagent children skipped
+
+    def test_build_session_rows_limit(self):
+        many = [
+            dict(s, id=f"ses_{i}", time={"updated": i})
+            for i, s in enumerate(OC_SESSIONS_SAMPLE * 6)
+        ]
+        rows = server.build_session_rows(many, {}, {}, limit=3)
+        self.assertEqual(len(rows), 3)
+
+    def test_build_session_rows_unsorted_input(self):
+        rows = server.build_session_rows(list(reversed(OC_SESSIONS_SAMPLE)), {}, {})
+        # newest first among top-level sessions (child is always skipped)
+        self.assertEqual(rows[0]["id"], "ses_done")
+
+
+# --------------------------------------------------------------------------
+# Notification pipeline tests
+# --------------------------------------------------------------------------
+
+
+class TestNotifications(unittest.TestCase):
+    def setUp(self):
+        self.state = server.State()
+
+    def test_notify_dedupe(self):
+        self.state.notify("warn", "same text", "d1")
+        self.state.notify("warn", "same text", "d1")
+        self.assertEqual(len(self.state.data["notifications"]), 1)
+        self.state.notify("warn", "other text", "d1")
+        self.assertEqual(len(self.state.data["notifications"]), 2)
+
+    def test_notify_cap(self):
+        for i in range(server.MAX_NOTIFICATIONS + 10):
+            self.state.notify("ok", f"note {i}")
+        notes = self.state.data["notifications"]
+        self.assertEqual(len(notes), server.MAX_NOTIFICATIONS)
+        self.assertEqual(notes[-1]["text"], f"note {server.MAX_NOTIFICATIONS + 9}")
+
+    def test_snapshot_is_isolated_copy(self):
+        snap = self.state.snapshot()
+        snap["notifications"].append({"ts": 0, "kind": "x", "text": "y", "detail": ""})
+        self.assertEqual(len(self.state.snapshot()["notifications"]), 0)
+
+    def test_handle_event(self):
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [
+                    {
+                        "id": "ses_TEST1",
+                        "title": "Dashboard build",
+                        "agent": "Build-GLM",
+                        "status": "working",
+                    }
+                ],
+            },
+        )
+        events = [
+            {"type": "server.connected", "data": {}},
+            {
+                "type": "session.reasoning.delta",
+                "data": {"sessionID": "ses_TEST1", "delta": "private-reasoning-delta"},
+            },
+            {"type": "permission.asked", "data": {"sessionID": "ses_TEST1"}},
+            {"type": "session.execution.succeeded", "data": {"sessionID": "ses_TEST1"}},
+            {"type": "session.execution.failed", "data": {"sessionID": "ses_UNKNOWN9"}},
+            {"type": "not.json", "data": "garbage-sentinel"},
+        ]
+        for event in events:
+            server.handle_event(self.state, event)
+
+        notes = self.state.data["notifications"]
+        self.assertEqual([n["kind"] for n in notes], ["warn", "ok", "err"])
+        self.assertEqual(notes[0]["text"], "Permission needed")
+        self.assertEqual(notes[0]["detail"], "Build-GLM · Dashboard build")
+        self.assertIn("ses_UNKNOWN9"[-6:], notes[2]["detail"])
+        # message/reasoning content must never leak into notifications
+        for note in notes:
+            self.assertNotIn("private-reasoning-delta", note["text"] + note["detail"])
+
+    def test_gpu_alert_and_cooldown(self):
+        collector = server.HardwareCollector(self.state)
+        hot = {
+            "index": 0,
+            "name": "X",
+            "mem_percent": 95.0,
+            "mem_used_mb": 7700.0,
+            "mem_total_mb": 8151.0,
+        }
+        cool = {
+            "index": 1,
+            "name": "Y",
+            "mem_percent": 40.0,
+            "mem_used_mb": 3000.0,
+            "mem_total_mb": 8151.0,
+        }
+        collector._check_gpu_alerts([hot, cool])
+        collector._check_gpu_alerts([hot, cool])  # within cooldown — no duplicate
+        notes = self.state.data["notifications"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["kind"], "gpu")
+        self.assertIn("GPU 0", notes[0]["text"])
+
+
+# --------------------------------------------------------------------------
+# Fake services for collector integration tests
+# --------------------------------------------------------------------------
+
+
+class FakeLlamaHandler(BaseHTTPRequestHandler):
+    """Serves canned llama.cpp /health, /slots, /props responses."""
+
+    slots: ClassVar[list] = list(SLOTS_SAMPLE)
+    props: ClassVar[dict] = dict(PROPS_SAMPLE)
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/health":
+            body, code = {"status": "ok"}, 200
+        elif self.path == "/slots":
+            body, code = self.slots, 200
+        elif self.path == "/props":
+            body, code = self.props, 200
+        else:
+            body, code = {"error": "not found"}, 404
+        payload = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+class FakeOpenCodeHandler(BaseHTTPRequestHandler):
+    """Serves canned OpenCode API responses; enforces Basic auth."""
+
+    password = "test-pw"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        expected = "Basic " + base64.b64encode(f"opencode:{self.password}".encode()).decode()
+        if self.headers.get("Authorization") != expected:
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        routes = {
+            "/api/info": ({"version": "2.4.5", "hostname": "testhost"}, 200),
+            "/api/session": ({"data": OC_SESSIONS_SAMPLE, "cursor": "next"}, 200),
+            "/api/session/active": ({"data": {"ses_work": {"type": "running"}}}, 200),
+            "/api/agent": ({"location": {}, "data": OC_AGENTS_SAMPLE}, 200),
+            "/api/permission/request": ({"location": {}, "data": OC_PERMS_SAMPLE}, 200),
+        }
+        body, code = routes.get(self.path, ({"error": "not found"}, 404))
+        payload = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+class ServiceTestCase(unittest.TestCase):
+    """Base: run a fake HTTP service on an ephemeral loopback port."""
+
+    handler_cls = FakeLlamaHandler
+
+    @classmethod
+    def start_service(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), cls.handler_cls)
+        cls.base_url = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def stop_service(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+
+
+class TestLlamaCollector(ServiceTestCase):
+    handler_cls = FakeLlamaHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.LLAMA_URL
+        server.LLAMA_URL = cls.base_url
+
+    @classmethod
+    def tearDownClass(cls):
+        server.LLAMA_URL = cls._orig_url
+        cls.stop_service()
+
+    def test_collect_connected_with_rates(self):
+        state = server.State()
+        collector = server.LlamaCollector(state)
+
+        collector.collect()  # first sample: no previous -> zero rates
+        llm = state.data["llamacpp"]
+        self.assertTrue(llm["connected"])
+        self.assertEqual(llm["status"], "ok")
+        self.assertEqual(llm["model"], "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf")
+        self.assertEqual(llm["alias"], "qwen3.6-35b-a3b")
+        self.assertEqual(llm["slots_total"], 2)
+        self.assertEqual(llm["slots_processing"], 1)
+        self.assertEqual(llm["ctx_used"], 13294 + 120)
+        self.assertEqual(llm["ctx_total"], 40960)
+        self.assertEqual(llm["cached_tokens"], 512)
+        self.assertEqual(llm["prompt_tok_s"], 0.0)
+
+        # simulate a previous sample 2s ago with 100 fewer prompt tokens,
+        # 40 fewer decoded tokens -> instant rates (50, 20), EMA 0.4x
+        totals = server.slot_totals(SLOTS_SAMPLE)
+        collector.prev_totals = (time.time() - 2.0, totals["prompt"] - 100, totals["decoded"] - 40)
+        collector.collect()
+        llm = state.data["llamacpp"]
+        self.assertAlmostEqual(llm["prompt_tok_s"], 20.0, places=1)
+        self.assertAlmostEqual(llm["gen_tok_s"], 8.0, places=1)
+
+    def test_collect_disconnected(self):
+        state = server.State()
+        collector = server.LlamaCollector(state)
+        collector.was_connected = True  # pretend we were up -> expect a notification
+        orig_url = server.LLAMA_URL
+        try:
+            server.LLAMA_URL = "http://127.0.0.1:1"  # nothing listens here
+            collector.collect()
+        finally:
+            server.LLAMA_URL = orig_url
+        llm = state.data["llamacpp"]
+        self.assertFalse(llm["connected"])
+        self.assertIn("error", llm)
+        self.assertIsNone(collector.prev_totals)
+        notes = state.data["notifications"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["text"], "llama.cpp disconnected")
+
+
+class TestOpenCodeCollector(ServiceTestCase):
+    handler_cls = FakeOpenCodeHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.OPENCODE_URL
+        cls._orig_pw = server.OPENCODE_PASSWORD
+        server.OPENCODE_URL = cls.base_url
+        server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
+
+    @classmethod
+    def tearDownClass(cls):
+        server.OPENCODE_URL = cls._orig_url
+        server.OPENCODE_PASSWORD = cls._orig_pw
+        cls.stop_service()
+
+    def test_collect(self):
+        state = server.State()
+        collector = server.OpenCodeCollector(state)
+        collector.collect()
+
+        oc = state.data["opencode"]
+        self.assertTrue(oc["connected"])
+        self.assertEqual(oc["version"], "2.4.5")
+        self.assertEqual(oc["pending_permissions"], 1)
+        by_id = {row["id"]: row for row in oc["sessions"]}
+        self.assertEqual(by_id["ses_work"]["status"], "working")
+        self.assertEqual(by_id["ses_fail"]["status"], "failed")
+        self.assertEqual(by_id["ses_done"]["status"], "completed")
+        self.assertNotIn("ses_child", by_id)
+        self.assertEqual(oc["agents"]["build"], "Build")
+
+    def test_collect_service_gone(self):
+        state = server.State()
+        collector = server.OpenCodeCollector(state)
+        collector.was_connected = True
+        orig_url = server.OPENCODE_URL
+        try:
+            server.OPENCODE_URL = "http://127.0.0.1:1"
+            collector.collect()
+        finally:
+            server.OPENCODE_URL = orig_url
+        oc = state.data["opencode"]
+        self.assertFalse(oc["connected"])
+        self.assertIn("error", oc)
+        self.assertEqual(oc["sessions"], [])
+        self.assertEqual(oc["pending_permissions"], 0)
+
+
+# --------------------------------------------------------------------------
+# Dashboard HTTP server tests
+# --------------------------------------------------------------------------
+
+
+class TestDashboardServer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.state = server.State()
+        cls.state.update("llamacpp", {"connected": True, "alias": "test-model"})
+        cls.state.notify("ok", "warm-up note", "fixture")
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state))
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as resp:
+            return resp.status, resp.read().decode(), resp.headers.get("Content-Type", "")
+
+    def test_summary(self):
+        status, body, ctype = self.get("/api/summary")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("application/json"))
+        data = json.loads(body)
+        for key in ("hardware", "llamacpp", "opencode", "notifications"):
+            self.assertIn(key, data)
+        self.assertEqual(data["llamacpp"]["alias"], "test-model")
+        self.assertEqual(data["notifications"][-1]["text"], "warm-up note")
+
+    def test_summary_ignores_query_string(self):
+        status, _, _ = self.get("/api/summary?fresh=1")
+        self.assertEqual(status, 200)
+
+    def test_index(self):
+        status, body, ctype = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("text/html"))
+        self.assertIn("Agent &amp; Inference Dashboard", body)
+        self.assertIn("app.js", body)
+
+    def test_static_assets(self):
+        status, body, ctype = self.get("/app.js")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("text/javascript"))
+        self.assertIn("api/summary", body)
+        status, body, ctype = self.get("/style.css")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("text/css"))
+
+    def test_favicon_no_content(self):
+        status, body, _ = self.get("/favicon.ico")
+        self.assertEqual(status, 204)
+        self.assertEqual(body, "")
+
+    def test_unknown_path_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.get("/definitely-not-a-file")
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+
+    def test_no_store_cache_header(self):
+        with urllib.request.urlopen(self.base + "/api/summary", timeout=5) as resp:
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+
+if __name__ == "__main__":
+    unittest.main()

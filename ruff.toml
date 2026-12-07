@@ -1,0 +1,26 @@
+line-length = 100
+
+[lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # import order
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+    "SIM", # flake8-simplify
+    "BLE", # blind-except (we catch narrow NETWORK_ERRORS instead)
+    "PLW", # pylint warnings subset
+    "S",   # flake8-bandit
+    "RUF", # ruff-specific
+]
+
+[lint.per-file-ignores]
+"server.py" = [
+    "S310", # opened URLs come from env/service.json config, never user input
+]
+"tests/*" = [
+    "S101", # assert is the point of unittest
+    "S105", # fake credentials for the canned test service
+    "S310", # tests open loopback http URLs by design
+]
