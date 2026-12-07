@@ -73,8 +73,8 @@ snapshot of everything the collectors gathered).
   machine, utilization cannot be attributed to a single session.
 - **WSL:** CPU/RAM reflect the WSL VM, not the Windows host. GPU
   numbers come from `nvidia-smi` and reflect the real device.
-- **GPU count:** every discovered GPU gets a card; if only one GPU is
-  found, GPU 1 is shown as *Unavailable*.
+- **GPU monitoring:** cards are shown only for GPUs reported by
+  `nvidia-smi`. Intel GPUs (including Intel Arc) are not currently monitored.
 - Token rates are computed by diffing `/slots` counters between polls
   (smoothed); enabling `--metrics` on `llama-server` is not required.
 - Everything stays on localhost; the server binds `127.0.0.1` by

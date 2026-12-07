@@ -88,18 +88,7 @@ function renderHardware(hw) {
     </div>`);
 
   const gpus = hw.gpus || [];
-  const gpuCount = Math.max(gpus.length, 2); // always show GPU 0 and GPU 1
-  for (let i = 0; i < gpuCount; i++) {
-    const gpu = gpus[i];
-    if (!gpu) {
-      const reason = hw.gpu_error ? ` — ${esc(hw.gpu_error)}` : "";
-      parts.push(`
-        <div class="row na">
-          <div class="row-label">GPU ${i}</div>
-          <div class="row-main">Unavailable${reason}</div>
-        </div>`);
-      continue;
-    }
+  for (const gpu of gpus) {
     const util = gpu.util;
     const memPct = gpu.mem_percent;
     const metaBits = [];
@@ -121,6 +110,13 @@ function renderHardware(hw) {
             <span class="meta">${fmtNum(memPct)}%</span>
           </div>
         </div>
+      </div>`);
+  }
+  if (gpus.length === 0 && hw.gpu_error) {
+    parts.push(`
+      <div class="row na">
+        <div class="row-label">GPU monitoring</div>
+        <div class="row-main">Unavailable — ${esc(hw.gpu_error)}</div>
       </div>`);
   }
   $("hw").innerHTML = parts.join("");
