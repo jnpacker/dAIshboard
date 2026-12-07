@@ -572,6 +572,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertTrue(ctype.startswith("text/html"))
         self.assertIn("Agent &amp; Inference Dashboard", body)
         self.assertIn("app.js", body)
+        self.assertIn("favicon.svg", body)
 
     def test_static_assets(self):
         status, body, ctype = self.get("/app.js")
@@ -581,6 +582,12 @@ class TestDashboardServer(unittest.TestCase):
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))
+
+    def test_favicon_svg(self):
+        status, body, ctype = self.get("/favicon.svg")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("image/svg+xml"))
+        self.assertIn("<svg", body)
 
     def test_favicon_no_content(self):
         status, body, _ = self.get("/favicon.ico")

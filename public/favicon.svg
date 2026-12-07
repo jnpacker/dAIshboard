@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 15">
+  <defs>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="0.7"/>
+    </filter>
+    <g id="llama">
+      <!-- ears: banana-shaped, splayed outward -->
+      <rect x="2" y="1" width="1" height="1"/>
+      <rect x="1" y="2" width="1" height="2"/>
+      <rect x="2" y="4" width="1" height="1"/>
+      <rect x="11" y="1" width="1" height="1"/>
+      <rect x="12" y="2" width="1" height="2"/>
+      <rect x="11" y="4" width="1" height="1"/>
+      <!-- head, muzzle, chin -->
+      <rect x="5" y="4" width="4" height="1"/>
+      <rect x="3" y="5" width="8" height="5"/>
+      <rect x="4" y="10" width="6" height="3"/>
+      <rect x="5" y="13" width="4" height="1"/>
+    </g>
+  </defs>
+  <rect width="14" height="15" rx="2.5" fill="#0a0e0c"/>
+  <use href="#llama" fill="#2f9e5f" filter="url(#glow)"/>
+  <use href="#llama" fill="#4ade80"/>
+  <!-- eyes, nostrils, mouth -->
+  <g fill="#0a0e0c">
+    <rect x="5" y="7" width="1" height="1"/>
+    <rect x="8" y="7" width="1" height="1"/>
+    <rect x="5" y="11" width="1" height="1"/>
+    <rect x="8" y="11" width="1" height="1"/>
+    <rect x="6" y="12" width="2" height="1"/>
+  </g>
+</svg>
