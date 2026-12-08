@@ -9,6 +9,7 @@ Run from the project root:
     python3 -m unittest discover -s tests -t . -v
 """
 
+import datetime
 import sqlite3
 import tempfile
 import unittest
@@ -374,6 +375,149 @@ class TestCostSummary(unittest.TestCase):
             [(row["key"], row["label"], row["cost"]) for row in summary["by_project"]],
             [("p2", "beta", 3.0), ("p1", "alpha", 2.0)],
         )
+
+
+def usage_record(**overrides):
+    """A minimal valid usage-message record; overrides tweak columns."""
+    record = {
+        "id": "msg_1",
+        "session_id": "ses_a",
+        "day": "2026-01-16",
+        "tokens_in": 120,
+        "tokens_out": 40,
+        "tokens_reasoning": 20,
+        "cache_read": 500,
+        "cache_write": 60,
+        "cost": 0.25,
+        "created_ms": 2000,
+    }
+    record.update(overrides)
+    return record
+
+
+def local_ms(year, month, day, hour=0, minute=0):
+    """Local-time epoch milliseconds for a fixed calendar timestamp."""
+    return int(datetime.datetime(year, month, day, hour, minute).timestamp() * 1000)
+
+
+class TestDailyUsage(unittest.TestCase):
+    def setUp(self):
+        self.store = temp_store(self)
+        # Fixed "now" inside a known local day keeps bucketing deterministic.
+        self.now = local_ms(2026, 1, 16, 12, 0)
+        self.store.upsert_sessions(
+            [
+                session_record(id="ses_a", updated_ms=self.now),
+                session_record(id="ses_b", updated_ms=self.now),
+            ]
+        )
+        self.store.mark_deleted("ses_b")
+
+    def test_today_totals_from_message_history(self):
+        written = self.store.sync_usage_messages(
+            [
+                usage_record(id="m1", created_ms=self.now - 1000),
+                usage_record(id="m2", created_ms=self.now - 500, cost=0.1),
+            ]
+        )
+        self.assertEqual(written, 2)
+        today = self.store.today_usage(self.now)
+        self.assertEqual(today["day"], "2026-01-16")
+        self.assertAlmostEqual(today["cost"], 0.35)
+        self.assertEqual(today["tokens_in"], 240)
+        self.assertEqual(today["tokens_out"], 80)
+        self.assertEqual(today["tokens_reasoning"], 40)
+        self.assertEqual(today["cache_read"], 1000)
+        self.assertEqual(today["cache_write"], 120)
+        self.assertEqual(today["sessions"], 1)
+        self.assertEqual(today["messages"], 2)
+
+    def test_deleted_sessions_are_excluded_from_daily_totals(self):
+        self.store.sync_usage_messages(
+            [
+                usage_record(id="m1", session_id="ses_a", created_ms=self.now),
+                usage_record(id="m2", session_id="ses_b", created_ms=self.now),
+            ]
+        )
+        today = self.store.today_usage(self.now)
+        self.assertEqual(today["messages"], 1)
+        self.assertEqual(today["sessions"], 1)
+        self.assertAlmostEqual(today["cost"], 0.25)
+
+    def test_sync_is_idempotent_and_refreshes_grown_messages(self):
+        first = self.store.sync_usage_messages(
+            [usage_record(id="m1", created_ms=self.now, tokens_out=10)]
+        )
+        again = self.store.sync_usage_messages(
+            [usage_record(id="m1", created_ms=self.now, tokens_out=10)]
+        )
+        self.assertEqual((first, again), (1, 0))
+        # a streaming message that grew must rewrite the stored row
+        refreshed = self.store.sync_usage_messages(
+            [usage_record(id="m1", created_ms=self.now, tokens_out=25, cost=0.4)]
+        )
+        self.assertEqual(refreshed, 1)
+        today = self.store.today_usage(self.now)
+        self.assertEqual(today["tokens_out"], 25)
+        self.assertAlmostEqual(today["cost"], 0.4)
+
+    def test_day_buckets_split_at_local_midnight(self):
+        late = local_ms(2026, 1, 15, 23, 59)
+        early = local_ms(2026, 1, 16, 0, 1)
+        self.store.sync_usage_messages(
+            [
+                usage_record(id="m_late", day=store.local_day(late), created_ms=late),
+                usage_record(id="m_early", day=store.local_day(early), created_ms=early),
+            ]
+        )
+        today = self.store.today_usage(self.now)
+        self.assertEqual(today["messages"], 1)  # only the after-midnight row
+        days = {row["day"]: row for row in today["recent_days"]}
+        self.assertAlmostEqual(days["2026-01-15"]["cost"], 0.25)
+        self.assertAlmostEqual(days["2026-01-16"]["cost"], 0.25)
+
+    def test_recent_days_fills_missing_days(self):
+        self.store.sync_usage_messages([usage_record(id="m1", created_ms=self.now)])
+        today = self.store.today_usage(self.now)
+        self.assertEqual(len(today["recent_days"]), 7)
+        self.assertEqual(
+            [row["day"] for row in today["recent_days"]],
+            [f"2026-01-{day}" for day in range(10, 17)],
+        )
+        self.assertTrue(all(row["cost"] == 0 for row in today["recent_days"][:-1]))
+        self.assertAlmostEqual(today["recent_days"][-1]["cost"], 0.25)
+
+    def test_complete_flag_requires_this_runs_backfill(self):
+        self.store.sync_usage_messages([usage_record(id="m1", created_ms=self.now)])
+        started = self.now - 60_000
+        self.assertFalse(self.store.today_usage(self.now, since_ms=started)["complete"])
+        self.store.set_meta("usage_sync_ms", started - 1000)  # previous run's sync
+        self.assertFalse(self.store.today_usage(self.now, since_ms=started)["complete"])
+        self.store.set_meta("usage_sync_ms", self.now)
+        self.assertTrue(self.store.today_usage(self.now, since_ms=started)["complete"])
+        self.assertEqual(self.store.today_usage(self.now, since_ms=started)["synced_ms"], self.now)
+
+    def test_invalid_records_are_skipped(self):
+        written = self.store.sync_usage_messages(
+            [
+                usage_record(),
+                usage_record(id="", created_ms=self.now),
+                usage_record(id="no_time", created_ms=None),
+                "junk",
+                {"no_id": True},
+            ]
+        )
+        self.assertEqual(written, 1)
+
+    def test_usage_survives_restart(self):
+        self.store.sync_usage_messages([usage_record(id="m1", created_ms=self.now)])
+        self.store.set_meta("usage_sync_ms", self.now)
+        self.store.close()
+        reopened = store.DashboardStore(self.store.path)
+        self.addCleanup(reopened.close)
+        today = reopened.today_usage(self.now, since_ms=self.now - 1000)
+        self.assertAlmostEqual(today["cost"], 0.25)
+        self.assertTrue(today["complete"])
 
 
 class TestNotificationPersistence(unittest.TestCase):

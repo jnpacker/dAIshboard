@@ -25,6 +25,21 @@
       </div>
     </header>
 
+    <section class="panel collapsible" id="card-today">
+      <div class="card-heading">
+        <h2>Today's Usage</h2>
+        <div class="card-summary" id="today-summary" hidden></div>
+        <button class="card-toggle" id="today-toggle" type="button" aria-expanded="true" aria-controls="today-body" aria-label="Today's usage details">
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+      </div>
+      <div class="card-body" id="today-body">
+        <div id="today">
+          <div class="offline">Loading today's usage…</div>
+        </div>
+      </div>
+    </section>
+
     <section class="panel collapsible" id="card-hw">
       <div class="card-heading">
         <h2>Hardware</h2>

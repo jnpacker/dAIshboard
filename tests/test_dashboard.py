@@ -11,8 +11,10 @@ Run from the project root:
 """
 
 import base64
+import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -325,6 +327,31 @@ OC_AGENTS_SAMPLE = [
 ]
 
 OC_PERMS_SAMPLE = [{"sessionID": "ses_work", "type": "bash"}]
+
+
+def oc_message(
+    msg_id,
+    created_ms,
+    cost=0.0,
+    input_tokens=0,
+    output_tokens=0,
+    reasoning=0,
+    cache_read=0,
+    cache_write=0,
+):
+    """A minimal OpenCode message carrying usage metadata (no content)."""
+    return {
+        "id": msg_id,
+        "type": "assistant",
+        "time": {"created": created_ms},
+        "cost": cost,
+        "tokens": {
+            "input": input_tokens,
+            "output": output_tokens,
+            "reasoning": reasoning,
+            "cache": {"read": cache_read, "write": cache_write},
+        },
+    }
 
 
 def temp_store(testcase):
@@ -839,6 +866,10 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     posted_answer: ClassVar[object] = None
     # Full listing used by paginated sync requests (?order=desc&cursor=…).
     all_sessions: ClassVar[list] = list(OC_SESSIONS_SAMPLE)
+    # Per-session message lists (newest first) served by /api/session/{id}/message.
+    session_messages: ClassVar[dict] = {}
+    # Counts message-list requests so tests can assert incremental behavior.
+    message_gets: ClassVar[int] = 0
 
     def log_message(self, *args):
         pass
@@ -876,11 +907,33 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
             }
         )
 
+    def _message_page(self, session_id, query):
+        """Serve /api/session/{id}/message?order=desc&limit&cursor pages."""
+        self.__class__.message_gets += 1
+        limit = int(query.get("limit", ["50"])[0])
+        cursor = int(query.get("cursor", ["0"])[0])
+        messages = self.session_messages.get(session_id, [])
+        page = messages[cursor : cursor + limit]
+        next_cursor = cursor + limit
+        self._reply(
+            {
+                "data": page,
+                "cursor": {
+                    "next": str(next_cursor) if next_cursor < len(messages) else None,
+                    "previous": None,
+                },
+            }
+        )
+
     def do_GET(self):
         if not self._authorized():
             return
         parsed = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(parsed.query)
+        message_match = re.fullmatch(r"/api/session/([^/]+)/message", parsed.path)
+        if message_match:
+            self._message_page(message_match.group(1), query)
+            return
         if parsed.path == "/api/session" and "order" in query:
             self._session_page(query)
             return
@@ -1096,6 +1149,40 @@ class TestOpenCodeCollector(ServiceTestCase):
         collector._maybe_notify(False)
         self.assertEqual(len(calls), 1)
 
+    def test_collect_refreshes_usage_for_advanced_sessions(self):
+        dashboard_store = temp_store(self)
+        state = server.State(dashboard_store)
+        collector = server.OpenCodeCollector(state)
+        gets_before_first = FakeOpenCodeHandler.message_gets
+        collector.collect()  # first sighting: baselines only, no message fetch
+        self.assertEqual(FakeOpenCodeHandler.message_gets, gets_before_first)
+
+        now = store.now_ms()
+        listing = copy.deepcopy(FakeOpenCodeHandler.all_sessions)
+        listing[0]["time"]["updated"] = 5000  # ses_work advanced since last poll
+        original_listing = FakeOpenCodeHandler.all_sessions
+        original_messages = FakeOpenCodeHandler.session_messages
+        FakeOpenCodeHandler.all_sessions = listing
+        FakeOpenCodeHandler.session_messages = {
+            "ses_work": [oc_message("m_new", now, cost=0.2, input_tokens=50, output_tokens=10)],
+        }
+        try:
+            collector.collect()
+        finally:
+            FakeOpenCodeHandler.all_sessions = original_listing
+            FakeOpenCodeHandler.session_messages = original_messages
+
+        # exactly one session advanced, so exactly one message-list request
+        self.assertEqual(FakeOpenCodeHandler.message_gets, gets_before_first + 1)
+        with dashboard_store.lock:
+            rows = dashboard_store._conn.execute(
+                "SELECT cost, tokens_in, tokens_out FROM usage_messages WHERE id = 'm_new'"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["cost"], 0.2)
+        self.assertEqual(rows[0]["tokens_in"], 50)
+        self.assertEqual(rows[0]["tokens_out"], 10)
+
 
 class TestSessionDeletedEvent(unittest.TestCase):
     def test_deleted_event_marks_store_row(self):
@@ -1200,6 +1287,156 @@ class TestFullSync(ServiceTestCase):
         self.assertTrue(complete)
 
 
+class TestUsageSync(ServiceTestCase):
+    """Per-message usage sync: daily totals from OpenCode message metadata."""
+
+    handler_cls = FakeOpenCodeHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.OPENCODE_URL
+        cls._orig_pw = server.OPENCODE_PASSWORD
+        server.OPENCODE_URL = cls.base_url
+        server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
+
+    @classmethod
+    def tearDownClass(cls):
+        server.OPENCODE_URL = cls._orig_url
+        server.OPENCODE_PASSWORD = cls._orig_pw
+        cls.stop_service()
+
+    def setUp(self):
+        FakeOpenCodeHandler.session_messages = {}
+        FakeOpenCodeHandler.message_gets = 0
+
+    def tearDown(self):
+        FakeOpenCodeHandler.session_messages = {}
+
+    def test_message_usage_record_is_metadata_only(self):
+        msg = {
+            "id": "msg_x",
+            "time": {"created": 1000},
+            "cost": 0.5,
+            "tokens": {
+                "input": 10,
+                "output": 5,
+                "reasoning": 2,
+                "cache": {"read": 7, "write": 3},
+            },
+            "content": [{"type": "reasoning", "text": "SECRET"}],
+        }
+        record = server.message_usage_record("ses_a", msg)
+        self.assertEqual(record["day"], store.local_day(1000))
+        self.assertEqual(record["session_id"], "ses_a")
+        self.assertEqual(record["tokens_in"], 12)
+        self.assertEqual(record["tokens_out"], 5)
+        self.assertEqual(record["tokens_reasoning"], 2)
+        self.assertEqual(record["cache_read"], 7)
+        self.assertEqual(record["cache_write"], 3)
+        self.assertEqual(record["cost"], 0.5)
+        self.assertNotIn("content", record)
+        self.assertIsNone(server.message_usage_record("ses_a", {"id": "x"}))
+        self.assertIsNone(server.message_usage_record("ses_a", "junk"))
+
+    def test_sync_walks_all_pages_then_costs_one_request(self):
+        dashboard_store = temp_store(self)
+        FakeOpenCodeHandler.session_messages = {
+            "ses_a": [oc_message(f"m{i}", 2000 + i, cost=0.1, input_tokens=i) for i in range(5)],
+        }
+        written = server.sync_session_usage(
+            dashboard_store, self.base_url, FakeOpenCodeHandler.password, "ses_a", page_limit=2
+        )
+        self.assertEqual(written, 5)
+        self.assertEqual(FakeOpenCodeHandler.message_gets, 3)  # pages of 2, 2, 1
+
+        # steady state: the first page is entirely known and unchanged
+        again = server.sync_session_usage(
+            dashboard_store, self.base_url, FakeOpenCodeHandler.password, "ses_a", page_limit=2
+        )
+        self.assertEqual(again, 0)
+        self.assertEqual(FakeOpenCodeHandler.message_gets, 4)
+
+    def test_sync_refreshes_grown_messages(self):
+        dashboard_store = temp_store(self)
+        FakeOpenCodeHandler.session_messages = {
+            "ses_a": [oc_message("m1", 2000, cost=0.1, output_tokens=5)],
+        }
+        server.sync_session_usage(
+            dashboard_store, self.base_url, FakeOpenCodeHandler.password, "ses_a"
+        )
+        # the message grew while streaming; the next sync must rewrite it
+        FakeOpenCodeHandler.session_messages = {
+            "ses_a": [oc_message("m1", 2000, cost=0.2, output_tokens=25)],
+        }
+        written = server.sync_session_usage(
+            dashboard_store, self.base_url, FakeOpenCodeHandler.password, "ses_a"
+        )
+        self.assertEqual(written, 1)
+        with dashboard_store.lock:
+            row = dashboard_store._conn.execute(
+                "SELECT cost, tokens_out FROM usage_messages WHERE id = 'm1'"
+            ).fetchone()
+        self.assertAlmostEqual(row["cost"], 0.2)
+        self.assertEqual(row["tokens_out"], 25)
+
+    def test_sync_failure_is_contained(self):
+        dashboard_store = temp_store(self)
+        written = server.sync_session_usage(
+            dashboard_store, "http://127.0.0.1:1", FakeOpenCodeHandler.password, "ses_a"
+        )
+        self.assertEqual(written, 0)
+
+    def test_full_sync_backfills_usage_and_marks_sync(self):
+        dashboard_store = temp_store(self)
+        state = server.State(dashboard_store)
+        now = store.now_ms()
+        original_listing = FakeOpenCodeHandler.all_sessions
+        FakeOpenCodeHandler.all_sessions = [
+            {
+                "id": "ses_1",
+                "agent": "build",
+                "outcome": "succeeded",
+                "time": {"created": now, "updated": now},
+                "title": "Usage session",
+                "location": {},
+                "tokens": {},
+                "cost": 0.0,
+            }
+        ]
+        FakeOpenCodeHandler.session_messages = {
+            "ses_1": [
+                oc_message("m1", now, cost=0.2, input_tokens=80, output_tokens=30),
+                oc_message(
+                    "m2",
+                    now,
+                    cost=0.1,
+                    input_tokens=20,
+                    output_tokens=10,
+                    reasoning=5,
+                    cache_read=500,
+                    cache_write=50,
+                ),
+            ],
+        }
+        try:
+            server.full_sync(state, server.OPENCODE_URL, server.OPENCODE_PASSWORD)
+        finally:
+            FakeOpenCodeHandler.all_sessions = original_listing
+            FakeOpenCodeHandler.session_messages = {}
+
+        today = dashboard_store.today_usage(now, since_ms=now - 1000)
+        self.assertTrue(today["complete"])  # this run finished its backfill
+        self.assertAlmostEqual(today["cost"], 0.3)
+        self.assertEqual(today["tokens_in"], 105)  # 80 + 20 input + 5 reasoning
+        self.assertEqual(today["tokens_out"], 40)
+        self.assertEqual(today["cache_read"], 500)
+        self.assertEqual(today["cache_write"], 50)
+        self.assertEqual(today["messages"], 2)
+        self.assertEqual(today["sessions"], 1)
+        self.assertEqual(len(today["recent_days"]), 7)
+
+
 class TestHistoryEndpoints(ServiceTestCase):
     handler_cls = FakeOpenCodeHandler
 
@@ -1229,6 +1466,25 @@ class TestHistoryEndpoints(ServiceTestCase):
             form_id="form_123",
         )
         cls.state.notify("warn", "Permission needed", "Build · Working session")
+        # one usage message from ses_work (still alive upstream) for the
+        # daily totals section served alongside the all-time cost summary
+        cls.usage_inserted_at = store.now_ms()
+        cls.store.sync_usage_messages(
+            [
+                {
+                    "id": "msg_today",
+                    "session_id": "ses_work",
+                    "day": store.local_day(cls.usage_inserted_at),
+                    "tokens_in": 100,
+                    "tokens_out": 40,
+                    "tokens_reasoning": 10,
+                    "cache_read": 25,
+                    "cache_write": 5,
+                    "cost": 0.45,
+                    "created_ms": cls.usage_inserted_at,
+                }
+            ]
+        )
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state, cls.store))
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
@@ -1350,6 +1606,24 @@ class TestHistoryEndpoints(ServiceTestCase):
         self.assertEqual(agents["Build-GLM"]["cost"], 0.5)
         models = {row["key"]: row for row in payload["by_model"]}
         self.assertEqual(models["rits/zai-org/glm-5-3"]["cost"], 0.5)
+
+    def test_costs_include_today_usage(self):
+        _, payload = self.get_json("/api/costs")
+        today = payload["today"]
+        inserted_day = store.local_day(self.usage_inserted_at)
+        # if the request crossed local midnight after the insert, the bucket
+        # moved to the new (empty) day; either way the payload stays honest
+        possible_days = {inserted_day, store.local_day(store.now_ms())}
+        self.assertIn(today["day"], possible_days)
+        same_day = today["day"] == inserted_day
+        self.assertAlmostEqual(today["cost"], 0.45 if same_day else 0.0, places=6)
+        self.assertEqual(today["tokens_in"], 100 if same_day else 0)
+        self.assertEqual(today["tokens_out"], 40 if same_day else 0)
+        self.assertEqual(today["messages"], 1 if same_day else 0)
+        self.assertFalse(today["complete"])  # no usage backfill ran for this server
+        self.assertIsNone(today["synced_ms"])
+        self.assertEqual(len(today["recent_days"]), 7)
+        self.assertEqual([row["day"] for row in today["recent_days"]][-1], today["day"])
 
     def test_bad_params_rejected(self):
         for path in (
