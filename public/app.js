@@ -12,6 +12,11 @@ const HISTORY_SEARCH_DEBOUNCE_MS = 350;
 const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
+const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
+const FONT_SIZE_MIN = 0.8;
+const FONT_SIZE_MAX = 1.5;
+const FONT_SIZE_STEP = 0.1;
+const BASE_FONT_SIZE_PX = 14;
 const QUESTION_SOUND_COOLDOWN_MS = 60 * 1000;
 const NOTIFICATION_DISPLAY_MS = 30 * 1000;
 const SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000;
@@ -21,6 +26,7 @@ let backendOnline = true;
 let alertsEnabled = false;
 let questionSoundEnabled = true;
 let completionSoundEnabled = true;
+let fontScale = 1;
 let alertAudio = null;
 let soundBlockReason = "";
 let lastDesktopNotificationAt = null;
@@ -35,6 +41,48 @@ let historySearchTimer = null;
 /* ---------- helpers ---------- */
 
 const $ = (id) => document.getElementById(id);
+
+function applyFontScale(scale) {
+  fontScale = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, scale));
+  fontScale = Math.round(fontScale * 10) / 10;
+  document.documentElement.style.fontSize = `${BASE_FONT_SIZE_PX * fontScale}px`;
+  $("font-reset").textContent = `${Math.round(fontScale * 100)}%`;
+  $("font-decrease").disabled = fontScale <= FONT_SIZE_MIN;
+  $("font-increase").disabled = fontScale >= FONT_SIZE_MAX;
+  $("font-reset").disabled = fontScale === 1;
+}
+
+function saveFontScale() {
+  try {
+    window.localStorage.setItem(FONT_SIZE_PREFERENCE_KEY, String(fontScale));
+  } catch (err) {
+    // Keep the selected size for this page when browser storage is unavailable.
+  }
+}
+
+function initializeFontControls() {
+  try {
+    const savedScale = Number(window.localStorage.getItem(FONT_SIZE_PREFERENCE_KEY));
+    if (Number.isFinite(savedScale) && savedScale >= FONT_SIZE_MIN && savedScale <= FONT_SIZE_MAX) {
+      fontScale = savedScale;
+    }
+  } catch (err) {
+    // Use the default size when browser storage is unavailable.
+  }
+  applyFontScale(fontScale);
+  $("font-decrease").addEventListener("click", () => {
+    applyFontScale(fontScale - FONT_SIZE_STEP);
+    saveFontScale();
+  });
+  $("font-increase").addEventListener("click", () => {
+    applyFontScale(fontScale + FONT_SIZE_STEP);
+    saveFontScale();
+  });
+  $("font-reset").addEventListener("click", () => {
+    applyFontScale(1);
+    saveFontScale();
+  });
+}
 
 const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({
@@ -1269,6 +1317,7 @@ function updateClock() {
 tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
+initializeFontControls();
 refreshHistory();
 setInterval(refreshHistory, HISTORY_POLL_MS);
 $("question-sound").addEventListener("click", () => toggleSoundPreference("question"));

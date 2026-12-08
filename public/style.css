@@ -1,4 +1,5 @@
 :root {
+  font-size: 14px;
   --bg: #0a0e0c;
   --panel: #0e1512;
   --border: #1c2a22;
@@ -22,7 +23,7 @@ html, body {
   background: var(--bg);
   color: var(--text);
   font-family: ui-monospace, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
-  font-size: 14px;
+  font-size: 1rem;
   line-height: 1.45;
 }
 
@@ -45,13 +46,48 @@ header {
 
 h1 {
   margin: 0;
-  font-size: 17px;
+  font-size: 1.2143rem;
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--green);
 }
 
 .pills { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.font-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.font-controls button {
+  min-width: 32px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--green);
+  font: inherit;
+  cursor: pointer;
+}
+
+.font-controls button:hover:not(:disabled) { background: #14251b; }
+.font-controls button:disabled { color: var(--dim); cursor: default; }
+.font-controls button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+
+#font-reset { min-width: 48px; color: var(--text); }
 
 .pill {
   display: inline-flex;
@@ -61,7 +97,7 @@ h1 {
   background: var(--panel);
   border-radius: 999px;
   padding: 3px 12px;
-  font-size: 12px;
+  font-size: 0.8571rem;
   color: var(--dim);
 }
 
@@ -91,7 +127,7 @@ h1 {
   margin: 0 0 10px;
   padding-bottom: 7px;
   border-bottom: 1px solid var(--border-soft);
-  font-size: 11px;
+  font-size: 0.7857rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.14em;
@@ -133,7 +169,7 @@ h1 {
   background: var(--panel);
   color: var(--dim);
   font: inherit;
-  font-size: 11px;
+  font-size: 0.7857rem;
   cursor: pointer;
 }
 
@@ -162,7 +198,7 @@ h1 {
 
 .sound-state {
   padding-left: 2px;
-  font-size: 10px;
+  font-size: 0.7143rem;
   text-transform: uppercase;
 }
 
@@ -190,14 +226,14 @@ h1 {
 
 .row-label {
   color: var(--dim);
-  font-size: 12px;
+  font-size: 0.8571rem;
   letter-spacing: 0.08em;
 }
 
 .row-main { min-width: 0; }
 
 .gpu-name {
-  font-size: 12px;
+  font-size: 0.8571rem;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -215,14 +251,14 @@ h1 {
 .barline .val {
   min-width: 128px;
   max-width: 128px;
-  font-size: 12px;
+  font-size: 0.8571rem;
   color: var(--text);
   white-space: nowrap;
 }
 
 .barline .meta {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 0.7857rem;
   color: var(--dim);
   white-space: nowrap;
 }
@@ -247,13 +283,13 @@ h1 {
 
 .row.na .row-main {
   color: var(--dim);
-  font-size: 12px;
+  font-size: 0.8571rem;
   font-style: italic;
 }
 
 .hw-error {
   color: var(--dim);
-  font-size: 12px;
+  font-size: 0.8571rem;
   font-style: italic;
   padding: 4px 0;
 }
@@ -274,7 +310,7 @@ h1 {
 }
 
 .stat .k {
-  font-size: 10px;
+  font-size: 0.7143rem;
   text-transform: uppercase;
   letter-spacing: 0.12em;
   color: var(--dim);
@@ -282,7 +318,7 @@ h1 {
 }
 
 .stat .v {
-  font-size: 16px;
+  font-size: 1.1429rem;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -290,7 +326,7 @@ h1 {
 }
 
 .stat .sub {
-  font-size: 11px;
+  font-size: 0.7857rem;
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
@@ -303,7 +339,7 @@ h1 {
 
 .offline {
   color: var(--dim);
-  font-size: 13px;
+  font-size: 0.9286rem;
   font-style: italic;
   padding: 2px 0;
 }
@@ -329,7 +365,7 @@ ul.sessions, ul.notes {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 0.8571rem;
 }
 
 .sdot {
@@ -377,7 +413,7 @@ li.idle .status { color: var(--dim); }
 .session-open-link {
   flex: none;
   color: var(--green);
-  font-size: 11px;
+  font-size: 0.7857rem;
   text-decoration: none;
 }
 
@@ -389,7 +425,7 @@ li.idle .status { color: var(--dim); }
 
 .sess-meta {
   margin-left: 16px;
-  font-size: 11px;
+  font-size: 0.7857rem;
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
@@ -417,17 +453,17 @@ li.idle .status { color: var(--dim); }
 .notes li.gpu .icon { color: var(--amber); }
 .notes li.system .icon { color: var(--dim); }
 
-.ntext { color: var(--text); font-size: 13px; }
+.ntext { color: var(--text); font-size: 0.9286rem; }
 
 .nmeta {
   color: var(--dim);
-  font-size: 11px;
+  font-size: 0.7857rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.notes .empty { color: var(--dim); font-style: italic; font-size: 12px; }
+.notes .empty { color: var(--dim); font-style: italic; font-size: 0.8571rem; }
 
 .notification-title {
   display: flex;
@@ -482,7 +518,7 @@ li.idle .status { color: var(--dim); }
 .form-status {
   flex: none;
   color: var(--dim);
-  font-size: 10px;
+  font-size: 0.7143rem;
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
@@ -522,13 +558,13 @@ li.idle .status { color: var(--dim); }
 .question-heading h2 {
   margin: 0;
   color: var(--green);
-  font-size: 16px;
+  font-size: 1.1429rem;
 }
 
 .question-heading p {
   margin: 5px 0 0;
   color: #aebdb4;
-  font-size: 14px;
+  font-size: 1rem;
 }
 
 .dialog-close {
@@ -537,7 +573,7 @@ li.idle .status { color: var(--dim); }
   background: transparent;
   color: var(--dim);
   font: inherit;
-  font-size: 23px;
+  font-size: 1.6429rem;
   line-height: 1;
   cursor: pointer;
 }
@@ -552,13 +588,13 @@ li.idle .status { color: var(--dim); }
 
 .question-field label {
   color: var(--text);
-  font-size: 14px;
+  font-size: 1rem;
   font-weight: 600;
 }
 
 .question-field .field-description {
   color: #aebdb4;
-  font-size: 13px;
+  font-size: 0.9286rem;
 }
 
 .question-field input {
@@ -591,7 +627,7 @@ li.idle .status { color: var(--dim); }
   background: var(--bg);
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: 0.9286rem;
   line-height: 1.4;
   text-align: left;
   white-space: normal;
@@ -600,13 +636,13 @@ li.idle .status { color: var(--dim); }
 }
 
 .answer-card-title {
-  font-size: 15px;
+  font-size: 1.0714rem;
   font-weight: 600;
 }
 
 .answer-card-description {
   color: #aebdb4;
-  font-size: 13px;
+  font-size: 0.9286rem;
   font-weight: 400;
 }
 
@@ -646,7 +682,7 @@ li.idle .status { color: var(--dim); }
   min-height: 1.5em;
   margin: 12px 0;
   color: var(--green);
-  font-size: 12px;
+  font-size: 0.8571rem;
 }
 
 .question-status.error { color: var(--red); }
@@ -770,7 +806,7 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
 footer {
   text-align: center;
   color: var(--dim);
-  font-size: 11px;
+  font-size: 0.7857rem;
   margin-top: 6px;
   letter-spacing: 0.06em;
 }

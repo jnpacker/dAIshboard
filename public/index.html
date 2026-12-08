@@ -11,10 +11,17 @@
   <div class="wrap">
     <header>
       <h1>Agent &amp; Inference Dashboard</h1>
-      <div class="pills">
-        <span class="pill" id="pill-opencode"><span class="dot"></span><span class="label">OpenCode</span></span>
-        <span class="pill" id="pill-llama"><span class="dot"></span><span class="label">llama.cpp</span></span>
-        <span class="pill" id="pill-updated"><span class="label">—</span></span>
+      <div class="header-actions">
+        <div class="font-controls" role="group" aria-label="Dashboard text size">
+          <button id="font-decrease" type="button" aria-label="Decrease dashboard text size">A−</button>
+          <button id="font-reset" type="button" aria-label="Reset dashboard text size to default" aria-live="polite">100%</button>
+          <button id="font-increase" type="button" aria-label="Increase dashboard text size">A+</button>
+        </div>
+        <div class="pills">
+          <span class="pill" id="pill-opencode"><span class="dot"></span><span class="label">OpenCode</span></span>
+          <span class="pill" id="pill-llama"><span class="dot"></span><span class="label">llama.cpp</span></span>
+          <span class="pill" id="pill-updated"><span class="label">—</span></span>
+        </div>
       </div>
     </header>
 
