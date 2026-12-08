@@ -10,6 +10,7 @@ Run from the project root:
 """
 
 import datetime
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -126,6 +127,101 @@ class TestSessionPersistence(unittest.TestCase):
         items, total = reopened.query_sessions()
         self.assertEqual(total, 1)
         self.assertEqual(items[0]["cost"], 1.25)
+
+
+class TestViewedState(unittest.TestCase):
+    def setUp(self):
+        self.store = temp_store(self)
+        self.store.upsert_sessions([session_record(id="ses_a"), session_record(id="ses_b")])
+
+    def note(self, **overrides):
+        record = {
+            "ts": 1000,
+            "kind": "ok",
+            "text": "Session completed",
+            "detail": "Build · Session A",
+            "session_id": "ses_a",
+        }
+        record.update(overrides)
+        return record
+
+    def test_mark_session_viewed_ages_session_and_its_notes(self):
+        self.store.record_notification(self.note())
+        self.store.record_notification(
+            self.note(
+                kind="question",
+                text="Question needs response",
+                event_id="ses_a:form_1",
+                form_id="form_1",
+                form_status="pending",
+            )
+        )
+        self.store.record_notification(self.note(session_id="ses_b"))
+
+        self.store.mark_session_viewed("ses_a")
+
+        by_id = {row["id"]: row for row in self.store.query_sessions()[0]}
+        self.assertIn("viewed_ms", by_id["ses_a"])
+        self.assertNotIn("viewed_ms", by_id["ses_b"])
+        self.assertEqual(set(self.store.viewed_sessions()), {"ses_a"})
+        notes = {note["session_id"]: note for note in self.store.query_notifications()[0]}
+        self.assertIn("viewed_ms", notes["ses_a"])  # completion dims
+        self.assertNotIn("viewed_ms", notes["ses_b"])
+        # pending questions keep their attention color
+        pending = self.store.pending_form_notes()[0]
+        self.assertNotIn("viewed_ms", pending)
+
+    def test_clear_session_viewed_keeps_notes_viewed(self):
+        self.store.record_notification(self.note())
+        self.store.mark_session_viewed("ses_a")
+
+        self.store.clear_session_viewed("ses_a")
+
+        self.assertEqual(self.store.viewed_sessions(), {})
+        by_id = {row["id"]: row for row in self.store.query_sessions()[0]}
+        self.assertNotIn("viewed_ms", by_id["ses_a"])
+        # the notification the user already opened stays dimmed
+        notes = {note["session_id"]: note for note in self.store.query_notifications()[0]}
+        self.assertIn("viewed_ms", notes["ses_a"])
+
+    def test_viewed_state_survives_restart(self):
+        self.store.record_notification(self.note())
+        self.store.mark_session_viewed("ses_a")
+        self.store.close()
+
+        reopened = store.DashboardStore(self.store.path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(set(reopened.viewed_sessions()), {"ses_a"})
+        notes = reopened.recent_notifications()
+        self.assertIn("viewed_ms", notes[0])
+
+    def test_reupsert_preserves_viewed_state(self):
+        self.store.mark_session_viewed("ses_a")
+
+        # the collector refreshes counters every poll; viewed_ms must survive
+        self.store.upsert_sessions([session_record(id="ses_a", cost=2.5)])
+
+        by_id = {row["id"]: row for row in self.store.query_sessions()[0]}
+        self.assertIn("viewed_ms", by_id["ses_a"])
+        self.assertEqual(by_id["ses_a"]["cost"], 2.5)
+
+    def test_v1_database_is_migrated(self):
+        """Databases created before viewed_ms existed are upgraded in place."""
+        self.store.close()
+        path = self.store.path
+        conn = sqlite3.connect(str(path))
+        with conn:
+            conn.execute("ALTER TABLE sessions DROP COLUMN viewed_ms")
+            conn.execute("ALTER TABLE notifications DROP COLUMN viewed_ms")
+        conn.close()
+
+        reopened = store.DashboardStore(path)
+        self.addCleanup(reopened.close)
+        reopened.mark_session_viewed("ses_a")
+        self.assertEqual(set(reopened.viewed_sessions()), {"ses_a"})
+        items, _ = reopened.query_sessions()
+        by_id = {row["id"]: row for row in items}
+        self.assertIn("viewed_ms", by_id["ses_a"])
 
 
 class TestSessionQueries(unittest.TestCase):
@@ -549,6 +645,28 @@ class TestStateWithStore(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertEqual(notes[0]["session_id"], "ses_done")
         self.assertNotIn("form_status", notes[0])
+
+    def test_viewed_state_survives_state_restart(self):
+        store_a = temp_store(self)
+        state = server.State(store_a)
+        state.notify("ok", "Session completed", "Build · Done", session_id="ses_a")
+        store_a.upsert_sessions([session_record(id="ses_a")])
+        state.mark_session_viewed("ses_a")
+        store_a.close()
+
+        store_b = store.DashboardStore(store_a.path)
+        self.addCleanup(store_b.close)
+        revived = server.State(store_b)
+        notes = revived.data["notifications"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("viewed_ms", notes[0])
+        # the viewed state reattaches to live rows rebuilt by the collector
+        revived.update(
+            "opencode",
+            {"connected": True, "sessions": [{"id": "ses_a", "status": "completed"}]},
+        )
+        rows = revived.snapshot()["opencode"]["sessions"]
+        self.assertIn("viewed_ms", rows[0])
 
     def test_state_without_store_behaves_as_before(self):
         state = server.State()

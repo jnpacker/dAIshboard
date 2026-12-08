@@ -149,6 +149,83 @@ class TestQuestionSubmitFlow(unittest.TestCase):
         self.assertTrue(self.single_select_submits_immediately(fields))
 
 
+class TestQuestionDelineation(unittest.TestCase):
+    """Model question-dialog delineation; app.js is syntax-checked separately."""
+
+    @classmethod
+    def visible_fields(cls, fields, answers):
+        # Mirrors updateQuestionVisibility(): static hidden flags always hide a
+        # field, and when-gated fields hide until a current answer satisfies a
+        # condition (an unanswered key keeps the gated field hidden).
+        def hidden(field):
+            if field.get("hidden"):
+                return True
+            conditions = field.get("when")
+            if not isinstance(conditions, list):
+                return False
+            for condition in conditions:
+                value = answers.get(condition["key"])
+                if value is None:
+                    return True
+                matches = (
+                    condition["value"] in value
+                    if isinstance(value, list)
+                    else value == condition["value"] or str(value) == str(condition["value"])
+                )
+                if condition.get("op") == "neq":
+                    if matches:
+                        return True
+                elif not matches:
+                    return True
+            return False
+
+        return [field for field in fields if not hidden(field)]
+
+    @classmethod
+    def delineated(cls, fields, answers):
+        # Mirrors the has-multiple toggle: numbered headings and dividers
+        # apply only when more than one field group is visible.
+        return len(cls.visible_fields(fields, answers)) > 1
+
+    def test_single_question_stays_compact(self):
+        fields = [{"type": "string", "key": "q1", "options": ["a", "b"], "required": True}]
+        self.assertFalse(self.delineated(fields, {}))
+
+    def test_multiple_questions_are_delineated(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "options": ["c", "d"], "required": True},
+        ]
+        self.assertTrue(self.delineated(fields, {}))
+
+    def test_conditional_question_delineates_only_when_visible(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "when": [{"key": "q1", "value": "a"}]},
+        ]
+        # The gated field stays hidden before q1 is answered and when the
+        # answer does not satisfy the condition; it is delineated once shown.
+        self.assertFalse(self.delineated(fields, {}))
+        self.assertFalse(self.delineated(fields, {"q1": "b"}))
+        self.assertTrue(self.delineated(fields, {"q1": "a"}))
+
+    def test_hidden_field_does_not_trigger_delineation(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "hidden": True, "default": "x"},
+        ]
+        self.assertFalse(self.delineated(fields, {}))
+
+    def test_external_step_counts_as_a_visible_group(self):
+        # External steps render like questions (label plus link), so a form
+        # mixing a question and a link still delineates the two groups.
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "external", "key": "link", "url": "https://example.com"},
+        ]
+        self.assertTrue(self.delineated(fields, {}))
+
+
 # --------------------------------------------------------------------------
 # Fixtures (shapes captured from llama.cpp b11669 and OpenCode 2.4.5)
 # --------------------------------------------------------------------------
@@ -633,6 +710,63 @@ class TestNotifications(unittest.TestCase):
         }
         server.attach_note_links(summary, "")
         self.assertNotIn("open_url", summary["notifications"][0])
+
+    def test_mark_session_viewed_ages_session_and_its_notes(self):
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [
+                    {"id": "ses_A", "title": "Alpha", "status": "completed", "updated": 1},
+                    {"id": "ses_B", "title": "Beta", "status": "completed", "updated": 1},
+                ],
+            },
+        )
+        self.state.notify("ok", "Session completed", "Alpha", event_id="evt_a", session_id="ses_A")
+        self.state.notify("ok", "Session completed", "Beta", event_id="evt_b", session_id="ses_B")
+        self.state.notify(
+            "question",
+            "Question needs response",
+            event_id="ses_A:form_1",
+            session_id="ses_A",
+            form_id="form_1",
+        )
+
+        self.state.mark_session_viewed("ses_A")
+
+        summary = self.state.snapshot()
+        rows = {row["id"]: row for row in summary["opencode"]["sessions"]}
+        self.assertIn("viewed_ms", rows["ses_A"])
+        self.assertNotIn("viewed_ms", rows["ses_B"])
+        notes = {note["event_id"]: note for note in summary["notifications"]}
+        self.assertIn("viewed_ms", notes["evt_a"])  # completion dims
+        self.assertNotIn("viewed_ms", notes["evt_b"])  # other session untouched
+        # a pending question keeps its attention color
+        self.assertNotIn("viewed_ms", notes["ses_A:form_1"])
+
+    def test_new_completion_clears_viewed_state(self):
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [
+                    {"id": "ses_A", "title": "Alpha", "status": "completed", "updated": 1}
+                ],
+            },
+        )
+        self.state.mark_session_viewed("ses_A")
+        self.assertIn("viewed_ms", self.state.snapshot()["opencode"]["sessions"][0])
+
+        server.handle_event(
+            self.state,
+            {"type": "session.execution.succeeded", "data": {"sessionID": "ses_A"}},
+            "http://127.0.0.1:49374",
+        )
+
+        summary = self.state.snapshot()
+        self.assertNotIn("viewed_ms", summary["opencode"]["sessions"][0])
+        note = next(n for n in summary["notifications"] if n["text"] == "Session completed")
+        self.assertNotIn("viewed_ms", note)
 
     def test_form_lifecycle_updates_question_notification(self):
         server.handle_event(
@@ -1369,6 +1503,11 @@ class TestHistoryEndpoints(ServiceTestCase):
         with urllib.request.urlopen(self.base + path, timeout=5) as response:
             return response.status, json.loads(response.read())
 
+    def post_json(self, path):
+        request = urllib.request.Request(self.base + path, method="POST", data=b"")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+
     def test_sessions_history(self):
         status, payload = self.get_json("/api/history/sessions")
         self.assertEqual(status, 200)
@@ -1410,6 +1549,54 @@ class TestHistoryEndpoints(ServiceTestCase):
         _, payload = self.get_json("/api/summary")
         note = next(item for item in payload["notifications"] if item.get("event_id") == "evt_link")
         self.assertEqual(note["open_url"], server.opencode_session_url(self.base_url, "ses_work"))
+
+    def test_mark_session_viewed_endpoint(self):
+        # the live panel's rows are rebuilt by the collector every poll, so
+        # /api/summary must merge the viewed state back into them
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [{"id": "ses_done", "title": "Done session", "status": "completed"}],
+            },
+        )
+        self.state.notify(
+            "ok",
+            "Session completed",
+            "Build · Done session",
+            event_id="evt_view_me",
+            session_id="ses_done",
+        )
+
+        status, payload = self.post_json("/api/opencode/session/ses_done/viewed")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["session_id"], "ses_done")
+
+        _, summary = self.get_json("/api/summary")
+        row = next(r for r in summary["opencode"]["sessions"] if r["id"] == "ses_done")
+        self.assertIn("viewed_ms", row)
+        note = next(n for n in summary["notifications"] if n.get("event_id") == "evt_view_me")
+        self.assertIn("viewed_ms", note)
+        # a pending question keeps its attention color
+        pending = next(n for n in summary["notifications"] if n.get("form_id") == "form_123")
+        self.assertNotIn("viewed_ms", pending)
+
+        # the persisted history carries the viewed state too
+        _, history = self.get_json("/api/history/sessions")
+        hist_row = next(r for r in history["items"] if r["id"] == "ses_done")
+        self.assertIn("viewed_ms", hist_row)
+
+    def test_mark_session_viewed_rejects_unknown_ids(self):
+        request = urllib.request.Request(
+            self.base + "/api/opencode/session/not%20a%20valid%20id/viewed",
+            method="POST",
+            data=b"",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
 
     def test_costs(self):
         _, payload = self.get_json("/api/costs")
@@ -1674,6 +1861,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("if (!completionSoundEnabled) return", body)
         self.assertIn("FONT_SIZE_PREFERENCE_KEY", body)
         self.assertIn("initializeFontControls", body)
+        self.assertIn("THEME_PREFERENCE_KEY", body)
+        self.assertIn("initializeThemeControls", body)
+        self.assertIn("function applyTheme", body)
         self.assertIn("FONT_SIZE_MIN = 0.8", body)
         self.assertIn("FONT_SIZE_MAX = 1.5", body)
         self.assertIn("document.documentElement.style.fontSize", body)
@@ -1746,7 +1936,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("font-size: 0.9286em", body)
         self.assertIn("font-size: 14px;\n  width: min(560px, calc(100vw - 28px));", body)
         self.assertNotIn("font-size: 1.0714rem", body)
-        self.assertIn("color: #aebdb4", body)
+        self.assertIn("color: var(--text-soft)", body)
         self.assertIn(".submit-card", body)
         self.assertIn("li[data-session-id]", body)
         self.assertIn(".notification-session-link", body)
@@ -1755,6 +1945,74 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("max-height: calc(100vh - 28px)", body)
         self.assertIn("max-height: calc(100dvh - 28px)", body)
         self.assertNotIn("760px", body)
+
+    def test_theme_selector_and_persistent_palettes(self):
+        """The bottom-of-page theme selector offers all palettes and restores
+        valid selections while safely falling back when storage is unavailable."""
+        _, page, _ = self.get("/")
+        footer = page[page.index('<footer class="dashboard-footer">') :]
+        self.assertIn('id="theme-select" aria-label="Dashboard color theme"', footer)
+        for theme in (
+            "green",
+            "amber",
+            "black",
+            "dark-grey",
+            "lavender",
+            "mint",
+            "rose",
+            "sky",
+        ):
+            self.assertIn(f'<option value="{theme}">', footer)
+        self.assertLess(footer.index('id="theme-select"'), footer.index("local dashboard"))
+
+        _, js, _ = self.get("/app.js")
+        self.assertIn('const THEME_PREFERENCE_KEY = "agent-dashboard.theme"', js)
+        self.assertIn(
+            '"green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky"',
+            js,
+        )
+        self.assertIn("THEMES.has(savedTheme)", js)
+        self.assertIn('THEMES.has(theme) ? theme : "green"', js)
+        self.assertIn("document.documentElement.dataset.theme = selectedTheme", js)
+        self.assertIn("window.localStorage.getItem(THEME_PREFERENCE_KEY)", js)
+        self.assertIn("window.localStorage.setItem(THEME_PREFERENCE_KEY, selectedTheme)", js)
+        self.assertIn('select.addEventListener("change"', js)
+
+        _, css, _ = self.get("/style.css")
+        for theme in ("amber", "black", "dark-grey", "lavender", "mint", "rose", "sky"):
+            self.assertIn(f':root[data-theme="{theme}"]', css)
+        self.assertIn("--accent: #4ade80", css)
+        self.assertIn("--accent: #fbbf24", css)
+        self.assertIn("color-scheme: light", css)
+        self.assertIn("li.working .status { color: var(--green); }", css)
+
+    def test_enabled_sound_controls_use_theme_green(self):
+        """Question and Completion pills outline their border and bell in the
+        theme green when on, in dark and light palettes alike, instead of
+        following each theme's accent hue. Off and blocked states are
+        untouched."""
+        _, css, _ = self.get("/style.css")
+        self.assertIn('.sound-control[aria-pressed="true"]', css)
+        self.assertIn(
+            '.sound-control[aria-pressed="true"] {\n'
+            "  border-color: var(--green);\n"
+            "  color: var(--green);\n"
+            "}",
+            css,
+        )
+        # The enabled state must not follow the palette accent, which is not
+        # green in amber, dark-grey, lavender, mint, rose, sky, or black.
+        self.assertNotIn(
+            '.sound-control[aria-pressed="true"] {\n  border-color: var(--accent-soft);', css
+        )
+        # Muted/blocked styling keeps its own colors.
+        self.assertIn(
+            ".sound-control.is-blocked { border-color: var(--red); color: var(--red); }", css
+        )
+        # Every palette resolves a green: dark themes inherit the bright green
+        # (:root) and light themes override it with a darker shade.
+        self.assertIn("--green: #4ade80", css)
+        self.assertIn("--green: #19734a", css)
 
     def test_collapsed_cards_single_line_metric_bars(self):
         """Collapsed cards are one compact row of small bar graphs: the
@@ -1785,6 +2043,26 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".card-toggle {\n  flex: none;\n  margin-left: auto;", css)
         self.assertIn(".collapsible.collapsed .card-heading", css)
         self.assertIn("flex-wrap: wrap", css)
+
+    def test_question_dialog_delineation(self):
+        """Multiple visible questions are delineated; selection gains a checkmark."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn('"has-multiple"', js)
+        self.assertIn(".question-field:not([hidden])", js)
+        _, css, _ = self.get("/style.css")
+        # Numbered headings and dividers apply only to multi-question forms.
+        self.assertIn("#question-fields.has-multiple", css)
+        self.assertIn("counter-reset: question", css)
+        self.assertIn("counter-increment: question", css)
+        self.assertIn('content: counter(question) ". "', css)
+        self.assertIn(":has(~ .question-field:not([hidden]))", css)
+        self.assertIn("border-bottom: 1px solid var(--border-soft)", css)
+        # Selection is also marked with a checkmark, not color alone.
+        self.assertIn(".answer-card.selected .answer-card-title::after", css)
+        self.assertIn('.answer-card[aria-pressed="true"] .answer-card-title::after', css)
+        self.assertIn('content: "✓"', css)
+        # Green is reserved for selection, actions, focus, and status.
+        self.assertNotIn("border: 1px solid var(--green-soft)", css)
 
     def test_session_aging_and_failed_dot_pulse(self):
         """Completed sessions age to a muted look after 10 minutes, and the
@@ -1821,6 +2099,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.muted .icon", css)
         self.assertIn(".notes li.muted .ntext", css)
         self.assertIn(".notes li.muted .form-status", css)
+
+    def test_viewed_sessions_age_with_their_notifications(self):
+        """Opening a session ages its card and dims its notification rows."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn("s.viewed_ms", js)
+        self.assertIn("function sessionViewedEndpoint", js)
+        self.assertIn("function markSessionViewed", js)
+        self.assertIn("/viewed`", js)
+        self.assertIn("if (note.session_id) markSessionViewed(note.session_id)", js)
+        self.assertIn('data-view-session-id="${esc(n.session_id)}"', js)
+        self.assertIn('closest("li[data-view-session-id]")', js)
+        self.assertIn('closest(".session-card[data-session-id]")', js)
+        self.assertIn('viewed ? "viewed" : ""', js)
+        self.assertIn('data-session-id="${esc(s.id)}"', js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".notes li.viewed .icon", css)
+        self.assertIn(".notes li.viewed .ntext", css)
+        self.assertIn(".notes li.viewed .form-status", css)
+        self.assertIn("color: var(--aged);", css)
 
     def test_dashboard_started_note_uses_green_dot(self):
         """The "Dashboard started" system notification renders a green dot in

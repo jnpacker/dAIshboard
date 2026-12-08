@@ -15,6 +15,10 @@ const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enable
 const MUTED_COMPLETIONS_PREFERENCE_KEY = "agent-dashboard.muted-completions";
 const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
+const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
+const THEMES = new Set([
+  "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
+]);
 const FONT_SIZE_MIN = 0.8;
 const FONT_SIZE_MAX = 1.5;
 const FONT_SIZE_STEP = 0.1;
@@ -44,6 +48,33 @@ let historySearchTimer = null;
 /* ---------- helpers ---------- */
 
 const $ = (id) => document.getElementById(id);
+
+function applyTheme(theme) {
+  const selectedTheme = THEMES.has(theme) ? theme : "green";
+  document.documentElement.dataset.theme = selectedTheme;
+  return selectedTheme;
+}
+
+function initializeThemeControls() {
+  let theme = "green";
+  try {
+    const savedTheme = window.localStorage.getItem(THEME_PREFERENCE_KEY);
+    if (THEMES.has(savedTheme)) theme = savedTheme;
+  } catch (err) {
+    // Keep the default theme when browser storage is unavailable.
+  }
+  const select = $("theme-select");
+  select.value = applyTheme(theme);
+  select.addEventListener("change", () => {
+    const selectedTheme = applyTheme(select.value);
+    select.value = selectedTheme;
+    try {
+      window.localStorage.setItem(THEME_PREFERENCE_KEY, selectedTheme);
+    } catch (err) {
+      // Keep the selected theme for this page when browser storage is unavailable.
+    }
+  });
+}
 
 function applyFontScale(scale) {
   fontScale = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, scale));
@@ -122,10 +153,11 @@ const ago = (ts) => {
 
 /* Completed sessions read as fresh (blue) for this long after their last
  * update, then age to a muted treatment so recent work stays distinct.
+ * Opening a session — card, notification, or pop-up — ages it at once.
  * Sessions with no timestamp are treated as aged. */
 const isAgedCompleted = (s) =>
   s.status === "completed" &&
-  Date.now() - (s.updated || 0) >= SESSION_COMPLETED_FRESH_MS;
+  (Boolean(s.viewed_ms) || Date.now() - (s.updated || 0) >= SESSION_COMPLETED_FRESH_MS);
 
 const levelClass = (pct) => (pct == null ? "" : pct >= 90 ? "hot" : pct >= 75 ? "warn" : "");
 
@@ -343,8 +375,8 @@ function renderSessions(oc) {
           </div>
           <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
       const card = s.open_url
-        ? `<a class="session-card" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
-        : `<div class="session-card">${content}</div>`;
+        ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
+        : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
       return `<li class="${status}${aged ? " aged" : ""}">${card}</li>`;
     })
     .join("");
@@ -370,10 +402,22 @@ function noteRowHtml(n, interactive) {
     interactive && n.kind === "ok" && n.text === "Session completed" && n.open_url,
   );
   const started = n.kind === "system" && n.text === "Dashboard started";
-  // Settled questions and attended completions drop their attention colors.
+  // Linked rows mark their session viewed (aging it and its whole trail).
+  const viewAttrs = (sessionLink || completionLink) && n.session_id
+    ? ` data-view-session-id="${esc(n.session_id)}"`
+    : "";
+  // Settled questions and attended completions drop their attention colors;
+  // a viewed session dims its notification rows server-side as well.
   const settled = Boolean(status) && status !== "pending";
   const attended = completionLink && mutedCompletionKeys.has(completionNoteKey(n));
-  const classes = [n.kind, status, started ? "started" : "", settled || attended ? "muted" : ""]
+  const viewed = Boolean(n.viewed_ms);
+  const classes = [
+    n.kind,
+    status,
+    started ? "started" : "",
+    settled || attended ? "muted" : "",
+    viewed ? "viewed" : "",
+  ]
     .filter(Boolean)
     .map(esc)
     .join(" ");
@@ -384,12 +428,12 @@ function noteRowHtml(n, interactive) {
       ${meta ? `<div class="nmeta">${meta}</div>` : ""}
     </div>`;
   if (completionLink) {
-    return `<li class="${classes}" data-note-key="${esc(completionNoteKey(n))}"><a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open completed session in OpenCode">${content}</a></li>`;
+    return `<li class="${classes}" data-note-key="${esc(completionNoteKey(n))}"${viewAttrs}><a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open completed session in OpenCode">${content}</a></li>`;
   }
   const link = sessionLink
     ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session in OpenCode">${content}</a>`
     : content;
-  return `<li class="${classes}"${openAttrs}>${link}</li>`;
+  return `<li class="${classes}"${openAttrs}${viewAttrs}>${link}</li>`;
 }
 
 function renderNotifications(notes) {
@@ -513,6 +557,7 @@ function alertForCompletedSession(note) {
       window.focus();
       markCompletionMuted(completionNoteKey(note));
       if (note.open_url) window.open(note.open_url, "_blank", "noopener");
+      if (note.session_id) markSessionViewed(note.session_id);
     };
   } catch (err) {
     // Keep the chime useful even if the browser blocks the desktop notification.
@@ -557,6 +602,21 @@ function alertForQuestion(note) {
 
 function questionEndpoint(sessionId, formId) {
   return `/api/opencode/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}`;
+}
+
+function sessionViewedEndpoint(sessionId) {
+  return `/api/opencode/session/${encodeURIComponent(sessionId)}/viewed`;
+}
+
+/* Opening a session — from its card, a linked notification, or the
+ * completion pop-up — ages its card and dims its notification rows. */
+function markSessionViewed(sessionId) {
+  if (!sessionId) return;
+  fetch(sessionViewedEndpoint(sessionId), { method: "POST" })
+    .then(() => tick())
+    .catch(() => {
+      // The next poll picks the change up once the server is reachable.
+    });
 }
 
 function setQuestionStatus(message, error = false) {
@@ -907,6 +967,14 @@ function updateQuestionVisibility() {
       card.disabled = group.hidden;
     }
   }
+  // Multi-question forms get numbered headings and dividers between the
+  // visible questions (see #question-fields.has-multiple in style.css);
+  // single-question forms keep the compact layout.
+  const container = $("question-fields");
+  container.classList.toggle(
+    "has-multiple",
+    container.querySelectorAll(".question-field:not([hidden])").length > 1
+  );
   $("question-submit").hidden = !activeQuestion || !questionNeedsSubmitCard();
 }
 
@@ -1602,6 +1670,7 @@ tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
 initializeFontControls();
+initializeThemeControls();
 refreshHistory();
 setInterval(refreshHistory, HISTORY_POLL_MS);
 $("question-sound").addEventListener("click", () => toggleSoundPreference("question"));
@@ -1635,9 +1704,15 @@ loadMutedCompletionKeys();
 initializeSoundPreferences();
 initializeSavedAlerts();
 initializeCollapsibleCards();
+$("sessions").addEventListener("click", (event) => {
+  const card = event.target.closest(".session-card[data-session-id]");
+  if (card) markSessionViewed(card.dataset.sessionId);
+});
 $("notes").addEventListener("click", (event) => {
   const completion = event.target.closest("li[data-note-key]");
   if (completion) markCompletionMuted(completion.dataset.noteKey);
+  const viewed = event.target.closest("li[data-view-session-id]");
+  if (viewed) markSessionViewed(viewed.dataset.viewSessionId);
   const item = event.target.closest("li[data-session-id]");
   if (item) openQuestion(item.dataset.sessionId, item.dataset.formId);
 });

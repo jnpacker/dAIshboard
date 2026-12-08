@@ -16,9 +16,10 @@ import threading
 import time
 from pathlib import Path
 
-# Bumped to 2 when usage_messages was added; the schema is additive (CREATE
-# TABLE IF NOT EXISTS), so existing databases pick the new tables up on open.
-SCHEMA_VERSION = 2
+# Schema history: 2 added viewed_ms columns (with _migrate() for v1
+# databases); 3 added the usage_messages table. Later changes are additive,
+# so existing databases pick them up on open.
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_ms       INTEGER,
     updated_ms       INTEGER,
     busy_ms          INTEGER,
+    viewed_ms        INTEGER,
     first_seen_ms    INTEGER NOT NULL,
     last_synced_ms   INTEGER NOT NULL,
     deleted          INTEGER NOT NULL DEFAULT 0
@@ -71,7 +73,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     event_id     TEXT,
     session_id   TEXT,
     form_id      TEXT,
-    form_status  TEXT
+    form_status  TEXT,
+    viewed_ms    INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_event
     ON notifications(event_id) WHERE event_id IS NOT NULL;
@@ -242,11 +245,19 @@ class DashboardStore:
         self._conn.execute("PRAGMA busy_timeout=5000")
         with self._conn:
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._conn.execute(
                 "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
-                "ON CONFLICT(key) DO NOTHING",
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(SCHEMA_VERSION),),
             )
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first release (v1 databases)."""
+        for table in ("sessions", "notifications"):
+            columns = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
+            if "viewed_ms" not in columns:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN viewed_ms INTEGER")
 
     def close(self) -> None:
         with self.lock:
@@ -316,6 +327,52 @@ class DashboardStore:
                 self._conn.execute("UPDATE sessions SET deleted = 1 WHERE id = ?", (session_id,))
         except sqlite3.Error as exc:
             log(f"mark_deleted failed: {exc}")
+
+    def mark_session_viewed(self, session_id: str) -> None:
+        """Record that the user opened a session, aging it and its notes.
+
+        Pending questions keep their attention color until they are settled.
+        """
+        if not session_id:
+            return
+        now = now_ms()
+        try:
+            with self.lock, self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET viewed_ms = ? WHERE id = ?", (now, session_id)
+                )
+                self._conn.execute(
+                    "UPDATE notifications SET viewed_ms = ? "
+                    "WHERE session_id = ? AND viewed_ms IS NULL "
+                    "AND (form_status IS NULL OR form_status != 'pending')",
+                    (now, session_id),
+                )
+        except sqlite3.Error as exc:
+            log(f"mark_session_viewed failed: {exc}")
+
+    def clear_session_viewed(self, session_id: str) -> None:
+        """Make a session read fresh again; its earlier notes stay viewed."""
+        if not session_id:
+            return
+        try:
+            with self.lock, self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET viewed_ms = NULL WHERE id = ?", (session_id,)
+                )
+        except sqlite3.Error as exc:
+            log(f"clear_session_viewed failed: {exc}")
+
+    def viewed_sessions(self) -> dict:
+        """session_id -> viewed_ms for every session the user has opened."""
+        try:
+            with self.lock:
+                rows = self._conn.execute(
+                    "SELECT id, viewed_ms FROM sessions WHERE viewed_ms IS NOT NULL"
+                ).fetchall()
+            return {row["id"]: row["viewed_ms"] for row in rows}
+        except sqlite3.Error as exc:
+            log(f"viewed_sessions failed: {exc}")
+            return {}
 
     def mark_unseen_deleted(self, seen_ids) -> int:
         """Flag stored sessions absent from a complete upstream listing."""
@@ -730,7 +787,7 @@ class DashboardStore:
 
 def _session_item(row) -> dict:
     model_id = row["model_id"] or ""
-    return {
+    item = {
         "id": row["id"],
         "title": row["title"],
         "agent": row["agent_name"] or "",
@@ -751,6 +808,9 @@ def _session_item(row) -> dict:
         "directory": row["directory"] or "",
         "project_id": row["project_id"] or "",
     }
+    if row["viewed_ms"]:
+        item["viewed_ms"] = row["viewed_ms"]
+    return item
 
 
 def _note_item(row) -> dict:
@@ -761,7 +821,7 @@ def _note_item(row) -> dict:
         "text": row["text"],
         "detail": row["detail"],
     }
-    for key in ("event_id", "session_id", "form_id", "form_status"):
+    for key in ("event_id", "session_id", "form_id", "form_status", "viewed_ms"):
         if row[key]:
             note[key] = row[key]
     return note
