@@ -157,6 +157,10 @@ const MONTHS = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
+const MONTHS_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /* Absolute date for items older than a day; day and month rulers share the
@@ -182,6 +186,12 @@ const monthKey = (ts) => dayKey(ts).slice(0, 7);
 const monthLabel = (key) => {
   const [year, month] = key.split("-").map(Number);
   return month >= 1 && month <= 12 ? `${MONTHS[month - 1]} ${year}` : key;
+};
+
+/* Short month + year for the collapsed usage summary line. */
+const shortMonthLabel = (key) => {
+  const [year, month] = key.split("-").map(Number);
+  return month >= 1 && month <= 12 ? `${MONTHS_SHORT[month - 1]} ${year}` : key;
 };
 
 const dayRuleLabel = (key) => {
@@ -1460,6 +1470,9 @@ function applyCardState() {
     $(cfg.body).hidden = !expanded;
     $(cfg.summary).hidden = expanded;
   }
+  // Re-measure the capped breakdown tables while the usage card is visible;
+  // offsetHeight reads as 0 while its body is display:none.
+  if (cardState.today !== false) sizeCostTables();
 }
 
 function toggleCard(key) {
@@ -1579,12 +1592,14 @@ function costBreakdown(title, rows) {
   return `
     <div class="cost-group">
       <h3>${esc(title)}</h3>
-      ${rows.map((row) => `
+      <div class="cost-rows" tabindex="0" role="region" aria-label="${esc(title)} breakdown">
+        ${rows.map((row) => `
         <div class="cost-row">
           <span class="cost-label" title="${esc(row.label)}">${esc(row.label)}</span>
           <span class="cost-value">${esc(fmtCost(row.cost))}</span>
           <span class="cost-detail">${fmtTok(row.tokens_in)} in · ${fmtTok(row.tokens_out)} out · ${row.sessions} session${row.sessions === 1 ? "" : "s"}</span>
         </div>`).join("")}
+      </div>
     </div>`;
 }
 
@@ -1608,7 +1623,7 @@ const weekPeakCost = (today) =>
     ...((today && today.recent_days) || []).map((d) => Number(d.cost) || 0),
   );
 
-function todaySummaryHtml(today) {
+function todaySummaryHtml(today, month) {
   if (!today) return miniText("usage unavailable");
   const peak = weekPeakCost(today);
   const cost = Number(today.cost) || 0;
@@ -1619,12 +1634,19 @@ function todaySummaryHtml(today) {
     miniText(`${fmtTok(today.tokens_out)} out`),
     miniText(`${today.sessions} session${today.sessions === 1 ? "" : "s"}`),
   ];
+  // The collapsed line also carries the selected month's spend, labeled
+  // with that month so paging back reads correctly.
+  if (month && month.label) {
+    parts.push(
+      miniText(`${month.label} · ${fmtCost(month.cost)}`, `monthly spend · ${month.title || month.label}`),
+    );
+  }
   if (!today.complete) parts.push(miniText("syncing history…"));
   return parts.join("");
 }
 
-function renderToday(today) {
-  $("today-summary").innerHTML = todaySummaryHtml(today);
+function renderToday(today, month) {
+  $("today-summary").innerHTML = todaySummaryHtml(today, month);
   const el = $("today");
   if (!today) {
     el.innerHTML = `<div class="offline">Usage history unavailable.</div>`;
@@ -1686,7 +1708,16 @@ const shiftMonth = (month, delta) => {
 };
 
 function renderCosts(summary) {
-  renderToday(summary && typeof summary === "object" ? summary.today : null);
+  const ok = Boolean(summary) && typeof summary === "object";
+  // The collapsed summary carries the selected month's spend; the server
+  // echoes the requested month (defaulting to the current one).
+  const selected = ok && summary.month ? summary.month : costs.month;
+  renderToday(
+    ok ? summary.today : null,
+    ok && selected
+      ? { label: shortMonthLabel(selected), cost: summary.total_cost, title: monthLabel(selected) }
+      : null,
+  );
   const el = $("costs");
   if (!summary || typeof summary !== "object") {
     el.innerHTML = `<div class="offline">Cost history unavailable.</div>`;
@@ -1727,6 +1758,23 @@ function renderCosts(summary) {
       ${costBreakdown("By model", summary.by_model)}
       ${costBreakdown("By project", summary.by_project)}
     </div>`;
+  sizeCostTables();
+}
+
+/* Cap each breakdown list at COST_TABLE_VISIBLE_ROWS rows: measure one
+ * row and size the scroll region to exactly that many, so the header stays
+ * pinned and every row remains reachable by scroll and keyboard. The
+ * measurement reads 0 while the card body is display:none, so
+ * applyCardState re-runs it whenever the usage card is expanded. */
+const COST_TABLE_VISIBLE_ROWS = 8;
+
+function sizeCostTables() {
+  for (const list of $("costs").querySelectorAll(".cost-rows")) {
+    const first = list.querySelector(".cost-row");
+    if (!first) continue;
+    const rowHeight = first.offsetHeight;
+    if (rowHeight > 0) list.style.maxHeight = `${rowHeight * COST_TABLE_VISIBLE_ROWS}px`;
+  }
 }
 
 async function fetchCosts() {

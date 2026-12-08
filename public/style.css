@@ -1193,6 +1193,26 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
   color: var(--dim);
 }
 
+/* Breakdown rows scroll under their pinned header inside a slim region;
+ * app.js sizes the max-height to exactly eight measured rows. */
+.cost-rows {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.cost-rows::-webkit-scrollbar { width: 5px; }
+.cost-rows::-webkit-scrollbar-track { background: transparent; }
+.cost-rows::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+.cost-rows:focus-visible {
+  outline: 1px solid var(--border);
+  outline-offset: 2px;
+}
+
 .cost-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
