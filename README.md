@@ -10,7 +10,9 @@ A local, dependency-free dashboard that shows, in one page:
   completed / failed / idle), agent, model, tokens, cost, project.
   Completed sessions stay blue for 10 minutes after their last update,
   then age to a muted grey so recent work stands out; failed dots pulse
-  red, like the working dot's green pulse
+  red, like the working dot's green pulse. Opening a session — from its
+  card, one of its notifications, or the completion pop-up — ages it at
+  once, and a session that runs again reads fresh until opened once more
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
@@ -32,12 +34,15 @@ dashboard keeps running.
 Notifications do not expose session commands; the whole pending-question card is
 clickable and opens the answer form. **Session failed** and **Session completed**
 notifications link to that session in the OpenCode web UI without submitting a
-retry. Once a question is answered, cancelled, or closed, its notification mutes:
-the `?` icon, the text, and the status label drop to the dim color so the panel
-no longer looks like something is waiting. Clicking a **Session completed**
-notification — in the panel or on its desktop pop-up — opens the session in the
-OpenCode web UI and mutes the notification; the muted state is kept per browser
-and survives reloads.
+retry. Clicking one — in the panel or on its desktop pop-up — opens the session
+in a new tab, keeps the dashboard tab focused where the browser allows, and
+marks the session viewed: its card ages from blue to grey immediately and its
+notification rows dim to the aged color at the same time, in both panels. The
+viewed state is kept by the server, so it survives reloads and restarts and
+applies to every browser that opens the dashboard; pending questions keep
+their attention color. Once a question is answered, cancelled, or closed, its
+notification mutes the same way: the `?` icon, the text, and the status label
+drop to the aged color so the panel no longer looks like something is waiting.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.

@@ -834,11 +834,15 @@ li.idle .status { color: var(--dim); }
 .form-status.answered { color: var(--green); }
 .form-status.cancelled { color: var(--dim); }
 
-/* Settled questions and attended completions stop asking for attention. */
+/* Settled questions, attended completions, and the notification rows of a
+   viewed session stop asking for attention and follow the aged color. */
 .notes li.muted .icon,
 .notes li.muted .ntext,
-.notes li.muted .form-status {
-  color: var(--dim);
+.notes li.muted .form-status,
+.notes li.viewed .icon,
+.notes li.viewed .ntext,
+.notes li.viewed .form-status {
+  color: var(--aged);
 }
 
 /* ---------- question dialog ---------- */
