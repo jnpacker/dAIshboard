@@ -14,6 +14,9 @@ Configuration (environment variables):
     DASH_PORT               dashboard port             (default 7860)
     DASH_HOST               bind address               (default 127.0.0.1)
     DASH_POLL               poll interval, seconds     (default 2)
+    DASH_SYNC_INTERVAL      full session sync interval (default 1800)
+    DASH_DB                 SQLite database path
+                            (default ~/.local/state/llamacpp-dashboard/dashboard.db)
     LLAMA_URL               llama.cpp server base URL  (default http://127.0.0.1:8080)
     OPENCODE_SERVICE_JSON   path to opencode service.json
     OPENCODE_URL            explicit OpenCode server URL (overrides service.json)
@@ -40,6 +43,8 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from store import DashboardStore, default_db_path
+
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
@@ -60,12 +65,20 @@ SERVICE_JSON = os.environ.get(
 OPENCODE_URL = os.environ.get("OPENCODE_URL", "").rstrip("/")
 OPENCODE_PASSWORD = os.environ.get("OPENCODE_PASSWORD", "")
 
+DB_PATH = default_db_path()
+SYNC_INTERVAL_SECONDS = float(os.environ.get("DASH_SYNC_INTERVAL", "1800"))
+SYNC_PAGE_LIMIT = 100  # sessions per page during a full sync
+MAX_SYNC_PAGES = 100  # safety cap: 100 pages x 100 sessions
+
 GPU_VRAM_ALERT_PCT = 90.0
 GPU_ALERT_COOLDOWN_S = 600.0
 MAX_NOTIFICATIONS = 50
 MAX_SESSION_ROWS = 14
 MAX_FORM_REPLY_BYTES = 1024 * 1024
 FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+
+SESSION_STATUSES = ("working", "completed", "failed", "idle", "deleted")
+NOTE_KINDS = ("warn", "question", "err", "ok", "gpu", "system")
 
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -92,10 +105,16 @@ def log(msg: str) -> None:
 
 
 class State:
-    """Thread-safe snapshot of all collector sections + notification feed."""
+    """Thread-safe snapshot of all collector sections + notification feed.
 
-    def __init__(self) -> None:
+    When a DashboardStore is provided, notifications are persisted to it and
+    the most recent ones are reloaded on startup, so the feed (including the
+    status of pending OpenCode questions) survives restarts.
+    """
+
+    def __init__(self, store: DashboardStore = None) -> None:
         self.lock = threading.Lock()
+        self.store = store
         self.data = {
             "hardware": {"cpu": {}, "ram": {}, "gpus": [], "gpu_error": None},
             "llamacpp": {"connected": False},
@@ -105,6 +124,13 @@ class State:
         self._last_note = None  # (kind, text, ts) for dedupe
         self._seen_event_ids = set()
         self._event_id_order = deque()
+        if store is not None:
+            # recent_notifications is newest-first; the in-memory feed appends.
+            for note in reversed(store.recent_notifications(MAX_NOTIFICATIONS)):
+                self.data["notifications"].append(note)
+                if note.get("event_id"):
+                    self._seen_event_ids.add(note["event_id"])
+                    self._event_id_order.append(note["event_id"])
 
     def update(self, section: str, payload: dict) -> None:
         with self.lock:
@@ -118,6 +144,7 @@ class State:
         event_id: str = "",
         session_id: str = "",
         form_id: str = "",
+        open_url: str = "",
     ) -> None:
         ts = now_ms()
         with self.lock:
@@ -135,6 +162,8 @@ class State:
             self._last_note = (kind, text, ts)
             notes = self.data["notifications"]
             note = {"ts": ts, "kind": kind, "text": text, "detail": detail}
+            if open_url:
+                note["open_url"] = open_url
             if event_id:
                 note["event_id"] = event_id
                 self._seen_event_ids.add(event_id)
@@ -150,6 +179,12 @@ class State:
                         "form_status": "pending",
                     }
                 )
+            if self.store is not None:
+                result, note_id = self.store.record_notification(note)
+                if result == "duplicate":
+                    return
+                if note_id is not None:
+                    note["id"] = note_id
             notes.append(note)
             if len(notes) > MAX_NOTIFICATIONS:
                 del notes[:-MAX_NOTIFICATIONS]
@@ -160,6 +195,8 @@ class State:
             for note in self.data["notifications"]:
                 if note.get("session_id") == session_id and note.get("form_id") == form_id:
                     note["form_status"] = status
+        if self.store is not None:
+            self.store.set_form_status(session_id, form_id, status)
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -230,6 +267,17 @@ def unwrap(payload):
     if isinstance(payload, dict) and "data" in payload:
         return payload["data"]
     return payload
+
+
+def unwrap_page(payload):
+    """Return (data, next_cursor) from a paginated {data, cursor} wrapper."""
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        cursor = payload.get("cursor")
+        next_cursor = cursor.get("next") if isinstance(cursor, dict) else None
+        return payload["data"], next_cursor
+    if isinstance(payload, list):
+        return payload, None
+    return [], None
 
 
 # Retryable failures treated by collectors as "remote endpoint unavailable".
@@ -539,6 +587,46 @@ def opencode_auth():
     return "", ""
 
 
+def session_status(sess, active) -> str:
+    """Derive the display status: working / completed / failed / idle."""
+    if sess.get("id") in active:
+        return "working"
+    outcome = sess.get("outcome")
+    if outcome == "failed":
+        return "failed"
+    if outcome:
+        return "completed"
+    return "idle"
+
+
+def session_record(sess, active) -> dict:
+    """Full persistence record for a session (children included)."""
+    toks = sess.get("tokens") or {}
+    cache = toks.get("cache") or {}
+    when = sess.get("time") or {}
+    directory = ((sess.get("location") or {}).get("directory") or "").rstrip("/")
+    return {
+        "id": sess.get("id", ""),
+        "parent_id": sess.get("parentID"),
+        "project_id": sess.get("projectID"),
+        "directory": directory,
+        "title": sess.get("title") or "(untitled)",
+        "agent_id": sess.get("agent"),
+        "model_id": (sess.get("model") or {}).get("id"),
+        "outcome": sess.get("outcome"),
+        "status": session_status(sess, active),
+        "tokens_in": (toks.get("input") or 0) + (toks.get("reasoning") or 0),
+        "tokens_out": toks.get("output") or 0,
+        "tokens_reasoning": toks.get("reasoning") or 0,
+        "cache_read": cache.get("read") or 0,
+        "cache_write": cache.get("write") or 0,
+        "cost": float(sess.get("cost") or 0.0),
+        "created_ms": when.get("created"),
+        "updated_ms": when.get("updated"),
+        "busy_ms": when.get("busy"),
+    }
+
+
 def build_session_rows(sessions, active, agent_names, limit=MAX_SESSION_ROWS):
     """Merge the session list + active map into display rows (top-level only)."""
     sessions = [s for s in sessions if isinstance(s, dict)]
@@ -549,14 +637,7 @@ def build_session_rows(sessions, active, agent_names, limit=MAX_SESSION_ROWS):
         if sess.get("parentID"):
             continue  # skip subagent children
         sid = sess.get("id", "")
-        if sid in active:
-            status = "working"
-        elif sess.get("outcome") == "failed":
-            status = "failed"
-        elif sess.get("outcome"):
-            status = "completed"
-        else:
-            status = "idle"
+        status = session_status(sess, active)
         toks = sess.get("tokens") or {}
         model = (sess.get("model") or {}).get("id") or ""
         directory = ((sess.get("location") or {}).get("directory") or "").rstrip("/")
@@ -596,9 +677,10 @@ def opencode_session_url(server_url: str, session_id: str) -> str:
 
 
 class OpenCodeCollector:
-    def __init__(self, state: State) -> None:
+    def __init__(self, state: State, on_reconnect=None) -> None:
         self.state = state
         self.was_connected = None
+        self.on_reconnect = on_reconnect  # called when OpenCode comes back
 
     def collect(self) -> None:
         url, password = opencode_auth()
@@ -648,6 +730,20 @@ class OpenCodeCollector:
         for row in rows:
             row["open_url"] = opencode_session_url(url, row["id"])
 
+        if self.state.store is not None:
+            # Persist everything seen this poll (children included) so cost
+            # and token history accumulates between full syncs.
+            self.state.store.upsert_agents(
+                [
+                    {"id": agent["id"], "name": agent.get("name") or agent["id"]}
+                    for agent in agents
+                    if isinstance(agent, dict) and agent.get("id")
+                ]
+            )
+            self.state.store.upsert_sessions(
+                [session_record(s, active) for s in sessions if isinstance(s, dict)]
+            )
+
         self.state.update(
             "opencode",
             {
@@ -671,8 +767,126 @@ class OpenCodeCollector:
             self.was_connected = connected
             if connected:
                 self.state.notify("system", "OpenCode connected")
+                if self.on_reconnect is not None:
+                    self.on_reconnect()
             else:
                 self.state.notify("warn", "OpenCode disconnected")
+
+
+# --------------------------------------------------------------------------
+# Session history sync (full backfill into the store)
+# --------------------------------------------------------------------------
+
+
+def fetch_all_sessions(url, password, limit=SYNC_PAGE_LIMIT, max_pages=MAX_SYNC_PAGES):
+    """Walk /api/session pages (newest first) until the listing is exhausted.
+
+    Returns (sessions, complete); complete is False when the page cap was hit,
+    in which case callers must not treat absent sessions as deleted.
+    """
+    sessions = []
+    cursor = ""
+    for _ in range(max_pages):
+        endpoint = f"{url}/api/session?order=desc&limit={limit}"
+        if cursor:
+            endpoint += "&cursor=" + urllib.parse.quote(cursor, safe="")
+        payload = http_json(endpoint, password, timeout=15)
+        page, cursor = unwrap_page(payload)
+        sessions.extend(s for s in page if isinstance(s, dict))
+        if not cursor:
+            return sessions, True
+    return sessions, False
+
+
+def full_sync(state: State, url: str, password: str) -> None:
+    """Backfill every OpenCode session (children and archived included).
+
+    Sessions stored locally but absent from the complete upstream listing are
+    flagged deleted but retained, and pending question notifications are
+    reconciled against forms that were settled while the dashboard was down.
+    """
+    store = state.store
+    if store is None:
+        return
+    sessions, complete = fetch_all_sessions(url, password)
+    active = unwrap(http_json(f"{url}/api/session/active", password, timeout=6)) or {}
+    if not isinstance(active, dict):
+        active = {}
+    agents = unwrap(http_json(f"{url}/api/agent", password, timeout=6)) or []
+    if not isinstance(agents, list):
+        agents = []
+
+    records = [session_record(s, active) for s in sessions if isinstance(s, dict)]
+    store.upsert_agents(
+        [
+            {"id": a["id"], "name": a.get("name") or a["id"]}
+            for a in agents
+            if isinstance(a, dict) and a.get("id")
+        ]
+    )
+    store.upsert_sessions(records)
+    removed = 0
+    if complete:
+        removed = store.mark_unseen_deleted({r["id"] for r in records})
+    log(f"session sync: {len(records)} sessions stored, {removed} flagged deleted")
+    reconcile_pending_forms(state, url, password)
+
+
+def reconcile_pending_forms(state: State, url: str, password: str) -> None:
+    """Settle stored question notifications whose forms OpenCode already closed.
+
+    OpenCode's event stream is volatile, so replies or cancellations that
+    happened while the dashboard was down are recovered here by re-reading
+    each pending form: a settled form reports state.status answered/cancelled,
+    and a missing (404/410) form is marked closed.
+    """
+    store = state.store
+    if store is None:
+        return
+    for note in store.pending_form_notes():
+        session_id = note.get("session_id") or ""
+        form_id = note.get("form_id") or ""
+        if not (session_id and form_id):
+            continue
+        endpoint = (
+            f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}"
+            f"/form/{urllib.parse.quote(form_id, safe='')}"
+        )
+        try:
+            result = unwrap(opencode_api_request(endpoint, password, "GET"))
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code in (404, 410):
+                state.set_form_status(session_id, form_id, "closed")
+            continue
+        except NETWORK_ERRORS:
+            continue  # unreachable right now — retry on the next sync
+        if isinstance(result, dict):
+            status = ((result.get("state") or {}).get("status") or "").lower()
+            if status in ("answered", "cancelled"):
+                state.set_form_status(session_id, form_id, status)
+
+
+def sync_loop(state: State, interval: float, wakeup: threading.Event) -> None:
+    """Run full_sync on startup, on OpenCode reconnects, and every interval."""
+    if state.store is None:
+        return
+    next_attempt = 0.0  # sync as soon as the service is reachable
+    while True:
+        now = time.time()
+        if now < next_attempt and not wakeup.is_set():
+            wakeup.wait(next_attempt - now)
+            continue
+        wakeup.clear()
+        url, password = opencode_auth()
+        if not url:
+            next_attempt = now + 5  # service not registered (yet)
+            continue
+        try:
+            full_sync(state, url, password)
+        except Exception as exc:  # noqa: BLE001 — last resort: the syncer must never die
+            log(f"session sync failed: {exc}")
+        next_attempt = time.time() + interval
 
 
 # --------------------------------------------------------------------------
@@ -709,13 +923,18 @@ def event_listener(state: State) -> None:
                         event = json.loads(line[5:].strip())
                     except json.JSONDecodeError:
                         continue
-                    handle_event(state, event)
+                    handle_event(state, event, url)
         except NETWORK_ERRORS:
             time.sleep(5)  # service gone away — reconnect shortly
 
 
-def handle_event(state: State, event: dict) -> None:
+def handle_event(state: State, event: dict, opencode_url: str = "") -> None:
     etype = event.get("type", "")
+    if etype == "session.deleted":
+        session_id = (event.get("data") or {}).get("sessionID") or ""
+        if session_id and state.store is not None:
+            state.store.mark_deleted(session_id)
+        return
     if etype not in WATCHED_EVENTS:
         return
     data = event.get("data") or {}
@@ -739,6 +958,11 @@ def handle_event(state: State, event: dict) -> None:
     detail_bits = [bit for bit in (agent, title) if bit]
     form_id = form.get("id", "") if etype == "form.created" else ""
     event_id = f"{session_id}:{form_id}" if form_id else ""
+    open_url = (
+        opencode_session_url(opencode_url, session_id)
+        if etype == "session.execution.failed" and session_id
+        else ""
+    )
     state.notify(
         kind,
         text,
@@ -746,6 +970,7 @@ def handle_event(state: State, event: dict) -> None:
         event_id=event_id,
         session_id=session_id if form_id else "",
         form_id=form_id,
+        open_url=open_url,
     )
 
 
@@ -754,7 +979,7 @@ def handle_event(state: State, event: dict) -> None:
 # --------------------------------------------------------------------------
 
 
-def make_handler(state: State):
+def make_handler(state: State, store: DashboardStore = None):
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "AgentDashboard/1.0"
 
@@ -846,14 +1071,70 @@ def make_handler(state: State):
             result = unwrap(result)
             self._send_json(200, result if isinstance(result, dict) else {"data": result})
 
+        def _serve_history(self, path: str, query: dict) -> None:
+            """Read-only views over the persistent history."""
+            if store is None:
+                self._send_json(503, {"error": "History storage is not available."})
+                return
+            if path == "/api/costs":
+                self._send_json(200, store.cost_summary())
+                return
+
+            def int_param(name, default):
+                raw = query.get(name, [str(default)])[0]
+                try:
+                    return int(raw)
+                except ValueError:
+                    return None
+
+            limit = int_param("limit", 50)
+            offset = int_param("offset", 0)
+            if limit is None or offset is None:
+                self._send_json(400, {"error": "limit and offset must be integers."})
+                return
+            limit = max(1, min(200, limit))
+            offset = max(0, offset)
+
+            if path == "/api/history/sessions":
+                status = (query.get("status") or [""])[0]
+                if status and status not in SESSION_STATUSES:
+                    self._send_json(400, {"error": "Unknown session status filter."})
+                    return
+                items, total = store.query_sessions(
+                    limit=limit,
+                    offset=offset,
+                    status=status or None,
+                    agent_id=(query.get("agent") or [""])[0] or None,
+                    model_id=(query.get("model") or [""])[0] or None,
+                    project_id=(query.get("project") or [""])[0] or None,
+                    q=(query.get("q") or [""])[0] or None,
+                )
+                oc_url, _ = opencode_auth()
+                if oc_url:
+                    for item in items:
+                        item["open_url"] = opencode_session_url(oc_url, item["id"])
+            else:
+                kind = (query.get("kind") or [""])[0]
+                if kind and kind not in NOTE_KINDS:
+                    self._send_json(400, {"error": "Unknown notification kind filter."})
+                    return
+                items, total = store.query_notifications(
+                    limit=limit, offset=offset, kind=kind or None
+                )
+            self._send_json(200, {"items": items, "total": total, "limit": limit, "offset": offset})
+
         def do_GET(self):
-            path = self.path.split("?", 1)[0]
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("GET")
                 return
             if path == "/api/summary":
                 body = json.dumps(state.snapshot()).encode()
                 self._send(200, body, "application/json; charset=utf-8")
+                return
+            if path in ("/api/history/sessions", "/api/history/notifications", "/api/costs"):
+                self._serve_history(path, urllib.parse.parse_qs(parsed.query))
                 return
             if path == "/favicon.ico":
                 self._send(204, b"", "text/plain")
@@ -895,24 +1176,30 @@ def run_loop(interval: float, fn) -> None:
 
 
 def main() -> None:
-    state = State()
+    store = DashboardStore(DB_PATH)
+    state = State(store)
     state.notify("system", "Dashboard started", f"llama.cpp: {LLAMA_URL}")
 
     hardware = HardwareCollector(state)
     llama = LlamaCollector(state)
-    opencode = OpenCodeCollector(state)
+    reconnect = threading.Event()
+    opencode = OpenCodeCollector(state, on_reconnect=reconnect.set)
 
     threads = [
         threading.Thread(target=run_loop, args=(POLL_SECONDS, hardware.collect), daemon=True),
         threading.Thread(target=run_loop, args=(POLL_SECONDS, llama.collect), daemon=True),
         threading.Thread(target=run_loop, args=(POLL_SECONDS, opencode.collect), daemon=True),
+        threading.Thread(
+            target=sync_loop, args=(state, SYNC_INTERVAL_SECONDS, reconnect), daemon=True
+        ),
         threading.Thread(target=event_listener, args=(state,), daemon=True),
     ]
     for thread in threads:
         thread.start()
 
-    server = ThreadingHTTPServer((DASH_HOST, DASH_PORT), make_handler(state))
+    server = ThreadingHTTPServer((DASH_HOST, DASH_PORT), make_handler(state, store))
     log(f"serving http://{DASH_HOST}:{DASH_PORT}  (llama.cpp: {LLAMA_URL})")
+    log(f"history database: {DB_PATH}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
