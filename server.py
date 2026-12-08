@@ -579,6 +579,22 @@ def build_session_rows(sessions, active, agent_names, limit=MAX_SESSION_ROWS):
     return rows
 
 
+def opencode_session_url(server_url: str, session_id: str) -> str:
+    """Build the native OpenCode web URL for a session."""
+    server_url = server_url.rstrip("/")
+    if not server_url or not session_id:
+        return ""
+    parsed = urllib.parse.urlsplit(server_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+
+    encoded_server = base64.b64encode(server_url.encode("utf-8")).decode("ascii").rstrip("=")
+    return (
+        f"{parsed.scheme}://{parsed.netloc}/server/{urllib.parse.quote(encoded_server, safe='')}"
+        f"/session/{urllib.parse.quote(session_id, safe='')}"
+    )
+
+
 class OpenCodeCollector:
     def __init__(self, state: State) -> None:
         self.state = state
@@ -629,6 +645,8 @@ class OpenCodeCollector:
                 agent_names[agent["id"]] = agent.get("name") or agent["id"]
 
         rows = build_session_rows(sessions, active, agent_names)
+        for row in rows:
+            row["open_url"] = opencode_session_url(url, row["id"])
 
         self.state.update(
             "opencode",

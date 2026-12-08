@@ -38,6 +38,8 @@ never sent to the browser. A question is shown as answered only after OpenCode
 confirms the reply. Replies or cancellations made in another OpenCode client
 are reflected when their events arrive. If a question is no longer pending or
 OpenCode rejects a reply, the form displays an error and remains unanswered.
+Each session row also links directly to that conversation in the OpenCode web
+UI, using the configured OpenCode server URL.
 
 ## Run
 
