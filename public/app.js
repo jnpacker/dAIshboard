@@ -231,14 +231,15 @@ function renderNotifications(notes) {
       const meta = [n.detail, ago(n.ts)].filter(Boolean).map(esc).join(" · ");
       const status = n.form_status || "";
       const statusLabel = status ? `<span class="form-status ${esc(status)}">${esc(status)}</span>` : "";
-      const questionButton = n.kind === "question" && n.session_id && n.form_id && status === "pending"
-        ? `<button type="button" class="question-link" data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}">${esc(n.text)}</button>`
-        : `<div class="ntext">${esc(n.text)} ${statusLabel}</div>`;
+      const openable = n.kind === "question" && n.session_id && n.form_id && status === "pending";
+      const openAttrs = openable
+        ? ` data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}" tabindex="0" role="button"`
+        : "";
       return `
-        <li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}">
+        <li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}"${openAttrs}>
           <span class="icon">${icon}</span>
           <div style="min-width:0">
-            <div class="notification-title">${questionButton}${questionButton.startsWith("<button") ? statusLabel : ""}</div>
+            <div class="notification-title"><div class="ntext">${esc(n.text)}</div>${statusLabel}</div>
             ${meta ? `<div class="nmeta">${meta}</div>` : ""}
           </div>
         </li>`;
@@ -371,8 +372,8 @@ function syncActiveQuestionStatus(notes) {
       ? "This question was cancelled in another OpenCode client."
       : "This question was answered in another OpenCode client."
   );
-  $("question-fields").querySelectorAll("input, select").forEach((input) => {
-    input.disabled = true;
+  $("question-fields").querySelectorAll("input, button").forEach((element) => {
+    element.disabled = true;
   });
 }
 
@@ -387,7 +388,6 @@ function appendQuestionField(container, field, index) {
 
   const label = document.createElement("label");
   label.textContent = labelText;
-  label.htmlFor = `question-field-${index}`;
   group.appendChild(label);
 
   if (field.description) {
@@ -422,107 +422,154 @@ function appendQuestionField(container, field, index) {
   }
 
   if (field.type === "multiselect") {
-    const choices = document.createElement("div");
-    choices.className = "question-choices";
-    for (const [optionIndex, option] of (field.options || []).entries()) {
-      const optionLabel = document.createElement("label");
-      optionLabel.className = "choice-label";
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.value = String(typeof option === "object" ? option.value : option);
-      checkbox.dataset.fieldKey = key;
-      checkbox.dataset.fieldType = "multiselect";
-      checkbox.id = `question-field-${index}-${optionIndex}`;
-      checkbox.checked = Array.isArray(field.default) && field.default.includes(checkbox.value);
-      checkbox.addEventListener("change", updateQuestionVisibility);
-      optionLabel.htmlFor = checkbox.id;
-      optionLabel.append(checkbox, document.createTextNode(
-        String(typeof option === "object" ? option.label || option.value : option)
-      ));
-      choices.appendChild(optionLabel);
-    }
-    group.appendChild(choices);
+    group.appendChild(buildAnswerCards(field, key, labelText, "multiselect"));
     container.appendChild(group);
     return;
   }
 
-  let input;
   const options = Array.isArray(field.options) ? field.options : [];
-  if (options.length) {
-    input = document.createElement("select");
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = "Choose an option…";
-    input.appendChild(placeholder);
-    for (const option of options) {
-      const item = document.createElement("option");
-      item.value = String(typeof option === "object" ? option.value : option);
-      item.textContent = String(typeof option === "object" ? option.label || option.value : option);
-      input.appendChild(item);
+  if (options.length || field.type === "boolean") {
+    group.appendChild(buildAnswerCards(field, key, labelText, "single"));
+    if (field.custom && options.length) {
+      const customInput = document.createElement("input");
+      customInput.type = "text";
+      customInput.className = "custom-option";
+      customInput.placeholder = "Enter a custom value";
+      customInput.dataset.fieldKey = key;
+      customInput.hidden = true;
+      customInput.disabled = true;
+      customInput.addEventListener("input", updateQuestionVisibility);
+      group.appendChild(customInput);
     }
-    if (field.custom) {
-      const custom = document.createElement("option");
-      custom.value = "__custom__";
-      custom.textContent = "Enter a custom value…";
-      input.appendChild(custom);
-    }
-  } else if (field.type === "boolean") {
-    input = document.createElement("select");
-    for (const [value, text] of [["", "Choose yes or no…"], ["true", "Yes"], ["false", "No"]]) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = text;
-      input.appendChild(option);
-    }
-  } else {
-    input = document.createElement("input");
-    input.type = ["number", "integer"].includes(field.type) ? "number" : "text";
-    if (input.type === "number") input.step = field.type === "integer" ? "1" : "any";
-    if (input.type === "number" && field.minimum != null) input.min = field.minimum;
-    if (input.type === "number" && field.maximum != null) input.max = field.maximum;
-    if (field.format === "email") input.type = "email";
-    if (field.format === "uri") input.type = "url";
-    if (field.format === "date") input.type = "date";
-    if (field.format === "date-time") input.type = "datetime-local";
-    if (field.minLength != null) input.minLength = field.minLength;
-    if (field.maxLength != null) input.maxLength = field.maxLength;
-    if (field.pattern) input.pattern = field.pattern;
-    if (field.placeholder) input.placeholder = field.placeholder;
+    container.appendChild(group);
+    return;
   }
+
+  label.htmlFor = `question-field-${index}`;
+  const input = document.createElement("input");
+  input.type = ["number", "integer"].includes(field.type) ? "number" : "text";
+  if (input.type === "number") input.step = field.type === "integer" ? "1" : "any";
+  if (input.type === "number" && field.minimum != null) input.min = field.minimum;
+  if (input.type === "number" && field.maximum != null) input.max = field.maximum;
+  if (field.format === "email") input.type = "email";
+  if (field.format === "uri") input.type = "url";
+  if (field.format === "date") input.type = "date";
+  if (field.format === "date-time") input.type = "datetime-local";
+  if (field.minLength != null) input.minLength = field.minLength;
+  if (field.maxLength != null) input.maxLength = field.maxLength;
+  if (field.pattern) input.pattern = field.pattern;
+  if (field.placeholder) input.placeholder = field.placeholder;
   input.id = `question-field-${index}`;
   input.dataset.fieldKey = key;
   input.dataset.fieldType = field.type || "string";
   if (field.default != null) input.value = String(field.default);
   if (field.required) input.required = true;
   group.appendChild(input);
-  if (field.custom && options.length) {
-    const customInput = document.createElement("input");
-    customInput.type = "text";
-    customInput.className = "custom-option";
-    customInput.placeholder = "Enter a custom value";
-    customInput.dataset.fieldKey = key;
-    customInput.hidden = true;
-    customInput.disabled = true;
-    group.appendChild(customInput);
-    input.addEventListener("change", () => {
-      const isCustom = input.value === "__custom__";
-      customInput.hidden = !isCustom;
-      customInput.disabled = !isCustom;
-      customInput.required = Boolean(isCustom && field.required);
-      if (isCustom) customInput.focus();
-      updateQuestionVisibility();
-    });
-  }
   input.addEventListener("input", updateQuestionVisibility);
-  input.addEventListener("change", updateQuestionVisibility);
   container.appendChild(group);
+}
+
+function answerCardOptions(field) {
+  if (field.type === "boolean" && !(Array.isArray(field.options) && field.options.length)) {
+    return [{ value: "true", label: "Yes" }, { value: "false", label: "No" }];
+  }
+  return Array.isArray(field.options) ? field.options : [];
+}
+
+function buildAnswerCards(field, key, labelText, mode) {
+  const cards = document.createElement("div");
+  cards.className = "answer-cards";
+  cards.dataset.fieldKey = key;
+  cards.dataset.fieldType = mode;
+  if (mode === "single") {
+    cards.setAttribute("role", "radiogroup");
+    cards.setAttribute("aria-label", labelText);
+  }
+
+  const addCard = (value, text) => {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "answer-card" + (mode === "multiselect" ? " toggle" : "");
+    card.dataset.value = value;
+    card.textContent = text;
+    card.tabIndex = cards.querySelector(".answer-card") ? -1 : 0;
+    if (mode === "single") {
+      card.setAttribute("role", "radio");
+      card.setAttribute("aria-checked", "false");
+      card.addEventListener("click", () => chooseSingleCard(card));
+    } else {
+      card.setAttribute("aria-pressed", "false");
+      card.addEventListener("click", () => {
+        const pressed = card.getAttribute("aria-pressed") !== "true";
+        card.setAttribute("aria-pressed", String(pressed));
+        card.classList.toggle("selected", pressed);
+        updateQuestionVisibility();
+      });
+    }
+    cards.appendChild(card);
+    return card;
+  };
+
+  for (const option of answerCardOptions(field)) {
+    const value = String(typeof option === "object" ? option.value : option);
+    const text = String(typeof option === "object" ? option.label || option.value : option);
+    const card = addCard(value, text);
+    if (mode === "single") {
+      if (field.default != null && String(field.default) === value) selectAnswerCard(cards, card);
+    } else if (Array.isArray(field.default) && field.default.map(String).includes(value)) {
+      card.setAttribute("aria-pressed", "true");
+      card.classList.add("selected");
+    }
+  }
+
+  if (field.custom && mode === "single") {
+    addCard("__custom__", "Enter a custom value…");
+  }
+
+  return cards;
+}
+
+function selectAnswerCard(cards, card) {
+  cards.dataset.value = card.dataset.value;
+  for (const item of cards.querySelectorAll(".answer-card")) {
+    const selected = item === card;
+    item.classList.toggle("selected", selected);
+    if (item.getAttribute("role") === "radio") item.setAttribute("aria-checked", String(selected));
+  }
+}
+
+function chooseSingleCard(card) {
+  if (card.disabled) return;
+  const cards = card.closest(".answer-cards");
+  const group = card.closest(".question-field");
+  selectAnswerCard(cards, card);
+  updateQuestionVisibility();
+  if (card.dataset.value === "__custom__") {
+    const custom = group.querySelector(".custom-option");
+    if (custom) custom.focus();
+    setQuestionStatus("");
+    return;
+  }
+  if (questionFormComplete()) {
+    submitCurrentQuestion();
+  } else {
+    setQuestionStatus("Answer the remaining fields to submit.");
+  }
+}
+
+function focusAnswerCard(card) {
+  for (const item of card.closest(".answer-cards").querySelectorAll(".answer-card")) {
+    item.tabIndex = item === card ? 0 : -1;
+  }
+  card.focus();
 }
 
 function currentQuestionAnswers() {
   const answer = {};
   const fields = activeQuestion && activeQuestion.fields ? activeQuestion.fields : [];
+  const groups = $("question-fields").querySelectorAll(".question-field");
   for (const [index, field] of fields.entries()) {
-    const group = $("question-fields").querySelectorAll(".question-field")[index];
+    const group = groups[index];
     if (!group || field.type === "external") continue;
     if (field.hidden && field.default !== undefined) {
       answer[field.key] = field.default;
@@ -530,20 +577,71 @@ function currentQuestionAnswers() {
     }
     if (group.hidden) continue;
     if (field.type === "multiselect") {
-      answer[field.key] = [...group.querySelectorAll('input[type="checkbox"]:checked')]
-        .map((input) => input.value);
+      answer[field.key] = [...group.querySelectorAll('.answer-card[aria-pressed="true"]')]
+        .map((card) => card.dataset.value);
       continue;
     }
-    const custom = group.querySelector(".custom-option");
-    const input = group.querySelector("[data-field-key]");
-    if (custom && !custom.disabled) answer[field.key] = custom.value;
-    else if (input && field.type === "boolean" && input.value !== "") {
-      answer[field.key] = input.value === "true";
-    } else if (input && input.type === "number" && input.value !== "") {
+    const cards = group.querySelector(".answer-cards");
+    if (cards) {
+      let value = cards.dataset.value || "";
+      if (value === "__custom__") {
+        const custom = group.querySelector(".custom-option");
+        value = custom ? custom.value : "";
+      }
+      if (field.type === "boolean" && value !== "") {
+        answer[field.key] = value === "true";
+      } else if (["number", "integer"].includes(field.type) && value !== "") {
+        answer[field.key] = Number(value);
+      } else {
+        answer[field.key] = value;
+      }
+      continue;
+    }
+    const input = group.querySelector("input[data-field-key]");
+    if (!input) continue;
+    if (["number", "integer"].includes(field.type) && input.value !== "") {
       answer[field.key] = Number(input.value);
-    } else if (input) answer[field.key] = input.value;
+    } else {
+      answer[field.key] = input.value;
+    }
   }
   return answer;
+}
+
+function questionFormComplete() {
+  const fields = activeQuestion && activeQuestion.fields ? activeQuestion.fields : [];
+  const groups = $("question-fields").querySelectorAll(".question-field");
+  for (const [index, field] of fields.entries()) {
+    const group = groups[index];
+    if (!group || field.type === "external" || field.hidden || group.hidden) continue;
+    if (field.type === "multiselect") {
+      const minimum = field.minItems != null ? field.minItems : (field.required ? 1 : 0);
+      const selected = group.querySelectorAll('.answer-card[aria-pressed="true"]').length;
+      if (selected < minimum) return false;
+      continue;
+    }
+    const cards = group.querySelector(".answer-cards");
+    if (cards) {
+      const value = cards.dataset.value || "";
+      if (field.required && value === "") return false;
+      if (value === "__custom__") {
+        const custom = group.querySelector(".custom-option");
+        if (!custom || !custom.value.trim()) return false;
+      }
+      continue;
+    }
+    const input = group.querySelector("input[data-field-key]");
+    if (input && field.required && !input.checkValidity()) return false;
+  }
+  return true;
+}
+
+function questionNeedsSubmitCard() {
+  return [...$("question-fields").querySelectorAll(".question-field")].some((group) => {
+    if (group.hidden) return false;
+    if (group.querySelector('.answer-cards[data-field-type="multiselect"]')) return true;
+    return [...group.querySelectorAll("input")].some((input) => !input.hidden);
+  });
 }
 
 function updateQuestionVisibility() {
@@ -562,12 +660,12 @@ function updateQuestionVisibility() {
         : value === condition.value || String(value) === String(condition.value);
       return condition.op === "neq" ? matches : !matches;
     });
-    for (const input of group.querySelectorAll("input, select")) {
+    for (const input of group.querySelectorAll("input")) {
       if (group.hidden) {
         input.disabled = true;
       } else if (input.classList.contains("custom-option")) {
-        const select = group.querySelector("select");
-        const customSelected = select && select.value === "__custom__";
+        const cards = group.querySelector(".answer-cards");
+        const customSelected = cards && cards.dataset.value === "__custom__";
         input.hidden = !customSelected;
         input.disabled = !customSelected;
         input.required = Boolean(customSelected && field.required);
@@ -575,7 +673,11 @@ function updateQuestionVisibility() {
         input.disabled = false;
       }
     }
+    for (const card of group.querySelectorAll(".answer-card")) {
+      card.disabled = group.hidden;
+    }
   }
+  $("question-submit").hidden = !activeQuestion || !questionNeedsSubmitCard();
 }
 
 async function openQuestion(sessionId, formId) {
@@ -585,6 +687,7 @@ async function openQuestion(sessionId, formId) {
   $("question-title").textContent = "Loading OpenCode question…";
   $("question-description").textContent = "";
   $("question-fields").replaceChildren();
+  $("question-submit").hidden = true;
   $("question-submit").disabled = true;
   setQuestionStatus("Loading question…");
   if (!dialog.open) dialog.showModal();
@@ -603,9 +706,13 @@ async function openQuestion(sessionId, formId) {
     $("question-title").textContent = form.title || "OpenCode question";
     $("question-description").textContent = form.description || "";
     form.fields.forEach((field, index) => appendQuestionField($("question-fields"), field, index));
-    updateQuestionVisibility();
     $("question-submit").disabled = false;
+    updateQuestionVisibility();
     setQuestionStatus("");
+    const firstControl = $("question-fields").querySelector(
+      ".question-field:not([hidden]) .answer-card, .question-field:not([hidden]) input"
+    );
+    if (firstControl) firstControl.focus();
   } catch (error) {
     if (request !== questionRequest) return;
     $("question-title").textContent = "OpenCode question unavailable";
@@ -613,8 +720,14 @@ async function openQuestion(sessionId, formId) {
   }
 }
 
-async function submitQuestion(event) {
-  event.preventDefault();
+function setQuestionInteractive(disabled) {
+  $("question-fields").querySelectorAll("input, button").forEach((element) => {
+    element.disabled = disabled;
+  });
+  $("question-submit").disabled = disabled;
+}
+
+async function submitCurrentQuestion() {
   if (!activeQuestion) return;
   const form = $("question-form");
   if (!form.reportValidity()) return;
@@ -624,7 +737,7 @@ async function submitQuestion(event) {
     const group = [...$("question-fields").querySelectorAll(".question-field")]
       .find((item) => item.dataset.fieldKey === field.key);
     if (!group || group.hidden) continue;
-    const selected = group.querySelectorAll('input[type="checkbox"]:checked').length;
+    const selected = group.querySelectorAll('.answer-card[aria-pressed="true"]').length;
     const minimum = field.minItems != null ? field.minItems : (field.required ? 1 : 0);
     if (selected < minimum) {
       setQuestionStatus(`Select at least ${minimum} option${minimum === 1 ? "" : "s"}.`, true);
@@ -638,8 +751,7 @@ async function submitQuestion(event) {
 
   const answer = currentQuestionAnswers();
 
-  const submit = $("question-submit");
-  submit.disabled = true;
+  setQuestionInteractive(true);
   setQuestionStatus("Submitting answer…");
   try {
     const response = await fetch(`${questionEndpoint(activeQuestion.sessionId, activeQuestion.formId)}/reply`, {
@@ -652,19 +764,27 @@ async function submitQuestion(event) {
     setQuestionStatus("Answer submitted. OpenCode confirmed the reply.");
     $("question-title").textContent = "Question answered";
     $("question-fields").replaceChildren();
+    $("question-submit").hidden = true;
     activeQuestion = null;
     window.setTimeout(() => {
       if ($("question-dialog").open) $("question-dialog").close();
     }, 900);
   } catch (error) {
     setQuestionStatus(error.message || "Could not submit this answer.", true);
-    submit.disabled = false;
+    $("question-submit").disabled = false;
+    updateQuestionVisibility();
   }
+}
+
+async function submitQuestion(event) {
+  event.preventDefault();
+  await submitCurrentQuestion();
 }
 
 function closeQuestion() {
   questionRequest += 1;
   activeQuestion = null;
+  $("question-submit").hidden = true;
   $("question-dialog").close();
 }
 
@@ -899,12 +1019,40 @@ $("completion-sound").addEventListener("click", () => toggleSoundPreference("com
 initializeSoundPreferences();
 initializeSavedAlerts();
 $("notes").addEventListener("click", (event) => {
-  const button = event.target.closest(".question-link");
-  if (button) openQuestion(button.dataset.sessionId, button.dataset.formId);
+  const item = event.target.closest("li[data-session-id]");
+  if (item) openQuestion(item.dataset.sessionId, item.dataset.formId);
+});
+$("notes").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const item = event.target.closest("li[data-session-id]");
+  if (!item) return;
+  event.preventDefault();
+  openQuestion(item.dataset.sessionId, item.dataset.formId);
+});
+$("question-fields").addEventListener("keydown", (event) => {
+  const card = event.target.closest(".answer-card");
+  if (!card || card.disabled) return;
+  const cards = [...card.closest(".answer-cards").querySelectorAll(".answer-card")];
+  const index = cards.indexOf(card);
+  if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+    event.preventDefault();
+    focusAnswerCard(cards[(index + 1) % cards.length]);
+  } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+    event.preventDefault();
+    focusAnswerCard(cards[(index - 1 + cards.length) % cards.length]);
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    focusAnswerCard(cards[0]);
+  } else if (event.key === "End") {
+    event.preventDefault();
+    focusAnswerCard(cards[cards.length - 1]);
+  } else if (event.key === "Enter" && card.classList.contains("toggle")) {
+    event.preventDefault();
+    submitCurrentQuestion();
+  }
 });
 $("question-form").addEventListener("submit", submitQuestion);
 $("question-close").addEventListener("click", closeQuestion);
-$("question-dismiss").addEventListener("click", closeQuestion);
 $("question-dialog").addEventListener("cancel", (event) => {
   event.preventDefault();
   closeQuestion();

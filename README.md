@@ -12,8 +12,8 @@ A local, dependency-free dashboard that shows, in one page:
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
 
-Notifications do not expose session commands; pending OpenCode questions are
-clickable and open a form to submit an answer.
+Notifications do not expose session commands; the whole pending-question card is
+clickable and opens the answer form.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
@@ -26,13 +26,18 @@ notifications, while completion chimes are not throttled. Alert preferences
 are restored on reload when browser permission is still granted; a browser may
 require another gesture to resume audio.
 
-Click a pending question in the dashboard or its desktop notification to open
-the matching OpenCode form. The dashboard renders the form fields and submits
-answers through the local server; OpenCode credentials are never sent to the
-browser. A question is shown as answered only after OpenCode confirms the
-reply. Replies or cancellations made in another OpenCode client are reflected
-when their events arrive. If a question is no longer pending or OpenCode
-rejects a reply, the form displays an error and remains unanswered.
+Click anywhere on a pending question card in the dashboard (or its desktop
+notification) to open the matching OpenCode form. Answers render as full cards
+that show the entire choice — no dropdowns. Picking a single-choice card
+submits the answer immediately; there is no separate submit step. Multi-select
+choices toggle on click or Space and submit with the **Submit answer** card or
+Enter; typed and custom values submit with Enter or the submit card. Arrow
+keys move between answer cards, and Enter selects the focused card. The
+dashboard submits answers through the local server; OpenCode credentials are
+never sent to the browser. A question is shown as answered only after OpenCode
+confirms the reply. Replies or cancellations made in another OpenCode client
+are reflected when their events arrive. If a question is no longer pending or
+OpenCode rejects a reply, the form displays an error and remains unanswered.
 
 ## Run
 
