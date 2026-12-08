@@ -696,7 +696,7 @@ li.idle .status { color: var(--dim); }
   max-height: calc(100dvh - 28px);
   overflow: auto;
   padding: 20px;
-  border: 1px solid var(--green-soft);
+  border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--panel);
   color: var(--text);
@@ -768,6 +768,30 @@ li.idle .status { color: var(--dim); }
   font: inherit;
 }
 
+/* Multi-question delineation: each visible question gets a numbered heading
+   and a neutral divider below it (except the last visible question), so a
+   form with several questions reads as distinct steps instead of one green
+   block. Single-question forms keep the compact layout. Hidden fields do not
+   generate boxes, so they neither increment the counter nor match the
+   divider selector — even when hidden conditional fields sit between
+   visible ones. */
+#question-fields.has-multiple { counter-reset: question; }
+
+#question-fields.has-multiple .question-field { counter-increment: question; }
+
+#question-fields.has-multiple .question-field > label {
+  font-size: 1.0714em;
+}
+
+#question-fields.has-multiple .question-field > label::before {
+  content: counter(question) ". ";
+}
+
+#question-fields.has-multiple .question-field:not([hidden]):has(~ .question-field:not([hidden])) {
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
 .answer-cards {
   display: grid;
   gap: 8px;
@@ -818,6 +842,13 @@ li.idle .status { color: var(--dim); }
   border-color: var(--green);
   background: #14251b;
   color: var(--green);
+}
+
+/* Selection also carries a checkmark so it is never color-only. */
+.answer-card.selected .answer-card-title::after,
+.answer-card[aria-pressed="true"] .answer-card-title::after {
+  content: "✓";
+  margin-left: 7px;
 }
 
 .answer-card:disabled {

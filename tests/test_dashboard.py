@@ -147,6 +147,83 @@ class TestQuestionSubmitFlow(unittest.TestCase):
         self.assertTrue(self.single_select_submits_immediately(fields))
 
 
+class TestQuestionDelineation(unittest.TestCase):
+    """Model question-dialog delineation; app.js is syntax-checked separately."""
+
+    @classmethod
+    def visible_fields(cls, fields, answers):
+        # Mirrors updateQuestionVisibility(): static hidden flags always hide a
+        # field, and when-gated fields hide until a current answer satisfies a
+        # condition (an unanswered key keeps the gated field hidden).
+        def hidden(field):
+            if field.get("hidden"):
+                return True
+            conditions = field.get("when")
+            if not isinstance(conditions, list):
+                return False
+            for condition in conditions:
+                value = answers.get(condition["key"])
+                if value is None:
+                    return True
+                matches = (
+                    condition["value"] in value
+                    if isinstance(value, list)
+                    else value == condition["value"] or str(value) == str(condition["value"])
+                )
+                if condition.get("op") == "neq":
+                    if matches:
+                        return True
+                elif not matches:
+                    return True
+            return False
+
+        return [field for field in fields if not hidden(field)]
+
+    @classmethod
+    def delineated(cls, fields, answers):
+        # Mirrors the has-multiple toggle: numbered headings and dividers
+        # apply only when more than one field group is visible.
+        return len(cls.visible_fields(fields, answers)) > 1
+
+    def test_single_question_stays_compact(self):
+        fields = [{"type": "string", "key": "q1", "options": ["a", "b"], "required": True}]
+        self.assertFalse(self.delineated(fields, {}))
+
+    def test_multiple_questions_are_delineated(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "options": ["c", "d"], "required": True},
+        ]
+        self.assertTrue(self.delineated(fields, {}))
+
+    def test_conditional_question_delineates_only_when_visible(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "when": [{"key": "q1", "value": "a"}]},
+        ]
+        # The gated field stays hidden before q1 is answered and when the
+        # answer does not satisfy the condition; it is delineated once shown.
+        self.assertFalse(self.delineated(fields, {}))
+        self.assertFalse(self.delineated(fields, {"q1": "b"}))
+        self.assertTrue(self.delineated(fields, {"q1": "a"}))
+
+    def test_hidden_field_does_not_trigger_delineation(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "hidden": True, "default": "x"},
+        ]
+        self.assertFalse(self.delineated(fields, {}))
+
+    def test_external_step_counts_as_a_visible_group(self):
+        # External steps render like questions (label plus link), so a form
+        # mixing a question and a link still delineates the two groups.
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "external", "key": "link", "url": "https://example.com"},
+        ]
+        self.assertTrue(self.delineated(fields, {}))
+
+
 # --------------------------------------------------------------------------
 # Fixtures (shapes captured from llama.cpp b11669 and OpenCode 2.4.5)
 # --------------------------------------------------------------------------
@@ -1511,6 +1588,26 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".card-toggle {\n  flex: none;\n  margin-left: auto;", css)
         self.assertIn(".collapsible.collapsed .card-heading", css)
         self.assertIn("flex-wrap: wrap", css)
+
+    def test_question_dialog_delineation(self):
+        """Multiple visible questions are delineated; selection gains a checkmark."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn('"has-multiple"', js)
+        self.assertIn(".question-field:not([hidden])", js)
+        _, css, _ = self.get("/style.css")
+        # Numbered headings and dividers apply only to multi-question forms.
+        self.assertIn("#question-fields.has-multiple", css)
+        self.assertIn("counter-reset: question", css)
+        self.assertIn("counter-increment: question", css)
+        self.assertIn('content: counter(question) ". "', css)
+        self.assertIn(":has(~ .question-field:not([hidden]))", css)
+        self.assertIn("border-bottom: 1px solid var(--border-soft)", css)
+        # Selection is also marked with a checkmark, not color alone.
+        self.assertIn(".answer-card.selected .answer-card-title::after", css)
+        self.assertIn('.answer-card[aria-pressed="true"] .answer-card-title::after', css)
+        self.assertIn('content: "✓"', css)
+        # Green is reserved for selection, actions, focus, and status.
+        self.assertNotIn("border: 1px solid var(--green-soft)", css)
 
     def test_session_aging_and_failed_dot_pulse(self):
         """Completed sessions age to a muted look after 10 minutes, and the
