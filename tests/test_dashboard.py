@@ -11,12 +11,17 @@ Run from the project root:
 
 import base64
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import ClassVar
 
 import server
@@ -583,9 +588,81 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("processAttentionAlerts", body)
         self.assertIn("playCompletionChime", body)
         self.assertIn('SpeechSynthesisUtterance("Huh?")', body)
+        self.assertIn("ALERT_PREFERENCE_KEY", body)
+        self.assertIn("initializeSavedAlerts", body)
+        self.assertIn("localStorage.setItem", body)
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))
+
+    def test_systemd_make_install_and_remove_targets(self):
+        root = Path(server.BASE_DIR)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            unit_dir = temp / "systemd-user"
+            log_path = temp / "systemctl.log"
+            fake_systemctl = temp / "systemctl"
+            bashrc = temp / ".bashrc"
+            old_alias = "alias llstart='systemctl --user start llama-cpp-wsl.service'"
+            new_alias = (
+                "alias llstart='systemctl --user start "
+                "llama-cpp-wsl.service llamacpp-dashboard.service'"
+            )
+            bashrc.write_text(f"# unrelated setting\n{old_alias}\n", encoding="utf-8")
+            fake_systemctl.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log_path}'\n",
+                encoding="utf-8",
+            )
+            fake_systemctl.chmod(0o755)
+            env = os.environ.copy()
+            make_executable = shutil.which("make")
+            self.assertIsNotNone(make_executable)
+
+            subprocess.run(  # noqa: S603 - invokes the repository's fixed Makefile
+                [
+                    make_executable,
+                    "install",
+                    f"SYSTEMD_USER_DIR={unit_dir}",
+                    f"BASHRC={bashrc}",
+                    f"SYSTEMCTL={fake_systemctl}",
+                ],
+                cwd=root,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            unit_path = unit_dir / "llamacpp-dashboard.service"
+            unit = unit_path.read_text(encoding="utf-8")
+            self.assertIn(f"WorkingDirectory={root}", unit)
+            self.assertIn(f"ExecStart=/usr/bin/python3 {root}/server.py", unit)
+            install_calls = log_path.read_text(encoding="utf-8")
+            self.assertIn("--user daemon-reload", install_calls)
+            self.assertIn("--user enable --now llamacpp-dashboard.service", install_calls)
+            self.assertIn(new_alias, bashrc.read_text(encoding="utf-8"))
+
+            subprocess.run(  # noqa: S603 - invokes the repository's fixed Makefile
+                [
+                    make_executable,
+                    "systemctl-remove",
+                    f"SYSTEMD_USER_DIR={unit_dir}",
+                    f"BASHRC={bashrc}",
+                    f"SYSTEMCTL={fake_systemctl}",
+                ],
+                cwd=root,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertFalse(unit_path.exists())
+            remove_calls = log_path.read_text(encoding="utf-8")
+            self.assertIn("--user disable --now llamacpp-dashboard.service", remove_calls)
+            self.assertIn("--user reset-failed llamacpp-dashboard.service", remove_calls)
+            self.assertIn(old_alias, bashrc.read_text(encoding="utf-8"))
+            self.assertIn("# unrelated setting", bashrc.read_text(encoding="utf-8"))
 
     def test_favicon_svg(self):
         status, body, ctype = self.get("/favicon.svg")

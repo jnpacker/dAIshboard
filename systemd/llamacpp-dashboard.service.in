@@ -1,0 +1,20 @@
+[Unit]
+Description=Local Agent and Inference Dashboard
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 @APP_DIR@/server.py
+WorkingDirectory=@APP_DIR@
+Environment=HOME=%h
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

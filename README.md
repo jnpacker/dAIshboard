@@ -16,8 +16,10 @@ Notifications are informational only — no links or session commands.
 Use **Enable alerts** in the Notifications panel to allow browser/Windows
 notifications and sounds for new questions and completed sessions. Questions
 show a beaver notification and speak “Huh?”; completed sessions use the moose
-notification and chime. Permission is requested by the browser; alerts are
-enabled for the current page until turned off or reloaded.
+notification and chime. The first enable requires browser permission and a
+user gesture. Once enabled, the preference is restored on reload when browser
+permission is still granted; a browser may require another gesture to resume
+audio.
 
 ## Run
 
@@ -25,6 +27,22 @@ enabled for the current page until turned off or reloaded.
 python3 server.py
 # open http://127.0.0.1:7860
 ```
+
+To install and start the dashboard as a user service:
+
+```sh
+make install       # or: make systemctl
+systemctl --user start llamacpp-dashboard.service
+```
+
+The service runs independently of llama.cpp. Installation updates the standard
+`llstart` alias in `~/.bashrc` to start both services. Open a new shell or
+reload the file with `source ~/.bashrc` to use the updated alias.
+
+Remove the installed dashboard service with `make uninstall` (or
+`make systemctl-remove`). This stops and disables the service, removes its unit
+file, reloads the user service manager, and restores the standard `llstart`
+alias to start only llama.cpp.
 
 Python 3.9+ standard library only; no packages to install.
 
@@ -34,7 +52,7 @@ Python 3.9+ standard library only; no packages to install.
 make check    # lint + build + tests (everything below)
 make lint     # ruff check + format check, plus esprima JS syntax check
 make build    # byte-compilation of all Python sources
-make test     # 32 unit/runtime tests (loopback only, no external network)
+make test     # unit/runtime tests (loopback only, no external network)
 ```
 
 The test suite covers the parsing helpers, notification pipeline

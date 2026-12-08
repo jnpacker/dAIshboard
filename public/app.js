@@ -6,6 +6,7 @@
 "use strict";
 
 const POLL_MS = 2000;
+const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 
 let lastFetchOk = 0;
 let backendOnline = true;
@@ -335,9 +336,49 @@ function setAlertButton(label, title, disabled = false) {
   button.setAttribute("aria-pressed", String(alertsEnabled));
 }
 
+function saveAlertPreference(enabled) {
+  try {
+    window.localStorage.setItem(ALERT_PREFERENCE_KEY, String(enabled));
+  } catch (err) {
+    // Storage may be unavailable in private browsing or restricted contexts.
+  }
+}
+
+function initializeSavedAlerts() {
+  let savedPreference = false;
+  try {
+    savedPreference = window.localStorage.getItem(ALERT_PREFERENCE_KEY) === "true";
+  } catch (err) {
+    // Keep alerts opt-in when browser storage is unavailable.
+  }
+
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!savedPreference || !("Notification" in window) || !AudioContextClass) return;
+  if (Notification.permission !== "granted") {
+    if (Notification.permission === "denied") {
+      setAlertButton("Alerts blocked", "Allow notifications for this site in browser settings", true);
+    }
+    return;
+  }
+
+  alertsEnabled = true;
+  alertAudio = new AudioContextClass();
+  setAlertButton("Alerts on", "Click to turn off question and session completion notifications and sounds");
+  // A browser may require a fresh user gesture to resume audio after reload.
+  alertAudio.resume().catch(() => {
+    if (alertsEnabled) {
+      setAlertButton(
+        "Alerts on",
+        "Notifications are restored. If sounds are blocked, turn alerts off and re-enable them to activate audio.",
+      );
+    }
+  });
+}
+
 async function toggleSessionAlerts() {
   if (alertsEnabled) {
     alertsEnabled = false;
+    saveAlertPreference(false);
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     if (alertAudio) {
       alertAudio.close();
@@ -369,6 +410,7 @@ async function toggleSessionAlerts() {
       return;
     }
     alertsEnabled = true;
+    saveAlertPreference(true);
     setAlertButton("Alerts on", "Click to turn off question and session completion notifications and sounds");
   } catch (err) {
     if (alertAudio) {
@@ -429,3 +471,4 @@ tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
 $("session-alerts").addEventListener("click", toggleSessionAlerts);
+initializeSavedAlerts();
