@@ -11,10 +11,17 @@
   <div class="wrap">
     <header>
       <h1>Agent &amp; Inference Dashboard</h1>
-      <div class="pills">
-        <span class="pill" id="pill-opencode"><span class="dot"></span><span class="label">OpenCode</span></span>
-        <span class="pill" id="pill-llama"><span class="dot"></span><span class="label">llama.cpp</span></span>
-        <span class="pill" id="pill-updated"><span class="label">—</span></span>
+      <div class="header-actions">
+        <div class="font-controls" role="group" aria-label="Dashboard text size">
+          <button id="font-decrease" type="button" aria-label="Decrease dashboard text size">A−</button>
+          <button id="font-reset" type="button" aria-label="Reset dashboard text size to default" aria-live="polite">100%</button>
+          <button id="font-increase" type="button" aria-label="Increase dashboard text size">A+</button>
+        </div>
+        <div class="pills">
+          <span class="pill" id="pill-opencode"><span class="dot"></span><span class="label">OpenCode</span></span>
+          <span class="pill" id="pill-llama"><span class="dot"></span><span class="label">llama.cpp</span></span>
+          <span class="pill" id="pill-updated"><span class="label">—</span></span>
+        </div>
       </div>
     </header>
 
@@ -72,6 +79,46 @@
           </div>
         </div>
         <ul class="notes" id="notes"></ul>
+      </section>
+    </div>
+
+    <section class="panel">
+      <h2>Costs &amp; Usage <span class="count" id="cost-sessions"></span></h2>
+      <div id="costs">
+        <div class="offline">Loading cost history…</div>
+      </div>
+    </section>
+
+    <div class="cols">
+      <section class="panel">
+        <h2>Session History <span class="count" id="history-count"></span></h2>
+        <div class="history-controls">
+          <select id="history-status" aria-label="Filter sessions by status">
+            <option value="">All statuses</option>
+            <option value="working">Working</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+            <option value="idle">Idle</option>
+            <option value="deleted">Deleted</option>
+          </select>
+          <input id="history-search" type="search" placeholder="Search titles…" autocomplete="off"
+                 aria-label="Search session history by title">
+        </div>
+        <ul class="sessions" id="history-sessions"></ul>
+        <div class="history-pager">
+          <button type="button" class="pager-button" id="history-prev">‹ Newer</button>
+          <span class="pager-range" id="history-range"></span>
+          <button type="button" class="pager-button" id="history-next">Older ›</button>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Notification History</h2>
+        <ul class="notes" id="history-notes"></ul>
+        <div class="history-pager">
+          <button type="button" class="pager-button" id="notes-prev">‹ Newer</button>
+          <span class="pager-range" id="notes-range"></span>
+          <button type="button" class="pager-button" id="notes-next">Older ›</button>
+        </div>
       </section>
     </div>
 
