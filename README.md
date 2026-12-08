@@ -45,7 +45,9 @@ require another gesture to resume audio.
 
 The header’s **A−** and **A+** controls adjust dashboard text from 80% to 150%
 in 10% steps. The percentage button resets text to the 100% default, and the
-selected size is remembered across reloads.
+selected size is remembered across reloads. The question dialog is exempt: it
+always renders at its original text size, so the popup stays compact and
+matches the core dashboard page.
 
 Click anywhere on a pending question card in the dashboard (or its desktop
 notification) to open the matching OpenCode form. The dialog grows to show
