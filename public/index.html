@@ -137,7 +137,22 @@
       </form>
     </dialog>
 
-    <footer>local dashboard · no data leaves this machine</footer>
+    <footer class="dashboard-footer">
+      <div class="theme-controls">
+        <label for="theme-select">Theme</label>
+        <select id="theme-select" aria-label="Dashboard color theme">
+          <option value="green">Green</option>
+          <option value="amber">Amber</option>
+          <option value="black">Black</option>
+          <option value="dark-grey">Dark Grey</option>
+          <option value="lavender">Lavender</option>
+          <option value="mint">Mint</option>
+          <option value="rose">Rose</option>
+          <option value="sky">Sky</option>
+        </select>
+      </div>
+      <span>local dashboard · no data leaves this machine</span>
+    </footer>
   </div>
   <script src="app.js"></script>
 </body>

@@ -58,6 +58,11 @@ selected size is remembered across reloads. The question dialog is exempt: it
 always renders at its original text size, so the popup stays compact and
 matches the core dashboard page.
 
+The **Theme** selector at the bottom of the dashboard offers Green, Amber,
+Black, Dark Grey, and the pastel Lavender, Mint, Rose, and Sky palettes. Green
+is the default; the selected theme is remembered across reloads. Status colors
+remain distinct from each theme’s accent colors.
+
 Click anywhere on a pending question card in the dashboard (or its desktop
 notification) to open the matching OpenCode form. The dialog grows to show
 every question and only scrolls once the form fills the screen. Forms with
