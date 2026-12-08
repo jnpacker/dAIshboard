@@ -598,11 +598,12 @@ function chooseSingleCard(card) {
     setQuestionStatus("");
     return;
   }
-  if (questionFormComplete()) {
+  const complete = questionFormComplete();
+  if (!questionNeedsSubmitCard() && complete) {
     submitCurrentQuestion();
-  } else {
-    setQuestionStatus("Answer the remaining fields to submit.");
+    return;
   }
+  setQuestionStatus(complete ? "" : "Answer the remaining fields to submit.");
 }
 
 function focusAnswerCard(card) {
@@ -685,6 +686,9 @@ function questionFormComplete() {
 }
 
 function questionNeedsSubmitCard() {
+  const fields = activeQuestion && activeQuestion.fields ? activeQuestion.fields : [];
+  const answerable = fields.filter((field) => field.type !== "external" && !field.hidden);
+  if (answerable.length > 1) return true;
   return [...$("question-fields").querySelectorAll(".question-field")].some((group) => {
     if (group.hidden) return false;
     if (group.querySelector('.answer-cards[data-field-type="multiselect"]')) return true;

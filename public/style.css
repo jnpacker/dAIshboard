@@ -509,7 +509,10 @@ li.idle .status { color: var(--dim); }
 
 #question-dialog {
   width: min(560px, calc(100vw - 28px));
-  max-height: min(85vh, 760px);
+  /* Grow to the content and only scroll once the form fills the screen.
+     dvh tracks mobile browser chrome; vh is the fallback. */
+  max-height: calc(100vh - 28px);
+  max-height: calc(100dvh - 28px);
   overflow: auto;
   padding: 20px;
   border: 1px solid var(--green-soft);
