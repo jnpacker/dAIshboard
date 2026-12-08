@@ -27,8 +27,14 @@ card's choice is remembered across page refreshes for as long as the
 dashboard keeps running.
 
 Notifications do not expose session commands; the whole pending-question card is
-clickable and opens the answer form. A **Session failed** notification links to
-that session in the OpenCode web UI without submitting a retry.
+clickable and opens the answer form. **Session failed** and **Session completed**
+notifications link to that session in the OpenCode web UI without submitting a
+retry. Once a question is answered, cancelled, or closed, its notification mutes:
+the `?` icon, the text, and the status label drop to the dim color so the panel
+no longer looks like something is waiting. Clicking a **Session completed**
+notification — in the panel or on its desktop pop-up — opens the session in the
+OpenCode web UI and mutes the notification; the muted state is kept per browser
+and survives reloads.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
@@ -149,7 +155,9 @@ so switching between worktrees keeps one shared history.
   cost history is never lost; they appear in the Session History filter and
   are excluded from cost totals.
 - **Notifications** — the notification feed is persisted and reloaded on
-  startup. Pending OpenCode questions keep their status across restarts and
+  startup. Completion and failure notifications keep their session id, so
+  their OpenCode web UI links are rebuilt after a restart. Pending OpenCode
+  questions keep their status across restarts and
   are reconciled after reconnects: forms settled elsewhere are marked
   answered/cancelled, and forms that no longer exist are marked closed.
 - **Privacy** — only metadata is stored (titles, agents, models, tokens,
