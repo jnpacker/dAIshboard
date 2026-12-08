@@ -1,0 +1,557 @@
+#!/usr/bin/env python3
+"""SQLite persistence for the Agent & Inference Dashboard.
+
+Stores OpenCode agents and sessions (with cost and token totals in dedicated
+columns so usage can be aggregated with plain SQL) plus the dashboard's
+notification history, so all of it survives restarts.
+
+Standard library only (sqlite3), Python 3.9+.
+"""
+
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL DEFAULT '',
+    first_seen_ms INTEGER NOT NULL,
+    last_seen_ms  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id               TEXT PRIMARY KEY,
+    parent_id        TEXT,
+    project_id       TEXT,
+    directory        TEXT NOT NULL DEFAULT '',
+    title            TEXT NOT NULL DEFAULT '',
+    agent_id         TEXT,
+    model_id         TEXT,
+    outcome          TEXT,
+    status           TEXT NOT NULL DEFAULT 'idle',
+    tokens_in        INTEGER NOT NULL DEFAULT 0,
+    tokens_out       INTEGER NOT NULL DEFAULT 0,
+    tokens_reasoning INTEGER NOT NULL DEFAULT 0,
+    cache_read       INTEGER NOT NULL DEFAULT 0,
+    cache_write      INTEGER NOT NULL DEFAULT 0,
+    cost             REAL NOT NULL DEFAULT 0,
+    created_ms       INTEGER,
+    updated_ms       INTEGER,
+    busy_ms          INTEGER,
+    first_seen_ms    INTEGER NOT NULL,
+    last_synced_ms   INTEGER NOT NULL,
+    deleted          INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_ms);
+CREATE INDEX IF NOT EXISTS idx_sessions_agent ON sessions(agent_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_model ON sessions(model_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_ms        INTEGER NOT NULL,
+    kind         TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    detail       TEXT NOT NULL DEFAULT '',
+    event_id     TEXT,
+    session_id   TEXT,
+    form_id      TEXT,
+    form_status  TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_event
+    ON notifications(event_id) WHERE event_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_notifications_ts ON notifications(ts_ms);
+CREATE INDEX IF NOT EXISTS idx_notifications_form ON notifications(session_id, form_id);
+"""
+
+SESSION_FIELDS = (
+    "id",
+    "parent_id",
+    "project_id",
+    "directory",
+    "title",
+    "agent_id",
+    "model_id",
+    "outcome",
+    "status",
+    "tokens_in",
+    "tokens_out",
+    "tokens_reasoning",
+    "cache_read",
+    "cache_write",
+    "cost",
+    "created_ms",
+    "updated_ms",
+    "busy_ms",
+)
+
+SESSION_UPSERT = """
+INSERT INTO sessions (
+    id, parent_id, project_id, directory, title, agent_id, model_id,
+    outcome, status, tokens_in, tokens_out, tokens_reasoning,
+    cache_read, cache_write, cost, created_ms, updated_ms, busy_ms,
+    first_seen_ms, last_synced_ms, deleted
+) VALUES (
+    :id, :parent_id, :project_id, :directory, :title, :agent_id, :model_id,
+    :outcome, :status, :tokens_in, :tokens_out, :tokens_reasoning,
+    :cache_read, :cache_write, :cost, :created_ms, :updated_ms, :busy_ms,
+    :now, :now, 0
+)
+ON CONFLICT(id) DO UPDATE SET
+    parent_id        = excluded.parent_id,
+    project_id       = excluded.project_id,
+    directory        = excluded.directory,
+    title            = excluded.title,
+    agent_id         = excluded.agent_id,
+    model_id         = excluded.model_id,
+    outcome          = excluded.outcome,
+    status           = excluded.status,
+    tokens_in        = excluded.tokens_in,
+    tokens_out       = excluded.tokens_out,
+    tokens_reasoning = excluded.tokens_reasoning,
+    cache_read       = excluded.cache_read,
+    cache_write      = excluded.cache_write,
+    cost             = excluded.cost,
+    created_ms       = excluded.created_ms,
+    updated_ms       = excluded.updated_ms,
+    busy_ms          = excluded.busy_ms,
+    last_synced_ms   = excluded.last_synced_ms,
+    deleted          = 0
+"""
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def log(msg: str) -> None:
+    print(f"[store] {msg}", flush=True)
+
+
+def default_db_path() -> Path:
+    """Database location: $DASH_DB or the user's state directory."""
+    override = os.environ.get("DASH_DB", "").strip()
+    if override:
+        return Path(override)
+    return Path.home() / ".local" / "state" / "llamacpp-dashboard" / "dashboard.db"
+
+
+def _escape_like(text: str) -> str:
+    """Escape LIKE wildcards so user search text matches literally."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _model_label(model_id: str) -> str:
+    return model_id.rsplit("/", 1)[-1] if model_id else ""
+
+
+def _dir_label(directory: str) -> str:
+    return directory.rstrip("/").rsplit("/", 1)[-1] if directory else ""
+
+
+class DashboardStore:
+    """Thread-safe SQLite persistence (one connection guarded by a lock).
+
+    Every public method swallows sqlite3 errors after logging them: the
+    dashboard must keep serving live data even when persistence breaks.
+    """
+
+    def __init__(self, path) -> None:
+        self.path = Path(path)
+        self.lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        with self._conn:
+            self._conn.executescript(SCHEMA)
+            self._conn.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+                "ON CONFLICT(key) DO NOTHING",
+                (str(SCHEMA_VERSION),),
+            )
+
+    def close(self) -> None:
+        with self.lock:
+            self._conn.close()
+
+    # ------------------------------------------------------------------
+    # Agents
+    # ------------------------------------------------------------------
+
+    def upsert_agents(self, agents) -> None:
+        """Persist [{id, name}] rows from OpenCode's /api/agent."""
+        now = now_ms()
+        rows = [
+            (a["id"], a.get("name") or a["id"], now, now)
+            for a in agents
+            if isinstance(a, dict) and a.get("id")
+        ]
+        if not rows:
+            return
+        try:
+            with self.lock, self._conn:
+                self._conn.executemany(
+                    "INSERT INTO agents (id, name, first_seen_ms, last_seen_ms) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET "
+                    "name = excluded.name, last_seen_ms = excluded.last_seen_ms",
+                    rows,
+                )
+        except sqlite3.Error as exc:
+            log(f"upsert_agents failed: {exc}")
+
+    # ------------------------------------------------------------------
+    # Sessions
+    # ------------------------------------------------------------------
+
+    def upsert_sessions(self, records) -> int:
+        """Persist session records built by server.session_record().
+
+        Re-upserting an existing session refreshes its counters and clears
+        the deleted flag; first_seen_ms is preserved. Returns rows written.
+        """
+        now = now_ms()
+        rows = []
+        for rec in records:
+            if not isinstance(rec, dict) or not rec.get("id"):
+                continue
+            row = {key: rec.get(key) for key in SESSION_FIELDS}
+            row["cost"] = float(rec.get("cost") or 0.0)
+            row["now"] = now
+            rows.append(row)
+        if not rows:
+            return 0
+        try:
+            with self.lock, self._conn:
+                self._conn.executemany(SESSION_UPSERT, rows)
+        except sqlite3.Error as exc:
+            log(f"upsert_sessions failed: {exc}")
+            return 0
+        return len(rows)
+
+    def mark_deleted(self, session_id: str) -> None:
+        """Flag a session as deleted upstream (the row itself is retained)."""
+        if not session_id:
+            return
+        try:
+            with self.lock, self._conn:
+                self._conn.execute("UPDATE sessions SET deleted = 1 WHERE id = ?", (session_id,))
+        except sqlite3.Error as exc:
+            log(f"mark_deleted failed: {exc}")
+
+    def mark_unseen_deleted(self, seen_ids) -> int:
+        """Flag stored sessions absent from a complete upstream listing."""
+        try:
+            with self.lock, self._conn:
+                self._conn.execute("CREATE TEMP TABLE IF NOT EXISTS seen_ids (id TEXT PRIMARY KEY)")
+                self._conn.execute("DELETE FROM seen_ids")
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO seen_ids (id) VALUES (?)",
+                    [(sid,) for sid in seen_ids],
+                )
+                cursor = self._conn.execute(
+                    "UPDATE sessions SET deleted = 1 "
+                    "WHERE deleted = 0 AND id NOT IN (SELECT id FROM seen_ids)"
+                )
+                return cursor.rowcount or 0
+        except sqlite3.Error as exc:
+            log(f"mark_unseen_deleted failed: {exc}")
+            return 0
+
+    def query_sessions(
+        self,
+        limit=50,
+        offset=0,
+        status=None,
+        agent_id=None,
+        model_id=None,
+        project_id=None,
+        q=None,
+    ):
+        """(items, total) from stored history, newest-updated first.
+
+        Deleted sessions are included by default; status='deleted' selects
+        only those, any other status excludes them.
+        """
+        where, params = ["1=1"], []
+        if status == "deleted":
+            where.append("s.deleted = 1")
+        elif status:
+            where.append("s.deleted = 0")
+            where.append("s.status = ?")
+            params.append(status)
+        if agent_id:
+            where.append("s.agent_id = ?")
+            params.append(agent_id)
+        if model_id:
+            where.append("s.model_id = ?")
+            params.append(model_id)
+        if project_id:
+            where.append("COALESCE(s.project_id, '') = ?")
+            params.append(project_id)
+        if q:
+            where.append("s.title LIKE ? ESCAPE '\\'")
+            params.append("%" + _escape_like(q) + "%")
+        clause = " AND ".join(where)
+        try:
+            with self.lock:
+                total = self._conn.execute(
+                    # clause is assembled from constant fragments; values are bound
+                    f"SELECT COUNT(*) AS n FROM sessions s WHERE {clause}",  # noqa: S608
+                    params,
+                ).fetchone()["n"]
+                # The WHERE clause is assembled from constant fragments only;
+                # every value is bound via parameters (see noqa below).
+                session_sql = (
+                    "SELECT s.*, COALESCE(a.name, s.agent_id, '') AS agent_name "  # noqa: S608
+                    "FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
+                    f"WHERE {clause} "
+                    "ORDER BY COALESCE(s.updated_ms, 0) DESC, s.id DESC "
+                    "LIMIT ? OFFSET ?"
+                )
+                rows = self._conn.execute(session_sql, [*params, limit, offset]).fetchall()
+            return [_session_item(row) for row in rows], total
+        except sqlite3.Error as exc:
+            log(f"query_sessions failed: {exc}")
+            return [], 0
+
+    def cost_summary(self) -> dict:
+        """Cost and token totals over non-deleted sessions, grouped for the UI."""
+        empty = {
+            "total_cost": 0.0,
+            "total_tokens_in": 0,
+            "total_tokens_out": 0,
+            "session_count": 0,
+            "by_agent": [],
+            "by_model": [],
+            "by_project": [],
+        }
+        try:
+            with self.lock:
+                total = self._conn.execute(
+                    "SELECT COALESCE(SUM(cost), 0) AS cost, "
+                    "COALESCE(SUM(tokens_in), 0) AS ti, "
+                    "COALESCE(SUM(tokens_out), 0) AS t_out, COUNT(*) AS n "
+                    "FROM sessions WHERE deleted = 0"
+                ).fetchone()
+
+                by_agent = []
+                for row in self._conn.execute(
+                    "SELECT COALESCE(s.agent_id, '') AS agent_id, "
+                    "COALESCE(a.name, s.agent_id, '(unknown)') AS label, "
+                    "SUM(s.cost) AS cost, SUM(s.tokens_in) AS ti, "
+                    "SUM(s.tokens_out) AS t_out, COUNT(*) AS n "
+                    "FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
+                    "WHERE s.deleted = 0 GROUP BY s.agent_id "
+                    "ORDER BY SUM(s.cost) DESC"
+                ):
+                    by_agent.append(_breakdown_item(row, row["agent_id"], row["label"]))
+
+                by_model = []
+                for row in self._conn.execute(
+                    "SELECT COALESCE(model_id, '') AS model_id, SUM(cost) AS cost, "
+                    "SUM(tokens_in) AS ti, SUM(tokens_out) AS t_out, COUNT(*) AS n "
+                    "FROM sessions WHERE deleted = 0 GROUP BY model_id "
+                    "ORDER BY SUM(cost) DESC"
+                ):
+                    label = _model_label(row["model_id"]) or "(unknown)"
+                    by_model.append(_breakdown_item(row, row["model_id"], label))
+
+                by_project = []
+                for row in self._conn.execute(
+                    "SELECT COALESCE(project_id, '') AS pid, SUM(cost) AS cost, "
+                    "SUM(tokens_in) AS ti, SUM(tokens_out) AS t_out, COUNT(*) AS n "
+                    "FROM sessions WHERE deleted = 0 GROUP BY project_id "
+                    "ORDER BY SUM(cost) DESC"
+                ):
+                    directory = ""
+                    if row["pid"]:
+                        found = self._conn.execute(
+                            "SELECT directory FROM sessions "
+                            "WHERE COALESCE(project_id, '') = ? AND directory != '' "
+                            "ORDER BY COALESCE(updated_ms, 0) DESC, id DESC LIMIT 1",
+                            (row["pid"],),
+                        ).fetchone()
+                        directory = found["directory"] if found else ""
+                    label = _dir_label(directory) or row["pid"][:8] or "(no project)"
+                    by_project.append(_breakdown_item(row, row["pid"], label))
+
+            return {
+                "total_cost": round(total["cost"], 6),
+                "total_tokens_in": total["ti"],
+                "total_tokens_out": total["t_out"],
+                "session_count": total["n"],
+                "by_agent": by_agent,
+                "by_model": by_model,
+                "by_project": by_project,
+            }
+        except sqlite3.Error as exc:
+            log(f"cost_summary failed: {exc}")
+            return empty
+
+    # ------------------------------------------------------------------
+    # Notifications
+    # ------------------------------------------------------------------
+
+    def record_notification(self, note: dict):
+        """Insert a notification; returns ("new"|"duplicate"|"error", row id)."""
+        event_id = note.get("event_id") or None
+        try:
+            with self.lock, self._conn:
+                cursor = self._conn.execute(
+                    "INSERT INTO notifications "
+                    "(ts_ms, kind, text, detail, event_id, session_id, form_id, form_status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        note.get("ts", 0),
+                        note.get("kind", ""),
+                        note.get("text", ""),
+                        note.get("detail", ""),
+                        event_id,
+                        note.get("session_id"),
+                        note.get("form_id"),
+                        note.get("form_status"),
+                    ),
+                )
+                return "new", cursor.lastrowid
+        except sqlite3.IntegrityError:
+            if event_id:
+                with self.lock:
+                    row = self._conn.execute(
+                        "SELECT id FROM notifications WHERE event_id = ?", (event_id,)
+                    ).fetchone()
+                    if row:
+                        return "duplicate", row["id"]
+            return "duplicate", None
+        except sqlite3.Error as exc:
+            log(f"record_notification failed: {exc}")
+            return "error", None
+
+    def set_form_status(self, session_id: str, form_id: str, status: str) -> None:
+        """Settle the question notifications matching a session/form pair."""
+        if not (session_id and form_id and status):
+            return
+        try:
+            with self.lock, self._conn:
+                self._conn.execute(
+                    "UPDATE notifications SET form_status = ? "
+                    "WHERE session_id = ? AND form_id = ? AND form_status != ?",
+                    (status, session_id, form_id, status),
+                )
+        except sqlite3.Error as exc:
+            log(f"set_form_status failed: {exc}")
+
+    def pending_form_notes(self) -> list:
+        """Stored question notifications still marked pending."""
+        try:
+            with self.lock:
+                rows = self._conn.execute(
+                    "SELECT * FROM notifications "
+                    "WHERE form_status = 'pending' "
+                    "AND session_id IS NOT NULL AND form_id IS NOT NULL "
+                    "ORDER BY id"
+                ).fetchall()
+            return [_note_item(row) for row in rows]
+        except sqlite3.Error as exc:
+            log(f"pending_form_notes failed: {exc}")
+            return []
+
+    def recent_notifications(self, limit=50) -> list:
+        """Newest-first notification dicts, same shape State.notify() builds."""
+        try:
+            with self.lock:
+                rows = self._conn.execute(
+                    "SELECT * FROM notifications ORDER BY ts_ms DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [_note_item(row) for row in rows]
+        except sqlite3.Error as exc:
+            log(f"recent_notifications failed: {exc}")
+            return []
+
+    def query_notifications(self, limit=50, offset=0, kind=None):
+        """(items, total) from notification history, newest first."""
+        where, params = ["1=1"], []
+        if kind:
+            where.append("kind = ?")
+            params.append(kind)
+        clause = " AND ".join(where)
+        try:
+            with self.lock:
+                total = self._conn.execute(
+                    # clause is assembled from constant fragments; values are bound
+                    f"SELECT COUNT(*) AS n FROM notifications WHERE {clause}",  # noqa: S608
+                    params,
+                ).fetchone()["n"]
+                rows = self._conn.execute(
+                    f"SELECT * FROM notifications WHERE {clause} "  # noqa: S608 — constant fragments
+                    "ORDER BY ts_ms DESC, id DESC LIMIT ? OFFSET ?",
+                    [*params, limit, offset],
+                ).fetchall()
+            return [_note_item(row) for row in rows], total
+        except sqlite3.Error as exc:
+            log(f"query_notifications failed: {exc}")
+            return [], 0
+
+
+def _session_item(row) -> dict:
+    model_id = row["model_id"] or ""
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "agent": row["agent_name"] or "",
+        "agent_id": row["agent_id"] or "",
+        "model": _model_label(model_id),
+        "model_id": model_id,
+        "status": row["status"],
+        "outcome": row["outcome"],
+        "deleted": bool(row["deleted"]),
+        "tokens_in": row["tokens_in"],
+        "tokens_out": row["tokens_out"],
+        "tokens_reasoning": row["tokens_reasoning"],
+        "cache_read": row["cache_read"],
+        "cache_write": row["cache_write"],
+        "cost": round(row["cost"], 6),
+        "created_ms": row["created_ms"],
+        "updated_ms": row["updated_ms"],
+        "directory": row["directory"] or "",
+        "project_id": row["project_id"] or "",
+    }
+
+
+def _note_item(row) -> dict:
+    note = {
+        "id": row["id"],
+        "ts": row["ts_ms"],
+        "kind": row["kind"],
+        "text": row["text"],
+        "detail": row["detail"],
+    }
+    for key in ("event_id", "session_id", "form_id", "form_status"):
+        if row[key]:
+            note[key] = row[key]
+    return note
+
+
+def _breakdown_item(row, key: str, label: str) -> dict:
+    return {
+        "key": key,
+        "label": label or "(unknown)",
+        "cost": round(row["cost"], 6),
+        "tokens_in": row["ti"],
+        "tokens_out": row["t_out"],
+        "sessions": row["n"],
+    }
