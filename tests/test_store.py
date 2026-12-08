@@ -392,6 +392,20 @@ class TestStateWithStore(unittest.TestCase):
         revived.notify("ok", "Session completed", event_id="evt_1")
         self.assertEqual(len(revived.data["notifications"]), 1)
 
+    def test_completion_note_session_id_survives_restart(self):
+        store_a = temp_store(self)
+        state = server.State(store_a)
+        state.notify("ok", "Session completed", "Build · Done", session_id="ses_done")
+        store_a.close()
+
+        store_b = store.DashboardStore(store_a.path)
+        self.addCleanup(store_b.close)
+        revived = server.State(store_b)
+        notes = revived.data["notifications"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["session_id"], "ses_done")
+        self.assertNotIn("form_status", notes[0])
+
     def test_state_without_store_behaves_as_before(self):
         state = server.State()
         state.notify("ok", "plain note")

@@ -12,6 +12,7 @@ const HISTORY_SEARCH_DEBOUNCE_MS = 350;
 const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
+const MUTED_COMPLETIONS_PREFERENCE_KEY = "agent-dashboard.muted-completions";
 const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const FONT_SIZE_MIN = 0.8;
@@ -33,6 +34,7 @@ let soundBlockReason = "";
 let lastDesktopNotificationAt = null;
 let attentionAlertsInitialized = false;
 const seenAttentionNotes = new Set();
+const mutedCompletionKeys = new Set();
 let activeQuestion = null;
 let questionRequest = 0;
 const sessionHistory = { items: [], total: 0, offset: 0, status: "", query: "" };
@@ -336,17 +338,30 @@ function noteRowHtml(n, interactive) {
     ? ` data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}" tabindex="0" role="button"`
     : "";
   const sessionLink = interactive && n.kind === "err" && n.text === "Session failed" && n.open_url;
+  const completionLink = Boolean(
+    interactive && n.kind === "ok" && n.text === "Session completed" && n.open_url,
+  );
   const started = n.kind === "system" && n.text === "Dashboard started";
+  // Settled questions and attended completions drop their attention colors.
+  const settled = Boolean(status) && status !== "pending";
+  const attended = completionLink && mutedCompletionKeys.has(completionNoteKey(n));
+  const classes = [n.kind, status, started ? "started" : "", settled || attended ? "muted" : ""]
+    .filter(Boolean)
+    .map(esc)
+    .join(" ");
   const content = `
     <span class="icon">${icon}</span>
     <div style="min-width:0">
       <div class="notification-title"><div class="ntext">${esc(n.text)}</div>${statusLabel}</div>
       ${meta ? `<div class="nmeta">${meta}</div>` : ""}
     </div>`;
+  if (completionLink) {
+    return `<li class="${classes}" data-note-key="${esc(completionNoteKey(n))}"><a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open completed session in OpenCode">${content}</a></li>`;
+  }
   const link = sessionLink
     ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session in OpenCode">${content}</a>`
     : content;
-  return `<li class="${esc(n.kind)}${started ? " started" : ""}${status ? ` ${esc(status)}` : ""}"${openAttrs}>${link}</li>`;
+  return `<li class="${classes}"${openAttrs}>${link}</li>`;
 }
 
 function renderNotifications(notes) {
@@ -367,6 +382,46 @@ function isAttentionNote(note) {
 
 function attentionNoteKey(note) {
   return note.event_id || [note.ts, note.kind, note.text, note.detail].join("|");
+}
+
+function completionNoteKey(note) {
+  // Persisted notes keep their database id across restarts; live notes
+  // without a store fall back to the attention-tracking composite.
+  return note.id ? `id:${note.id}` : attentionNoteKey(note);
+}
+
+function loadMutedCompletionKeys() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(MUTED_COMPLETIONS_PREFERENCE_KEY));
+    if (Array.isArray(saved)) {
+      for (const key of saved) mutedCompletionKeys.add(String(key));
+    }
+  } catch (err) {
+    // Muting lasts for this page when browser storage is unavailable.
+  }
+}
+
+function saveMutedCompletionKeys() {
+  try {
+    window.localStorage.setItem(
+      MUTED_COMPLETIONS_PREFERENCE_KEY,
+      JSON.stringify([...mutedCompletionKeys]),
+    );
+  } catch (err) {
+    // Storage may be unavailable in private browsing or restricted contexts.
+  }
+}
+
+function markCompletionMuted(key) {
+  if (!key || mutedCompletionKeys.has(key)) return;
+  mutedCompletionKeys.add(key);
+  while (mutedCompletionKeys.size > 200) {
+    mutedCompletionKeys.delete(mutedCompletionKeys.values().next().value);
+  }
+  saveMutedCompletionKeys();
+  for (const item of $("notes").querySelectorAll("li[data-note-key]")) {
+    if (item.dataset.noteKey === key) item.classList.add("muted");
+  }
 }
 
 function playChime() {
@@ -425,7 +480,12 @@ function alertForCompletedSession(note) {
       tag: `session-complete-${note.ts}`,
       silent: true,
     });
-    notification.onclick = () => window.focus();
+    notification.onclick = () => {
+      notification.close();
+      window.focus();
+      markCompletionMuted(completionNoteKey(note));
+      if (note.open_url) window.open(note.open_url, "_blank", "noopener");
+    };
   } catch (err) {
     // Keep the chime useful even if the browser blocks the desktop notification.
   }
@@ -1461,10 +1521,13 @@ $("notes-prev").addEventListener("click", () => {
 $("notes-next").addEventListener("click", () => {
   fetchNoteHistory(noteHistory.offset + HISTORY_PAGE_SIZE);
 });
+loadMutedCompletionKeys();
 initializeSoundPreferences();
 initializeSavedAlerts();
 initializeCollapsibleCards();
 $("notes").addEventListener("click", (event) => {
+  const completion = event.target.closest("li[data-note-key]");
+  if (completion) markCompletionMuted(completion.dataset.noteKey);
   const item = event.target.closest("li[data-session-id]");
   if (item) openQuestion(item.dataset.sessionId, item.dataset.formId);
 });

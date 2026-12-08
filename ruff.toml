@@ -19,6 +19,9 @@ select = [
 "server.py" = [
     "S310", # opened URLs come from env/service.json config, never user input
 ]
+"scripts/smoke_test.py" = [
+    "S310", # probes loopback URLs this script builds itself, never user input
+]
 "tests/*" = [
     "S101", # assert is the point of unittest
     "S105", # fake credentials for the canned test service

@@ -27,8 +27,14 @@ card's choice is remembered across page refreshes for as long as the
 dashboard keeps running.
 
 Notifications do not expose session commands; the whole pending-question card is
-clickable and opens the answer form. A **Session failed** notification links to
-that session in the OpenCode web UI without submitting a retry.
+clickable and opens the answer form. **Session failed** and **Session completed**
+notifications link to that session in the OpenCode web UI without submitting a
+retry. Once a question is answered, cancelled, or closed, its notification mutes:
+the `?` icon, the text, and the status label drop to the dim color so the panel
+no longer looks like something is waiting. Clicking a **Session completed**
+notification — in the panel or on its desktop pop-up — opens the session in the
+OpenCode web UI and mutes the notification; the muted state is kept per browser
+and survives reloads.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
@@ -45,7 +51,9 @@ require another gesture to resume audio.
 
 The header’s **A−** and **A+** controls adjust dashboard text from 80% to 150%
 in 10% steps. The percentage button resets text to the 100% default, and the
-selected size is remembered across reloads.
+selected size is remembered across reloads. The question dialog is exempt: it
+always renders at its original text size, so the popup stays compact and
+matches the core dashboard page.
 
 Click anywhere on a pending question card in the dashboard (or its desktop
 notification) to open the matching OpenCode form. The dialog grows to show
@@ -98,11 +106,19 @@ Python 3.9+ standard library only; no packages to install.
 ## Verification
 
 ```sh
-make check    # lint + build + tests (everything below)
+make check    # lint + build + tests + smoke (everything below)
 make lint     # ruff check + format check, plus esprima JS syntax check
 make build    # byte-compilation of all Python sources
 make test     # unit/runtime tests (loopback only, no external network)
+make smoke    # boot the server with a temporary database and probe its endpoints
 ```
+
+GitHub Actions runs all of these on every push to `main` and on pull
+requests (`.github/workflows/ci.yml`): a lint job, a test job, and a
+build-and-run job that byte-compiles the sources and smoke-tests the
+running server. The smoke test needs no llama.cpp or OpenCode services —
+it starts `server.py` on a free loopback port with a temporary `DASH_DB`
+and probes the static assets and JSON endpoints.
 
 The test suite covers parsing helpers, notification and form lifecycle,
 session row building, both collectors and the form proxy against fake
@@ -149,7 +165,9 @@ so switching between worktrees keeps one shared history.
   cost history is never lost; they appear in the Session History filter and
   are excluded from cost totals.
 - **Notifications** — the notification feed is persisted and reloaded on
-  startup. Pending OpenCode questions keep their status across restarts and
+  startup. Completion and failure notifications keep their session id, so
+  their OpenCode web UI links are rebuilt after a restart. Pending OpenCode
+  questions keep their status across restarts and
   are reconciled after reconnects: forms settled elsewhere are marked
   answered/cancelled, and forms that no longer exist are marked closed.
 - **Privacy** — only metadata is stored (titles, agents, models, tokens,

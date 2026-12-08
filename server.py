@@ -176,14 +176,13 @@ class State:
                 if len(self._event_id_order) > 256:
                     expired_id = self._event_id_order.popleft()
                     self._seen_event_ids.discard(expired_id)
-            if session_id and form_id:
-                note.update(
-                    {
-                        "session_id": session_id,
-                        "form_id": form_id,
-                        "form_status": "pending",
-                    }
-                )
+            if session_id:
+                # Linked notes (completions, failures) carry only a session id;
+                # question notes additionally carry the form id and its status.
+                note["session_id"] = session_id
+                if form_id:
+                    note["form_id"] = form_id
+                    note["form_status"] = "pending"
             if self.store is not None:
                 result, note_id = self.store.record_notification(note)
                 if result == "duplicate":
@@ -909,6 +908,27 @@ WATCHED_EVENTS = {
     "session.execution.failed": ("err", "Session failed"),
 }
 
+# Notification texts whose rows link to the matching OpenCode web UI session.
+LINKED_NOTE_TEXTS = {"Session completed", "Session failed"}
+
+
+def attach_note_links(summary: dict, opencode_url: str) -> None:
+    """Rebuild open_url for linked notifications that lack one.
+
+    Notes reloaded from the store after a restart keep their session id but
+    not the URL built from the live event stream; /api/summary calls this
+    before serving the feed.
+    """
+    if not opencode_url:
+        return
+    for note in summary.get("notifications", []):
+        if (
+            not note.get("open_url")
+            and note.get("session_id")
+            and note.get("text") in LINKED_NOTE_TEXTS
+        ):
+            note["open_url"] = opencode_session_url(opencode_url, note["session_id"])
+
 
 def event_listener(state: State) -> None:
     while True:
@@ -965,17 +985,16 @@ def handle_event(state: State, event: dict, opencode_url: str = "") -> None:
     detail_bits = [bit for bit in (agent, title) if bit]
     form_id = form.get("id", "") if etype == "form.created" else ""
     event_id = f"{session_id}:{form_id}" if form_id else ""
-    open_url = (
-        opencode_session_url(opencode_url, session_id)
-        if etype == "session.execution.failed" and session_id
-        else ""
-    )
+    # Completed and failed sessions link to the OpenCode web UI, so their
+    # notes carry the session id (persisted for restarts) and that link.
+    linked = etype in ("session.execution.succeeded", "session.execution.failed")
+    open_url = opencode_session_url(opencode_url, session_id) if linked and session_id else ""
     state.notify(
         kind,
         text,
         " · ".join(detail_bits),
         event_id=event_id,
-        session_id=session_id if form_id else "",
+        session_id=session_id if form_id or linked else "",
         form_id=form_id,
         open_url=open_url,
     )
@@ -1137,7 +1156,10 @@ def make_handler(state: State, store: DashboardStore = None):
                 self._proxy_form("GET")
                 return
             if path == "/api/summary":
-                body = json.dumps(state.snapshot()).encode()
+                summary = state.snapshot()
+                oc_url, _ = opencode_auth()
+                attach_note_links(summary, oc_url)
+                body = json.dumps(summary).encode()
                 self._send(200, body, "application/json; charset=utf-8")
                 return
             if path in ("/api/history/sessions", "/api/history/notifications", "/api/costs"):

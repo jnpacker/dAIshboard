@@ -620,9 +620,20 @@ li.idle .status { color: var(--dim); }
 .form-status.answered { color: var(--green); }
 .form-status.cancelled { color: var(--dim); }
 
+/* Settled questions and attended completions stop asking for attention. */
+.notes li.muted .icon,
+.notes li.muted .ntext,
+.notes li.muted .form-status {
+  color: var(--dim);
+}
+
 /* ---------- question dialog ---------- */
 
 #question-dialog {
+  /* Pinned to the original 14px root baseline so the dialog ignores the
+     global A−/A+ font-size control; descendants are sized in em and
+     resolve against this rule instead of the scaled root. */
+  font-size: 14px;
   width: min(560px, calc(100vw - 28px));
   /* Grow to the content and only scroll once the form fills the screen.
      dvh tracks mobile browser chrome; vh is the fallback. */
@@ -652,13 +663,13 @@ li.idle .status { color: var(--dim); }
 .question-heading h2 {
   margin: 0;
   color: var(--green);
-  font-size: 1.1429rem;
+  font-size: 1.1429em;
 }
 
 .question-heading p {
   margin: 5px 0 0;
   color: #aebdb4;
-  font-size: 1rem;
+  font-size: 1em;
 }
 
 .dialog-close {
@@ -667,7 +678,7 @@ li.idle .status { color: var(--dim); }
   background: transparent;
   color: var(--dim);
   font: inherit;
-  font-size: 1.6429rem;
+  font-size: 1.6429em;
   line-height: 1;
   cursor: pointer;
 }
@@ -682,13 +693,13 @@ li.idle .status { color: var(--dim); }
 
 .question-field label {
   color: var(--text);
-  font-size: 1rem;
+  font-size: 1em;
   font-weight: 600;
 }
 
 .question-field .field-description {
   color: #aebdb4;
-  font-size: 0.9286rem;
+  font-size: 0.9286em;
 }
 
 .question-field input {
@@ -721,7 +732,7 @@ li.idle .status { color: var(--dim); }
   background: var(--bg);
   color: var(--text);
   font: inherit;
-  font-size: 0.9286rem;
+  font-size: 0.9286em;
   line-height: 1.4;
   text-align: left;
   white-space: normal;
@@ -730,13 +741,13 @@ li.idle .status { color: var(--dim); }
 }
 
 .answer-card-title {
-  font-size: 1.0714rem;
+  font-size: 1.0714em;
   font-weight: 600;
 }
 
 .answer-card-description {
   color: #aebdb4;
-  font-size: 0.9286rem;
+  font-size: 0.9286em;
   font-weight: 400;
 }
 
@@ -776,7 +787,7 @@ li.idle .status { color: var(--dim); }
   min-height: 1.5em;
   margin: 12px 0;
   color: var(--green);
-  font-size: 0.8571rem;
+  font-size: 0.8571em;
 }
 
 .question-status.error { color: var(--red); }
