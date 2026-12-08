@@ -336,6 +336,7 @@ function noteRowHtml(n, interactive) {
     ? ` data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}" tabindex="0" role="button"`
     : "";
   const sessionLink = interactive && n.kind === "err" && n.text === "Session failed" && n.open_url;
+  const started = n.kind === "system" && n.text === "Dashboard started";
   const content = `
     <span class="icon">${icon}</span>
     <div style="min-width:0">
@@ -345,7 +346,7 @@ function noteRowHtml(n, interactive) {
   const link = sessionLink
     ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session in OpenCode">${content}</a>`
     : content;
-  return `<li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}"${openAttrs}>${link}</li>`;
+  return `<li class="${esc(n.kind)}${started ? " started" : ""}${status ? ` ${esc(status)}` : ""}"${openAttrs}>${link}</li>`;
 }
 
 function renderNotifications(notes) {
