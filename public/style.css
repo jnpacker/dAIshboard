@@ -1079,22 +1079,34 @@ li.idle .status { color: var(--dim); }
 
 /* ---------- costs & history ---------- */
 
-/* Costs & Usage heading carries the month pager on the same line as the
- * title; it replaces the panel h2's own underline. */
+/* The monthly costs & usage block is a section of the Today's usage card,
+ * below the daily stats; its heading carries the month pager on the same
+ * line and supplies the divider between the daily and monthly sections. */
 .costs-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
+  margin: 14px 0 10px;
   padding-bottom: 7px;
   border-bottom: 1px solid var(--border-soft);
 }
 
-.costs-heading h2 {
+.costs-heading h3 {
   margin: 0;
-  border-bottom: none;
+  font-size: 0.7857rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--dim);
+}
+
+.costs-heading h3 .count {
+  color: var(--amber);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .month-pager {

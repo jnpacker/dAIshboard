@@ -19,11 +19,14 @@ A local, dependency-free dashboard that shows, in one page:
 - **Costs & usage** — a persistent SQLite record of every OpenCode session
   (subagent children and archived sessions included) with cost and token
   totals in dedicated columns, presented one calendar month at a time (the
-  1st through month end) with ‹ Newer / Older › month navigation that
-  disables at the current month and the oldest recorded history; totals and
-  per-agent / model / project breakdowns come from per-message usage
-  metadata, so a session spanning month boundaries lands in the month its
-  usage actually happened
+  1st through month end) as a monthly section of the Today's usage card,
+  below the daily stats. Its ‹ Older / Newer › month pager steps in the
+  labeled direction — Older back toward the oldest recorded history, Newer
+  forward to the current month, disabling at each end — and the
+  "N sessions this month" count appears only while viewing the current
+  month. Totals and per-agent / model / project breakdowns come from
+  per-message usage metadata, so a session spanning month boundaries lands
+  in the month its usage actually happened
 - **Session history** — the Agents & Sessions panel is the one session
   table: it pages through recorded history with the same Older/Newer pager
   as the notification history, plus the status filter and title search
@@ -49,7 +52,10 @@ The **Today's usage**, **Hardware**, and **llama.cpp** cards are collapsible:
 click anywhere on a card to switch between the full view and a single-line
 summary of small bar graphs (today's cost against the week's high plus tokens
 and session counts; CPU, RAM, and per-GPU utilization and VRAM; status,
-model, slots, context, and output rate). A collapsed card is one compact row
+model, slots, context, and output rate). The Today's usage card's full view
+also carries the monthly Costs & usage section below the daily stats — its
+month pager buttons act without toggling the card — while its collapsed
+summary stays daily. A collapsed card is one compact row
 — title, metric bars, and the always right-aligned chevron, with no divider
 beneath it — and the metric line wraps only on narrow screens. All cards open
 expanded the first time the page loads after a dashboard restart, and each

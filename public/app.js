@@ -1471,7 +1471,9 @@ function toggleCard(key) {
 
 function handleCardClick(event, cfg) {
   if (event.defaultPrevented) return;
-  const nested = event.target.closest("a, input, select, textarea, label, [role='button']");
+  // Buttons (the month pager lives inside the Today's usage card) count as
+  // nested interactive elements, so they act without toggling the card.
+  const nested = event.target.closest("a, button, input, select, textarea, label, [role='button']");
   if (nested && !nested.closest(".card-toggle")) return;
   const selection = window.getSelection();
   if (selection && selection.type === "Range") return;
@@ -1672,7 +1674,7 @@ function renderToday(today) {
     ${today.complete ? "" : `<div class="usage-note">collecting message history — today's numbers may be incomplete</div>`}`;
 }
 
-/* ---------- costs & usage (one calendar month at a time) ---------- */
+/* ---------- monthly costs & usage (a section of the Today's usage card) ---------- */
 
 /* Step a 'YYYY-MM' key by the given number of months. */
 const shiftMonth = (month, delta) => {
@@ -1701,7 +1703,11 @@ function renderCosts(summary) {
   $("cost-prev").disabled = !summary.earliest_month || costs.month <= summary.earliest_month;
   $("cost-next").disabled = costs.month >= (summary.current_month || costs.month);
   const count = summary.session_count || 0;
-  $("cost-sessions").textContent = count ? `· ${count} session${count === 1 ? "" : "s"} this month` : "";
+  // The headline reads "this month", so it only makes sense while the pager
+  // sits on the current month; past months show their totals without it.
+  const isCurrentMonth = Boolean(summary.current_month) && costs.month === summary.current_month;
+  $("cost-sessions").textContent =
+    count && isCurrentMonth ? `· ${count} session${count === 1 ? "" : "s"} this month` : "";
   const cards = [
     ["Total cost", fmtCost(summary.total_cost), label],
     ["Tokens in", fmtTok(summary.total_tokens_in), "input incl. reasoning"],
