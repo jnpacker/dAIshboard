@@ -214,8 +214,9 @@ h1 {
 
 /* ---------- collapsible cards ---------- */
 
-/* Whole card is clickable (see app.js); the heading row carries the panel's
- * title underline so collapsed cards keep the same visual rhythm. */
+/* Whole card is clickable (see app.js). A collapsed card is a single row —
+ * title, one line of small bar graphs, right-aligned chevron — so the
+ * heading keeps its underline only while the card is expanded. */
 
 .collapsible { cursor: pointer; }
 
@@ -230,6 +231,12 @@ h1 {
   border-bottom: 1px solid var(--border-soft);
 }
 
+.collapsible.collapsed .card-heading {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
 .card-heading h2 {
   margin: 0;
   padding: 0;
@@ -237,14 +244,17 @@ h1 {
   flex: none;
 }
 
+/* Collapsed summary: small bar graphs sharing the heading's single line;
+ * wraps to further lines only on narrow viewports. */
 .card-summary {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  row-gap: 3px;
   color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .card-summary[hidden] { display: none; }
@@ -253,6 +263,7 @@ h1 {
 
 .card-toggle {
   flex: none;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -289,6 +300,50 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   .chevron { transition: none; }
 }
+
+/* Small bar graphs for the collapsed single-line summaries. */
+
+.mini-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.mini-label {
+  font-size: 0.7857rem;
+  color: var(--text);
+}
+
+.mini-text {
+  font-size: 0.7857rem;
+  color: var(--dim);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-text.err { color: var(--red); }
+
+.mini-track {
+  flex: none;
+  width: 40px;
+  height: 5px;
+  background: var(--track);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.mini-fill {
+  display: block;
+  height: 100%;
+  background: var(--green-soft);
+  border-radius: 2px;
+}
+
+.mini-fill.warn { background: var(--amber); }
+.mini-fill.hot { background: var(--red); }
 
 /* ---------- hardware ---------- */
 
@@ -545,6 +600,7 @@ li.idle .status { color: var(--dim); }
 .notes li.ok .icon { color: var(--green); }
 .notes li.gpu .icon { color: var(--amber); }
 .notes li.system .icon { color: var(--dim); }
+.notes li.system.started .icon { color: var(--green); }
 
 .ntext { color: var(--text); font-size: 0.9286rem; }
 

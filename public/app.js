@@ -144,36 +144,64 @@ const setPill = (id, ok, label, offlineText) => {
 /* ---------- renderers ---------- */
 
 /* One-line summaries shown while a card is collapsed (W3C disclosure-card
- * pattern: keep enough context visible to decide whether to expand). */
+ * pattern: keep enough context visible to decide whether to expand). Each
+ * summary is a row of small bar graphs that shares the heading's single
+ * line with the card title and the always right-aligned chevron. */
 
-function hardwareSummaryText(hw) {
-  const bits = [];
+const miniBar = (pct) => {
+  const width = pct == null ? 0 : Math.min(100, Math.max(0, pct));
+  return `<span class="mini-track"><span class="mini-fill ${levelClass(pct)}" style="width:${width}%"></span></span>`;
+};
+
+const miniStat = (label, pct, title) =>
+  `<span class="mini-stat"${title ? ` title="${esc(title)}"` : ""}>` +
+  `<span class="mini-label">${label}</span>${miniBar(pct)}</span>`;
+
+const miniText = (text, title) =>
+  `<span class="mini-text"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
+
+function hardwareSummaryHtml(hw) {
+  const parts = [];
   const cpu = (hw && hw.cpu) || {};
-  if (cpu.percent != null) bits.push(`CPU ${fmtNum(cpu.percent, 0)}%`);
+  if (cpu.percent != null) parts.push(miniStat(`CPU ${fmtNum(cpu.percent, 0)}%`, cpu.percent));
   const ram = (hw && hw.ram) || {};
-  if (ram.total_mb) bits.push(`RAM ${fmtGB(ram.used_mb)}/${fmtGB(ram.total_mb)} GB`);
+  if (ram.total_mb) parts.push(miniStat(`RAM ${fmtGB(ram.used_mb)}/${fmtGB(ram.total_mb)} GB`, ram.percent));
   const gpus = (hw && hw.gpus) || [];
-  for (const gpu of gpus) bits.push(`GPU${gpu.index} ${fmtNum(gpu.util)}%`);
-  if (!gpus.length && hw && hw.gpu_error) bits.push("GPU unavailable");
-  return bits.length ? bits.join(" · ") : "collecting…";
+  for (const gpu of gpus) {
+    const detail = [
+      gpu.name || "",
+      gpu.temp_c != null ? `${fmtNum(gpu.temp_c)}°C` : "",
+      gpu.power_w != null ? `${fmtNum(gpu.power_w)} W` : "",
+    ].filter(Boolean).join(" · ");
+    parts.push(miniStat(`GPU${gpu.index} ${fmtNum(gpu.util)}%`, gpu.util, detail));
+    if (gpu.mem_percent != null) {
+      parts.push(miniStat(`GPU${gpu.index} VRAM ${fmtGB(gpu.mem_used_mb)}/${fmtGB(gpu.mem_total_mb)} GB`, gpu.mem_percent));
+    }
+  }
+  if (!gpus.length && hw && hw.gpu_error) parts.push(miniText("GPU unavailable", hw.gpu_error));
+  return parts.length ? parts.join("") : miniText("collecting…");
 }
 
-function llamaSummaryText(llm) {
+function llamaSummaryHtml(llm) {
   if (!llm || !llm.connected) {
     const url = llm && llm.url ? ` at ${llm.url}` : "";
-    return `unreachable${url}`;
+    return `<span class="mini-text err">${esc(`unreachable${url}`)}</span>`;
   }
+  const parts = [];
   const status = llm.sleeping ? "sleeping" : llm.status || "ok";
-  const bits = [status];
   const model = llm.alias || llm.model || "";
-  if (model) bits.push(model);
-  bits.push(`${llm.slots_processing} / ${llm.slots_total} slots`);
-  bits.push(`${fmtNum(llm.gen_tok_s, 1)} tok/s out`);
-  return bits.join(" · ");
+  parts.push(miniText(status));
+  if (model) parts.push(miniText(model, llm.model || model));
+  const slotsPct = llm.slots_total ? (100.0 * llm.slots_processing) / llm.slots_total : null;
+  parts.push(miniStat(`slots ${llm.slots_processing}/${llm.slots_total}`, slotsPct));
+  const ctxPct = llm.ctx_total ? (100.0 * llm.ctx_used) / llm.ctx_total : null;
+  parts.push(miniStat(`ctx ${fmtTok(llm.ctx_used)}/${fmtTok(llm.ctx_total)}`, ctxPct, `cached ${fmtTok(llm.cached_tokens)}`));
+  parts.push(miniText(`${fmtNum(llm.gen_tok_s, 1)} tok/s out`));
+  return parts.join("");
 }
 
 function renderHardware(hw) {
-  $("hw-summary").textContent = hardwareSummaryText(hw);
+  $("hw-summary").innerHTML = hardwareSummaryHtml(hw);
   const parts = [];
 
   const cpu = hw.cpu || {};
@@ -240,7 +268,7 @@ function renderHardware(hw) {
 
 function renderLlama(llm) {
   const el = $("llm");
-  $("llm-summary").textContent = llamaSummaryText(llm);
+  $("llm-summary").innerHTML = llamaSummaryHtml(llm);
   if (!llm || !llm.connected) {
     const url = llm && llm.url ? llm.url : "";
     el.innerHTML =
@@ -341,10 +369,11 @@ function noteRowHtml(n, interactive) {
   const completionLink = Boolean(
     interactive && n.kind === "ok" && n.text === "Session completed" && n.open_url,
   );
+  const started = n.kind === "system" && n.text === "Dashboard started";
   // Settled questions and attended completions drop their attention colors.
   const settled = Boolean(status) && status !== "pending";
   const attended = completionLink && mutedCompletionKeys.has(completionNoteKey(n));
-  const classes = [n.kind, status, settled || attended ? "muted" : ""]
+  const classes = [n.kind, status, started ? "started" : "", settled || attended ? "muted" : ""]
     .filter(Boolean)
     .map(esc)
     .join(" ");
