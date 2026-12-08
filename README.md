@@ -16,10 +16,23 @@ A local, dependency-free dashboard that shows, in one page:
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
-- **Costs & history** — a persistent SQLite record of every OpenCode session
+- **Costs & usage** — a persistent SQLite record of every OpenCode session
   (subagent children and archived sessions included) with cost and token
-  totals in dedicated columns, cost totals grouped by agent, model, and
-  project, and browsable session and notification history
+  totals in dedicated columns, presented one calendar month at a time (the
+  1st through month end) with ‹ Newer / Older › month navigation that
+  disables at the current month and the oldest recorded history; totals and
+  per-agent / model / project breakdowns come from per-message usage
+  metadata, so a session spanning month boundaries lands in the month its
+  usage actually happened
+- **Session history** — the Agents & Sessions panel is the one session
+  table: it pages through recorded history with the same Older/Newer pager
+  as the notification history, plus the status filter and title search
+  (subagent children stay out of the list, like the live view, while the
+  store keeps them for cost aggregation). Horizontal day rulers separate
+  each day's sessions, with stronger month rulers while paging back;
+  timestamps stay relative ("2h ago") for the last day and switch to
+  absolute dates for older items, and live rows overlay the stored ones so
+  status and totals stay fresh between history refreshes
 - **Today's usage** — a collapsible daily-totals card at the top of the page:
   cost, tokens in/out, and context-cache traffic for the local day, the
   number of sessions active today, and a 7-day cost trend with today's bar
@@ -99,7 +112,8 @@ question is shown as answered only after OpenCode confirms the reply.
 Replies or cancellations made in another OpenCode client are reflected when
 their events arrive. If a question is no longer pending or OpenCode rejects
 a reply, the form displays an error and remains unanswered.
-Each session card — in both the live panel and the Session History — links
+Each session card — in the sessions panel, live or paged back through
+history — links
 directly to that conversation in the OpenCode web UI, using the configured
 OpenCode server URL: click anywhere on the card, or focus it and press Enter,
 to open the session in a new tab.
@@ -188,26 +202,29 @@ so switching between worktrees keeps one shared history.
   archived sessions included), then refreshed every poll and re-synced in
   full on OpenCode reconnects and every `DASH_SYNC_INTERVAL` seconds. Cost
   and token totals live in their own columns, so usage is aggregated with
-  plain SQL (`SUM(cost)` grouped by agent, model, or project).
+  plain SQL (month totals join the per-message usage table and group by
+  agent, model, or project).
 - **Deletions** — sessions removed upstream (including OpenCode's own
   retention pruning) are flagged `deleted` locally but retained, so recorded
-  cost history is never lost; they appear in the Session History filter and
-  are excluded from cost totals.
+  cost history is never lost; they appear in the sessions panel's status
+  filter and are excluded from cost totals.
 - **Notifications** — the notification feed is persisted and reloaded on
   startup. Completion and failure notifications keep their session id, so
   their OpenCode web UI links are rebuilt after a restart. Pending OpenCode
   questions keep their status across restarts and
   are reconciled after reconnects: forms settled elsewhere are marked
   answered/cancelled, and forms that no longer exist are marked closed.
-- **Daily usage** — per-message usage metadata (id, session, creation time,
-  tokens, cost) is stored in its own table and attributed to local calendar
-  days. It is backfilled for every session on startup and re-synced on
-  OpenCode reconnects and every `DASH_SYNC_INTERVAL` seconds; between full
-  syncs, each poll refreshes the messages of sessions that advanced, so the
-  Today's usage card tracks live work. Syncs stop at the first upstream page
-  that is already known and unchanged, which keeps the steady state at one
-  small request per session. Sessions deleted upstream are excluded from
-  daily totals, matching the all-time panel.
+- **Daily and monthly usage** — per-message usage metadata (id, session,
+  creation time, tokens, cost) is stored in its own table and attributed to
+  local calendar days. It is backfilled for every session on startup and
+  re-synced on OpenCode reconnects and every `DASH_SYNC_INTERVAL` seconds;
+  between full syncs, each poll refreshes the messages of sessions that
+  advanced, so the Today's usage card tracks live work. Syncs stop at the
+  first upstream page that is already known and unchanged, which keeps the
+  steady state at one small request per session. The Costs & Usage panel's
+  month totals come from the same table, bucketed by each message's local
+  calendar month. Sessions deleted upstream are excluded from daily and
+  monthly totals alike.
 - **Privacy** — only metadata is stored (titles, agents, models, tokens,
   costs); message and reasoning content never enters the database.
 
@@ -227,7 +244,9 @@ collectors gathered), server-side OpenCode form routes:
 views over the persistent history:
 `GET /api/history/sessions?limit&offset&status&agent&model&project&q`,
 `GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`
-(all-time totals plus a `today` section for the daily card). The server
+(one calendar month at a time — optional `month=YYYY-MM`, defaulting to the
+current month, with `earliest_month` and `current_month` for the pager —
+plus a `today` section for the daily card). The server
 attaches the local OpenCode credentials to the upstream form requests.
 
 ## Notes & limitations

@@ -365,7 +365,10 @@ h1 {
 
 .cols {
   display: grid;
-  grid-template-columns: 1.6fr 1fr;
+  /* minmax(0, …) lets each column shrink below its content's intrinsic
+   * minimum, so the row always spans exactly the width of the
+   * full-width cards above and below it. */
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -671,6 +674,37 @@ ul.sessions, ul.notes {
 }
 
 .sessions li:last-child { border-bottom: none; }
+
+/* Horizontal rulers between session groups: a small centered label between
+ * hairlines, one per day, with a stronger rule when the month changes. */
+.sessions li.rule {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: none;
+  padding: 10px 0 4px;
+  color: var(--dim);
+  font-size: 0.7143rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sessions li.rule::before,
+.sessions li.rule::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border-soft);
+}
+
+.sessions li.month-rule {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sessions li.month-rule::before,
+.sessions li.month-rule::after {
+  border-top-color: var(--border);
+}
 
 .line1 {
   display: flex;
@@ -1044,6 +1078,30 @@ li.idle .status { color: var(--dim); }
 .question-status.error { color: var(--red); }
 
 /* ---------- costs & history ---------- */
+
+/* Costs & Usage heading carries the month pager on the same line as the
+ * title; it replaces the panel h2's own underline. */
+.costs-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.costs-heading h2 {
+  margin: 0;
+  border-bottom: none;
+}
+
+.month-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 
 .history-controls {
   display: flex;

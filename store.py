@@ -11,6 +11,7 @@ Standard library only (sqlite3), Python 3.9+.
 
 import datetime
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -186,6 +187,10 @@ ON CONFLICT(id) DO UPDATE SET
 """
 
 
+# Calendar-month key ('YYYY-MM') as used by the Costs & Usage panel.
+MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
 def now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -193,6 +198,11 @@ def now_ms() -> int:
 def local_day(ms: int) -> str:
     """Local calendar day ('YYYY-MM-DD') containing the given epoch ms."""
     return datetime.date.fromtimestamp((ms or 0) / 1000).isoformat()
+
+
+def local_month(ms: int) -> str:
+    """Local calendar month ('YYYY-MM') containing the given epoch ms."""
+    return local_day(ms)[:7]
 
 
 def recent_day_keys(now_ms_value: int, count: int = 7) -> list:
@@ -407,13 +417,19 @@ class DashboardStore:
         model_id=None,
         project_id=None,
         q=None,
+        include_children=False,
     ):
         """(items, total) from stored history, newest-updated first.
 
-        Deleted sessions are included by default; status='deleted' selects
-        only those, any other status excludes them.
+        Sub-agent child sessions are excluded by default — the merged
+        sessions panel shows top-level sessions only, like the live view —
+        while the store keeps them (include_children=True) for cost
+        aggregation. Deleted sessions are included by default;
+        status='deleted' selects only those, any other status excludes them.
         """
         where, params = ["1=1"], []
+        if not include_children:
+            where.append("(s.parent_id IS NULL OR s.parent_id = '')")
         if status == "deleted":
             where.append("s.deleted = 1")
         elif status:
@@ -455,9 +471,16 @@ class DashboardStore:
             log(f"query_sessions failed: {exc}")
             return [], 0
 
-    def cost_summary(self) -> dict:
-        """Cost and token totals over non-deleted sessions, grouped for the UI."""
+    def month_summary(self, month: str) -> dict:
+        """Cost and token totals for one calendar month, grouped for the UI.
+
+        Totals come from the per-message usage history, so usage lands in
+        the month it happened even when a session spans month boundaries.
+        Sessions deleted upstream are excluded, matching the live panel.
+        `earliest_month` is the oldest recorded usage month, for the pager.
+        """
         empty = {
+            "month": month,
             "total_cost": 0.0,
             "total_tokens_in": 0,
             "total_tokens_out": 0,
@@ -465,44 +488,67 @@ class DashboardStore:
             "by_agent": [],
             "by_model": [],
             "by_project": [],
+            "earliest_month": None,
         }
+        if not month or not MONTH_RE.fullmatch(month):
+            return empty
+        day_prefix = month + "-%"
         try:
             with self.lock:
                 total = self._conn.execute(
-                    "SELECT COALESCE(SUM(cost), 0) AS cost, "
-                    "COALESCE(SUM(tokens_in), 0) AS ti, "
-                    "COALESCE(SUM(tokens_out), 0) AS t_out, COUNT(*) AS n "
-                    "FROM sessions WHERE deleted = 0"
+                    "SELECT COALESCE(SUM(um.cost), 0) AS cost, "
+                    "COALESCE(SUM(um.tokens_in), 0) AS ti, "
+                    "COALESCE(SUM(um.tokens_out), 0) AS t_out, "
+                    "COUNT(DISTINCT um.session_id) AS n "
+                    "FROM usage_messages um "
+                    "LEFT JOIN sessions s ON s.id = um.session_id "
+                    "WHERE um.day LIKE ? AND COALESCE(s.deleted, 0) = 0",
+                    (day_prefix,),
                 ).fetchone()
 
                 by_agent = []
                 for row in self._conn.execute(
                     "SELECT COALESCE(s.agent_id, '') AS agent_id, "
                     "COALESCE(a.name, s.agent_id, '(unknown)') AS label, "
-                    "SUM(s.cost) AS cost, SUM(s.tokens_in) AS ti, "
-                    "SUM(s.tokens_out) AS t_out, COUNT(*) AS n "
-                    "FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
-                    "WHERE s.deleted = 0 GROUP BY s.agent_id "
-                    "ORDER BY SUM(s.cost) DESC"
+                    "SUM(um.cost) AS cost, SUM(um.tokens_in) AS ti, "
+                    "SUM(um.tokens_out) AS t_out, COUNT(DISTINCT um.session_id) AS n "
+                    "FROM usage_messages um "
+                    "LEFT JOIN sessions s ON s.id = um.session_id "
+                    "LEFT JOIN agents a ON a.id = s.agent_id "
+                    "WHERE um.day LIKE ? AND COALESCE(s.deleted, 0) = 0 "
+                    "GROUP BY COALESCE(s.agent_id, '') "
+                    "ORDER BY SUM(um.cost) DESC",
+                    (day_prefix,),
                 ):
                     by_agent.append(_breakdown_item(row, row["agent_id"], row["label"]))
 
                 by_model = []
                 for row in self._conn.execute(
-                    "SELECT COALESCE(model_id, '') AS model_id, SUM(cost) AS cost, "
-                    "SUM(tokens_in) AS ti, SUM(tokens_out) AS t_out, COUNT(*) AS n "
-                    "FROM sessions WHERE deleted = 0 GROUP BY model_id "
-                    "ORDER BY SUM(cost) DESC"
+                    "SELECT COALESCE(s.model_id, '') AS model_id, SUM(um.cost) AS cost, "
+                    "SUM(um.tokens_in) AS ti, SUM(um.tokens_out) AS t_out, "
+                    "COUNT(DISTINCT um.session_id) AS n "
+                    "FROM usage_messages um "
+                    "LEFT JOIN sessions s ON s.id = um.session_id "
+                    "WHERE um.day LIKE ? AND COALESCE(s.deleted, 0) = 0 "
+                    "GROUP BY COALESCE(s.model_id, '') "
+                    "ORDER BY SUM(um.cost) DESC",
+                    (day_prefix,),
                 ):
-                    label = _model_label(row["model_id"]) or "(unknown)"
-                    by_model.append(_breakdown_item(row, row["model_id"], label))
+                    by_model.append(
+                        _breakdown_item(row, row["model_id"], _model_label(row["model_id"]))
+                    )
 
                 by_project = []
                 for row in self._conn.execute(
-                    "SELECT COALESCE(project_id, '') AS pid, SUM(cost) AS cost, "
-                    "SUM(tokens_in) AS ti, SUM(tokens_out) AS t_out, COUNT(*) AS n "
-                    "FROM sessions WHERE deleted = 0 GROUP BY project_id "
-                    "ORDER BY SUM(cost) DESC"
+                    "SELECT COALESCE(s.project_id, '') AS pid, SUM(um.cost) AS cost, "
+                    "SUM(um.tokens_in) AS ti, SUM(um.tokens_out) AS t_out, "
+                    "COUNT(DISTINCT um.session_id) AS n "
+                    "FROM usage_messages um "
+                    "LEFT JOIN sessions s ON s.id = um.session_id "
+                    "WHERE um.day LIKE ? AND COALESCE(s.deleted, 0) = 0 "
+                    "GROUP BY COALESCE(s.project_id, '') "
+                    "ORDER BY SUM(um.cost) DESC",
+                    (day_prefix,),
                 ):
                     directory = ""
                     if row["pid"]:
@@ -516,7 +562,12 @@ class DashboardStore:
                     label = _dir_label(directory) or row["pid"][:8] or "(no project)"
                     by_project.append(_breakdown_item(row, row["pid"], label))
 
+                first_day = self._conn.execute(
+                    "SELECT MIN(day) AS first FROM usage_messages"
+                ).fetchone()["first"]
+
             return {
+                "month": month,
                 "total_cost": round(total["cost"], 6),
                 "total_tokens_in": total["ti"],
                 "total_tokens_out": total["t_out"],
@@ -524,9 +575,10 @@ class DashboardStore:
                 "by_agent": by_agent,
                 "by_model": by_model,
                 "by_project": by_project,
+                "earliest_month": (first_day or "")[:7] or None,
             }
         except sqlite3.Error as exc:
-            log(f"cost_summary failed: {exc}")
+            log(f"month_summary failed: {exc}")
             return empty
 
     # ------------------------------------------------------------------
@@ -604,7 +656,7 @@ class DashboardStore:
 
         Usage is attributed to the local calendar day each message was
         created; sessions deleted upstream are excluded, matching
-        cost_summary(). `since_ms` marks the start of the current dashboard
+        month_summary(). `since_ms` marks the start of the current dashboard
         run: `complete` is True only after a full usage backfill finished
         during this run, so the UI can tell "still collecting history" from
         settled numbers. The month total runs from the local 1st of the
