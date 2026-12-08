@@ -921,9 +921,11 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("role", body)
         self.assertNotIn("question-link", body)
         self.assertNotIn("question-choices", body)
-        self.assertIn('class="session-open-link"', body)
+        self.assertIn('class="session-card"', body)
         self.assertIn('target="_blank" rel="noopener noreferrer"', body)
-        self.assertIn("Open in OpenCode", body)
+        self.assertIn("Open ${esc(s.title)} in OpenCode", body)
+        self.assertIn("session-open-hint", body)
+        self.assertNotIn("session-open-link", body)
         self.assertIn('class="notification-session-link"', body)
         self.assertIn('n.text === "Session failed" && n.open_url', body)
         status, body, ctype = self.get("/style.css")
@@ -933,6 +935,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".submit-card", body)
         self.assertIn("li[data-session-id]", body)
         self.assertIn(".notification-session-link", body)
+        self.assertIn(".session-card", body)
         self.assertIn(".answer-card[hidden]", body)
 
     def test_systemd_make_install_and_remove_targets(self):

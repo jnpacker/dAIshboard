@@ -197,11 +197,7 @@ function renderSessions(oc) {
         s.cost ? "$" + s.cost.toFixed(2) : "",
         s.directory ? s.directory : "",
       ].filter(Boolean);
-      const openLink = s.open_url
-        ? `<a class="session-open-link" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">Open in OpenCode ↗</a>`
-        : "";
-      return `
-        <li class="${status}">
+      const content = `
           <div class="line1">
             <span class="sdot"></span>
             <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>
@@ -211,10 +207,13 @@ function renderSessions(oc) {
           </div>
           <div class="session-title-line">
             <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
-            ${openLink}
+            ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
           </div>
-          <div class="sess-meta">${bits.map(esc).join(" · ")}</div>
-        </li>`;
+          <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
+      const card = s.open_url
+        ? `<a class="session-card" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
+        : `<div class="session-card">${content}</div>`;
+      return `<li class="${status}">${card}</li>`;
     })
     .join("");
 }
