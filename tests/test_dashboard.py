@@ -557,6 +557,13 @@ class TestNotifications(unittest.TestCase):
         self.assertEqual(notes[0]["text"], "Permission needed")
         self.assertEqual(notes[0]["detail"], "Build-GLM · Dashboard build")
         self.assertIn("ses_UNKNOWN9"[-6:], notes[2]["detail"])
+        # completions link to their session like failures do
+        self.assertEqual(notes[1]["text"], "Session completed")
+        self.assertEqual(notes[1]["session_id"], "ses_TEST1")
+        self.assertEqual(
+            notes[1]["open_url"],
+            server.opencode_session_url("http://127.0.0.1:49374", "ses_TEST1"),
+        )
         self.assertEqual(
             notes[2]["open_url"],
             server.opencode_session_url("http://127.0.0.1:49374", "ses_UNKNOWN9"),
@@ -565,6 +572,40 @@ class TestNotifications(unittest.TestCase):
         # message/reasoning content must never leak into notifications
         for note in notes:
             self.assertNotIn("private-reasoning-delta", note["text"] + note["detail"])
+
+    def test_attach_note_links_rebuilds_restored_links(self):
+        summary = {
+            "notifications": [
+                {"kind": "ok", "text": "Session completed", "session_id": "ses_a"},
+                {"kind": "err", "text": "Session failed", "session_id": "ses_b"},
+                {
+                    "kind": "ok",
+                    "text": "Session completed",
+                    "session_id": "ses_c",
+                    "open_url": "http://keep.example/",
+                },
+                {"kind": "ok", "text": "Session completed"},
+                {"kind": "warn", "text": "Permission needed", "session_id": "ses_d"},
+            ]
+        }
+        server.attach_note_links(summary, "http://127.0.0.1:49374")
+        notes = summary["notifications"]
+        self.assertEqual(
+            notes[0]["open_url"], server.opencode_session_url("http://127.0.0.1:49374", "ses_a")
+        )
+        self.assertEqual(
+            notes[1]["open_url"], server.opencode_session_url("http://127.0.0.1:49374", "ses_b")
+        )
+        self.assertEqual(notes[2]["open_url"], "http://keep.example/")
+        self.assertNotIn("open_url", notes[3])
+        self.assertNotIn("open_url", notes[4])
+
+    def test_attach_note_links_without_opencode_url_is_noop(self):
+        summary = {
+            "notifications": [{"kind": "ok", "text": "Session completed", "session_id": "ses_a"}]
+        }
+        server.attach_note_links(summary, "")
+        self.assertNotIn("open_url", summary["notifications"][0])
 
     def test_form_lifecycle_updates_question_notification(self):
         server.handle_event(
@@ -1100,6 +1141,20 @@ class TestHistoryEndpoints(ServiceTestCase):
         self.assertEqual(payload["items"][0]["form_id"], "form_123")
         self.assertEqual(payload["items"][0]["form_status"], "pending")
 
+    def test_summary_rebuilds_completion_links(self):
+        # a note restored from the store keeps its session id but no URL;
+        # /api/summary must rebuild the OpenCode web UI link before serving it
+        self.state.notify(
+            "ok",
+            "Session completed",
+            "Build · Done session",
+            event_id="evt_link",
+            session_id="ses_work",
+        )
+        _, payload = self.get_json("/api/summary")
+        note = next(item for item in payload["notifications"] if item.get("event_id") == "evt_link")
+        self.assertEqual(note["open_url"], server.opencode_session_url(self.base_url, "ses_work"))
+
     def test_costs(self):
         _, payload = self.get_json("/api/costs")
         self.assertEqual(payload["session_count"], 4)
@@ -1348,7 +1403,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("FONT_SIZE_MIN = 0.8", body)
         self.assertIn("FONT_SIZE_MAX = 1.5", body)
         self.assertIn("document.documentElement.style.fontSize", body)
-        self.assertIn("notification.onclick = () => window.focus()", body)
+        self.assertIn("markCompletionMuted(completionNoteKey(note))", body)
+        self.assertIn('window.open(note.open_url, "_blank", "noopener")', body)
         self.assertIn("NOTIFICATION_DISPLAY_MS = 30 * 1000", body)
         self.assertIn("function showDesktopNotification", body)
         self.assertIn("requireInteraction: true", body)
@@ -1402,6 +1458,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertNotIn("session-open-link", body)
         self.assertIn('class="notification-session-link"', body)
         self.assertIn('n.text === "Session failed" && n.open_url', body)
+        self.assertIn('n.text === "Session completed" && n.open_url', body)
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))
@@ -1443,6 +1500,23 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("--pulse: 74, 222, 128", css)
         self.assertIn("rgba(var(--pulse, 74, 222, 128)", css)
         self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+
+    def test_settled_questions_and_attended_completions_render_muted(self):
+        """Answered questions and clicked completions lose their attention colors."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn('n.text === "Session completed" && n.open_url', js)
+        self.assertIn("completionNoteKey", js)
+        self.assertIn("markCompletionMuted", js)
+        self.assertIn("MUTED_COMPLETIONS_PREFERENCE_KEY", js)
+        self.assertIn("loadMutedCompletionKeys", js)
+        self.assertIn("data-note-key", js)
+        self.assertIn('aria-label="Open completed session in OpenCode"', js)
+        self.assertIn('status !== "pending"', js)
+        self.assertIn("li[data-note-key]", js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".notes li.muted .icon", css)
+        self.assertIn(".notes li.muted .ntext", css)
+        self.assertIn(".notes li.muted .form-status", css)
 
     def test_systemd_make_install_and_remove_targets(self):
         root = Path(server.BASE_DIR)
