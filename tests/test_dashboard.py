@@ -1712,6 +1712,34 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("color-scheme: light", css)
         self.assertIn("li.working .status { color: var(--green); }", css)
 
+    def test_enabled_sound_controls_use_theme_green(self):
+        """Question and Completion pills outline their border and bell in the
+        theme green when on, in dark and light palettes alike, instead of
+        following each theme's accent hue. Off and blocked states are
+        untouched."""
+        _, css, _ = self.get("/style.css")
+        self.assertIn('.sound-control[aria-pressed="true"]', css)
+        self.assertIn(
+            '.sound-control[aria-pressed="true"] {\n'
+            "  border-color: var(--green);\n"
+            "  color: var(--green);\n"
+            "}",
+            css,
+        )
+        # The enabled state must not follow the palette accent, which is not
+        # green in amber, dark-grey, lavender, mint, rose, sky, or black.
+        self.assertNotIn(
+            '.sound-control[aria-pressed="true"] {\n  border-color: var(--accent-soft);', css
+        )
+        # Muted/blocked styling keeps its own colors.
+        self.assertIn(
+            ".sound-control.is-blocked { border-color: var(--red); color: var(--red); }", css
+        )
+        # Every palette resolves a green: dark themes inherit the bright green
+        # (:root) and light themes override it with a darker shade.
+        self.assertIn("--green: #4ade80", css)
+        self.assertIn("--green: #19734a", css)
+
     def test_collapsed_cards_single_line_metric_bars(self):
         """Collapsed cards are one compact row of small bar graphs: the
         summary renders bar markup, the chevron stays pinned to the right,

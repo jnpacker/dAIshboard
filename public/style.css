@@ -332,9 +332,11 @@ h1 {
   cursor: pointer;
 }
 
+/* Enabled sound controls read as "on" in every palette: the theme green
+   outlines the pill and tints the bell instead of following the accent hue. */
 .sound-control[aria-pressed="true"] {
-  border-color: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--green);
+  color: var(--green);
 }
 
 .sound-control:hover:not(:disabled) { background: var(--hover); }
