@@ -65,20 +65,23 @@ remain distinct from each theme’s accent colors.
 
 Click anywhere on a pending question card in the dashboard (or its desktop
 notification) to open the matching OpenCode form. The dialog grows to show
-every question and only scrolls once the form fills the screen. Answers
-render as full cards that show the entire choice — including its description
-when provided — with larger, higher-contrast text for quick scanning; no
-dropdowns. Picking a single-choice card submits immediately when it is the
-form's only question; forms with several questions, a multi-select list, or
-a typed value collect answers and submit them together with the **Submit
-answer** card or Enter. Multi-select choices toggle on click or Space. Arrow
-keys move between answer cards, and Enter selects the focused card. The
-dashboard submits answers through the local server; OpenCode credentials are
-never sent to the browser. A question is shown as answered only after
-OpenCode confirms the reply. Replies or cancellations made in another
-OpenCode client are reflected when their events arrive. If a question is no
-longer pending or OpenCode rejects a reply, the form displays an error and
-remains unanswered.
+every question and only scrolls once the form fills the screen. Forms with
+more than one visible question number each question and separate them with
+neutral dividers, so each reads as its own step; single-question forms keep
+the compact layout. Answers render as full cards that show the entire choice
+— including its description when provided — with larger, higher-contrast
+text for quick scanning; no dropdowns. Selected cards show a checkmark
+alongside the green highlight. Picking a single-choice card submits
+immediately when it is the form's only question; forms with several
+questions, a multi-select list, or a typed value collect answers and submit
+them together with the **Submit answer** card or Enter. Multi-select
+choices toggle on click or Space. Arrow keys move between answer cards,
+and Enter selects the focused card. The dashboard submits answers through
+the local server; OpenCode credentials are never sent to the browser. A
+question is shown as answered only after OpenCode confirms the reply.
+Replies or cancellations made in another OpenCode client are reflected when
+their events arrive. If a question is no longer pending or OpenCode rejects
+a reply, the form displays an error and remains unanswered.
 Each session card — in both the live panel and the Session History — links
 directly to that conversation in the OpenCode web UI, using the configured
 OpenCode server URL: click anywhere on the card, or focus it and press Enter,

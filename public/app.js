@@ -938,6 +938,14 @@ function updateQuestionVisibility() {
       card.disabled = group.hidden;
     }
   }
+  // Multi-question forms get numbered headings and dividers between the
+  // visible questions (see #question-fields.has-multiple in style.css);
+  // single-question forms keep the compact layout.
+  const container = $("question-fields");
+  container.classList.toggle(
+    "has-multiple",
+    container.querySelectorAll(".question-field:not([hidden])").length > 1
+  );
   $("question-submit").hidden = !activeQuestion || !questionNeedsSubmitCard();
 }
 
