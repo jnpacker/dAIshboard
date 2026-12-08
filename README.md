@@ -12,12 +12,19 @@ A local, dependency-free dashboard that shows, in one page:
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
 
-Notifications are informational only — no links or session commands.
 Use **Enable alerts** in the Notifications panel to allow browser/Windows
 notifications and sounds for new questions and completed sessions. Questions
 show a beaver notification and speak “Huh?”; completed sessions use the moose
 notification and chime. Permission is requested by the browser; alerts are
 enabled for the current page until turned off or reloaded.
+
+Click a pending question in the dashboard or its desktop notification to open
+the matching OpenCode form. The dashboard renders the form fields and submits
+answers through the local server; OpenCode credentials are never sent to the
+browser. A question is shown as answered only after OpenCode confirms the
+reply. Replies or cancellations made in another OpenCode client are reflected
+when their events arrive. If a question is no longer pending or OpenCode
+rejects a reply, the form displays an error and remains unanswered.
 
 ## Run
 
@@ -34,13 +41,13 @@ Python 3.9+ standard library only; no packages to install.
 make check    # lint + build + tests (everything below)
 make lint     # ruff check + format check, plus esprima JS syntax check
 make build    # byte-compilation of all Python sources
-make test     # 32 unit/runtime tests (loopback only, no external network)
+make test     # unit/runtime tests (loopback only, no external network)
 ```
 
-The test suite covers the parsing helpers, notification pipeline
-(including a reasoning-content leak check), session row building, both
-collectors against fake llama.cpp/OpenCode HTTP services, and the
-dashboard's own HTTP server. The JavaScript syntax check needs esprima
+The test suite covers parsing helpers, notification and form lifecycle,
+session row building, both collectors and the form proxy against fake
+loopback HTTP services, and the dashboard's own HTTP server. The JavaScript
+syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
 
 ## Configuration (environment variables)
@@ -69,8 +76,11 @@ machine.
 | CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
 | GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
 
-The dashboard itself serves one endpoint: `GET /api/summary` (JSON
-snapshot of everything the collectors gathered).
+The dashboard serves `GET /api/summary` (JSON snapshot of everything the
+collectors gathered), plus server-side OpenCode form routes:
+`GET /api/opencode/session/{sessionID}/form/{formID}` and
+`POST /api/opencode/session/{sessionID}/form/{formID}/reply`. The server
+attaches the local OpenCode credentials to these upstream requests.
 
 ## Notes & limitations
 

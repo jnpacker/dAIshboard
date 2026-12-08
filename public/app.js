@@ -13,6 +13,8 @@ let alertsEnabled = false;
 let alertAudio = null;
 let attentionAlertsInitialized = false;
 const seenAttentionNotes = new Set();
+let activeQuestion = null;
+let questionRequest = 0;
 
 /* ---------- helpers ---------- */
 
@@ -212,22 +214,29 @@ function renderNotifications(notes) {
   const items = (notes || []).slice(-20).reverse();
   if (!items.length) {
     el.innerHTML = `<li class="empty">Nothing yet — events will appear here.</li>`;
+    syncActiveQuestionStatus(notes || []);
     return;
   }
   el.innerHTML = items
     .map((n) => {
       const icon = NOTE_ICONS[n.kind] || "·";
       const meta = [n.detail, ago(n.ts)].filter(Boolean).map(esc).join(" · ");
+      const status = n.form_status || "";
+      const statusLabel = status ? `<span class="form-status ${esc(status)}">${esc(status)}</span>` : "";
+      const questionButton = n.kind === "question" && n.session_id && n.form_id && status === "pending"
+        ? `<button type="button" class="question-link" data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}">${esc(n.text)}</button>`
+        : `<div class="ntext">${esc(n.text)} ${statusLabel}</div>`;
       return `
-        <li class="${esc(n.kind)}">
+        <li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}">
           <span class="icon">${icon}</span>
           <div style="min-width:0">
-            <div class="ntext">${esc(n.text)}</div>
+            <div class="notification-title">${questionButton}${questionButton.startsWith("<button") ? statusLabel : ""}</div>
             ${meta ? `<div class="nmeta">${meta}</div>` : ""}
           </div>
         </li>`;
     })
     .join("");
+  syncActiveQuestionStatus(notes || []);
 }
 
 function isAttentionNote(note) {
@@ -287,7 +296,11 @@ function alertForQuestion(note) {
       tag: `question-${note.event_id || note.ts}`,
       silent: true,
     });
-    notification.onclick = () => window.focus();
+    notification.onclick = () => {
+      notification.close();
+      window.focus();
+      if (note.session_id && note.form_id) openQuestion(note.session_id, note.form_id);
+    };
   } catch (err) {
     // The spoken alert still helps if the browser blocks desktop notifications.
   }
@@ -302,6 +315,328 @@ function alertForQuestion(note) {
   } else {
     playCompletionChime();
   }
+}
+
+function questionEndpoint(sessionId, formId) {
+  return `/api/opencode/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}`;
+}
+
+function setQuestionStatus(message, error = false) {
+  const status = $("question-status");
+  status.textContent = message;
+  status.classList.toggle("error", error);
+}
+
+function syncActiveQuestionStatus(notes) {
+  if (!activeQuestion || !activeQuestion.fields) return;
+  const note = notes.find((item) =>
+    item.session_id === activeQuestion.sessionId && item.form_id === activeQuestion.formId
+  );
+  if (!note || !["answered", "cancelled"].includes(note.form_status)) return;
+  const wasCancelled = note.form_status === "cancelled";
+  activeQuestion = null;
+  $("question-submit").disabled = true;
+  $("question-title").textContent = wasCancelled ? "Question cancelled" : "Question answered";
+  setQuestionStatus(
+    wasCancelled
+      ? "This question was cancelled in another OpenCode client."
+      : "This question was answered in another OpenCode client."
+  );
+  $("question-fields").querySelectorAll("input, select").forEach((input) => {
+    input.disabled = true;
+  });
+}
+
+function appendQuestionField(container, field, index) {
+  const key = typeof field.key === "string" ? field.key : `field${index}`;
+  const labelText = field.title || field.label || key;
+  const group = document.createElement("div");
+  group.className = "question-field";
+  group.dataset.fieldKey = key;
+  group.hidden = Boolean(field.hidden);
+  group.__fieldSpec = field;
+
+  const label = document.createElement("label");
+  label.textContent = labelText;
+  label.htmlFor = `question-field-${index}`;
+  group.appendChild(label);
+
+  if (field.description) {
+    const description = document.createElement("div");
+    description.className = "field-description";
+    description.textContent = field.description;
+    group.appendChild(description);
+  }
+
+  if (field.type === "external") {
+    let externalUrl;
+    try {
+      externalUrl = new URL(field.url);
+    } catch (error) {
+      externalUrl = null;
+    }
+    if (externalUrl && ["http:", "https:"].includes(externalUrl.protocol)) {
+      const link = document.createElement("a");
+      link.href = externalUrl.href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = field.url;
+      group.appendChild(link);
+    } else {
+      const warning = document.createElement("span");
+      warning.className = "field-description";
+      warning.textContent = "This external step has an invalid URL.";
+      group.appendChild(warning);
+    }
+    container.appendChild(group);
+    return;
+  }
+
+  if (field.type === "multiselect") {
+    const choices = document.createElement("div");
+    choices.className = "question-choices";
+    for (const [optionIndex, option] of (field.options || []).entries()) {
+      const optionLabel = document.createElement("label");
+      optionLabel.className = "choice-label";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = String(typeof option === "object" ? option.value : option);
+      checkbox.dataset.fieldKey = key;
+      checkbox.dataset.fieldType = "multiselect";
+      checkbox.id = `question-field-${index}-${optionIndex}`;
+      checkbox.checked = Array.isArray(field.default) && field.default.includes(checkbox.value);
+      checkbox.addEventListener("change", updateQuestionVisibility);
+      optionLabel.htmlFor = checkbox.id;
+      optionLabel.append(checkbox, document.createTextNode(
+        String(typeof option === "object" ? option.label || option.value : option)
+      ));
+      choices.appendChild(optionLabel);
+    }
+    group.appendChild(choices);
+    container.appendChild(group);
+    return;
+  }
+
+  let input;
+  const options = Array.isArray(field.options) ? field.options : [];
+  if (options.length) {
+    input = document.createElement("select");
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Choose an option…";
+    input.appendChild(placeholder);
+    for (const option of options) {
+      const item = document.createElement("option");
+      item.value = String(typeof option === "object" ? option.value : option);
+      item.textContent = String(typeof option === "object" ? option.label || option.value : option);
+      input.appendChild(item);
+    }
+    if (field.custom) {
+      const custom = document.createElement("option");
+      custom.value = "__custom__";
+      custom.textContent = "Enter a custom value…";
+      input.appendChild(custom);
+    }
+  } else if (field.type === "boolean") {
+    input = document.createElement("select");
+    for (const [value, text] of [["", "Choose yes or no…"], ["true", "Yes"], ["false", "No"]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      input.appendChild(option);
+    }
+  } else {
+    input = document.createElement("input");
+    input.type = ["number", "integer"].includes(field.type) ? "number" : "text";
+    if (input.type === "number") input.step = field.type === "integer" ? "1" : "any";
+    if (input.type === "number" && field.minimum != null) input.min = field.minimum;
+    if (input.type === "number" && field.maximum != null) input.max = field.maximum;
+    if (field.format === "email") input.type = "email";
+    if (field.format === "uri") input.type = "url";
+    if (field.format === "date") input.type = "date";
+    if (field.format === "date-time") input.type = "datetime-local";
+    if (field.minLength != null) input.minLength = field.minLength;
+    if (field.maxLength != null) input.maxLength = field.maxLength;
+    if (field.pattern) input.pattern = field.pattern;
+    if (field.placeholder) input.placeholder = field.placeholder;
+  }
+  input.id = `question-field-${index}`;
+  input.dataset.fieldKey = key;
+  input.dataset.fieldType = field.type || "string";
+  if (field.default != null) input.value = String(field.default);
+  if (field.required) input.required = true;
+  group.appendChild(input);
+  if (field.custom && options.length) {
+    const customInput = document.createElement("input");
+    customInput.type = "text";
+    customInput.className = "custom-option";
+    customInput.placeholder = "Enter a custom value";
+    customInput.dataset.fieldKey = key;
+    customInput.hidden = true;
+    customInput.disabled = true;
+    group.appendChild(customInput);
+    input.addEventListener("change", () => {
+      const isCustom = input.value === "__custom__";
+      customInput.hidden = !isCustom;
+      customInput.disabled = !isCustom;
+      customInput.required = Boolean(isCustom && field.required);
+      if (isCustom) customInput.focus();
+      updateQuestionVisibility();
+    });
+  }
+  input.addEventListener("input", updateQuestionVisibility);
+  input.addEventListener("change", updateQuestionVisibility);
+  container.appendChild(group);
+}
+
+function currentQuestionAnswers() {
+  const answer = {};
+  const fields = activeQuestion && activeQuestion.fields ? activeQuestion.fields : [];
+  for (const [index, field] of fields.entries()) {
+    const group = $("question-fields").querySelectorAll(".question-field")[index];
+    if (!group || field.type === "external") continue;
+    if (field.hidden && field.default !== undefined) {
+      answer[field.key] = field.default;
+      continue;
+    }
+    if (group.hidden) continue;
+    if (field.type === "multiselect") {
+      answer[field.key] = [...group.querySelectorAll('input[type="checkbox"]:checked')]
+        .map((input) => input.value);
+      continue;
+    }
+    const custom = group.querySelector(".custom-option");
+    const input = group.querySelector("[data-field-key]");
+    if (custom && !custom.disabled) answer[field.key] = custom.value;
+    else if (input && field.type === "boolean" && input.value !== "") {
+      answer[field.key] = input.value === "true";
+    } else if (input && input.type === "number" && input.value !== "") {
+      answer[field.key] = Number(input.value);
+    } else if (input) answer[field.key] = input.value;
+  }
+  return answer;
+}
+
+function updateQuestionVisibility() {
+  const answers = currentQuestionAnswers();
+  for (const group of $("question-fields").querySelectorAll(".question-field")) {
+    const field = group.__fieldSpec || {};
+    if (field.hidden) {
+      group.hidden = true;
+      continue;
+    }
+    group.hidden = Array.isArray(field.when) && field.when.some((condition) => {
+      const value = answers[condition.key];
+      if (value === undefined) return true;
+      const matches = Array.isArray(value)
+        ? value.includes(condition.value)
+        : value === condition.value || String(value) === String(condition.value);
+      return condition.op === "neq" ? matches : !matches;
+    });
+    for (const input of group.querySelectorAll("input, select")) {
+      if (group.hidden) {
+        input.disabled = true;
+      } else if (input.classList.contains("custom-option")) {
+        const select = group.querySelector("select");
+        const customSelected = select && select.value === "__custom__";
+        input.hidden = !customSelected;
+        input.disabled = !customSelected;
+        input.required = Boolean(customSelected && field.required);
+      } else {
+        input.disabled = false;
+      }
+    }
+  }
+}
+
+async function openQuestion(sessionId, formId) {
+  const dialog = $("question-dialog");
+  const request = ++questionRequest;
+  activeQuestion = { sessionId, formId };
+  $("question-title").textContent = "Loading OpenCode question…";
+  $("question-description").textContent = "";
+  $("question-fields").replaceChildren();
+  $("question-submit").disabled = true;
+  setQuestionStatus("Loading question…");
+  if (!dialog.open) dialog.showModal();
+
+  try {
+    const response = await fetch(questionEndpoint(sessionId, formId), { cache: "no-store" });
+    const payload = await response.json();
+    if (request !== questionRequest) return;
+    if (!response.ok) throw new Error(payload.error || "Could not load this question.");
+    let form = payload;
+    while (form && form.data && typeof form.data === "object") form = form.data;
+    if (!form || !Array.isArray(form.fields) || !form.fields.length) {
+      throw new Error("OpenCode returned an invalid or empty form.");
+    }
+    activeQuestion.fields = form.fields;
+    $("question-title").textContent = form.title || "OpenCode question";
+    $("question-description").textContent = form.description || "";
+    form.fields.forEach((field, index) => appendQuestionField($("question-fields"), field, index));
+    updateQuestionVisibility();
+    $("question-submit").disabled = false;
+    setQuestionStatus("");
+  } catch (error) {
+    if (request !== questionRequest) return;
+    $("question-title").textContent = "OpenCode question unavailable";
+    setQuestionStatus(error.message || "Could not load this question.", true);
+  }
+}
+
+async function submitQuestion(event) {
+  event.preventDefault();
+  if (!activeQuestion) return;
+  const form = $("question-form");
+  if (!form.reportValidity()) return;
+
+  for (const field of activeQuestion.fields || []) {
+    if (field.type !== "multiselect" || field.hidden) continue;
+    const group = [...$("question-fields").querySelectorAll(".question-field")]
+      .find((item) => item.dataset.fieldKey === field.key);
+    if (!group || group.hidden) continue;
+    const selected = group.querySelectorAll('input[type="checkbox"]:checked').length;
+    const minimum = field.minItems != null ? field.minItems : (field.required ? 1 : 0);
+    if (selected < minimum) {
+      setQuestionStatus(`Select at least ${minimum} option${minimum === 1 ? "" : "s"}.`, true);
+      return;
+    }
+    if (field.maxItems != null && selected > field.maxItems) {
+      setQuestionStatus(`Select no more than ${field.maxItems} option${field.maxItems === 1 ? "" : "s"}.`, true);
+      return;
+    }
+  }
+
+  const answer = currentQuestionAnswers();
+
+  const submit = $("question-submit");
+  submit.disabled = true;
+  setQuestionStatus("Submitting answer…");
+  try {
+    const response = await fetch(`${questionEndpoint(activeQuestion.sessionId, activeQuestion.formId)}/reply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answer }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "OpenCode could not accept this answer.");
+    setQuestionStatus("Answer submitted. OpenCode confirmed the reply.");
+    $("question-title").textContent = "Question answered";
+    $("question-fields").replaceChildren();
+    activeQuestion = null;
+    window.setTimeout(() => {
+      if ($("question-dialog").open) $("question-dialog").close();
+    }, 900);
+  } catch (error) {
+    setQuestionStatus(error.message || "Could not submit this answer.", true);
+    submit.disabled = false;
+  }
+}
+
+function closeQuestion() {
+  questionRequest += 1;
+  activeQuestion = null;
+  $("question-dialog").close();
 }
 
 function processAttentionAlerts(notes) {
@@ -429,3 +764,14 @@ tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
 $("session-alerts").addEventListener("click", toggleSessionAlerts);
+$("notes").addEventListener("click", (event) => {
+  const button = event.target.closest(".question-link");
+  if (button) openQuestion(button.dataset.sessionId, button.dataset.formId);
+});
+$("question-form").addEventListener("submit", submitQuestion);
+$("question-close").addEventListener("click", closeQuestion);
+$("question-dismiss").addEventListener("click", closeQuestion);
+$("question-dialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeQuestion();
+});

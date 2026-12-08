@@ -45,6 +45,24 @@
       </section>
     </div>
 
+    <dialog id="question-dialog" aria-labelledby="question-title">
+      <form id="question-form">
+        <div class="question-heading">
+          <div>
+            <h2 id="question-title">OpenCode question</h2>
+            <p id="question-description"></p>
+          </div>
+          <button id="question-close" class="dialog-close" type="button" aria-label="Close question">×</button>
+        </div>
+        <div id="question-fields"></div>
+        <p id="question-status" class="question-status" role="status" aria-live="polite"></p>
+        <div class="question-actions">
+          <button id="question-dismiss" type="button" class="secondary-button">Close</button>
+          <button id="question-submit" type="submit" class="primary-button">Submit answer</button>
+        </div>
+      </form>
+    </dialog>
+
     <footer>local dashboard · no data leaves this machine</footer>
   </div>
   <script src="app.js"></script>
