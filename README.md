@@ -11,6 +11,10 @@ A local, dependency-free dashboard that shows, in one page:
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
+- **Costs & history** — a persistent SQLite record of every OpenCode session
+  (subagent children and archived sessions included) with cost and token
+  totals in dedicated columns, cost totals grouped by agent, model, and
+  project, and browsable session and notification history
 
 Notifications do not expose session commands; the whole pending-question card is
 clickable and opens the answer form. A **Session failed** notification links to
@@ -41,8 +45,9 @@ only after OpenCode confirms the reply. Replies or cancellations made in
 another OpenCode client are reflected when their events arrive. If a question
 is no longer pending or OpenCode rejects a reply, the form displays an error
 and remains unanswered.
-Each session row also links directly to that conversation in the OpenCode web
-UI, using the configured OpenCode server URL.
+Each session row — in both the live panel and the Session History — also
+links directly to that conversation in the OpenCode web UI, using the
+configured OpenCode server URL.
 
 ## Run
 
@@ -82,7 +87,9 @@ make test     # unit/runtime tests (loopback only, no external network)
 
 The test suite covers parsing helpers, notification and form lifecycle,
 session row building, both collectors and the form proxy against fake
-loopback HTTP services, and the dashboard's own HTTP server. The JavaScript
+loopback HTTP services, SQLite persistence and restart survival, the
+paginated session sync, the history and cost endpoints, and the dashboard's
+own HTTP server. The JavaScript
 syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
 
@@ -93,6 +100,8 @@ once: `make setup` (installs to the user site — no Node required).
 | `DASH_PORT`             | `7860`                           | Dashboard HTTP port              |
 | `DASH_HOST`             | `127.0.0.1`                      | Bind address                     |
 | `DASH_POLL`             | `2`                              | Collector poll interval (seconds)|
+| `DASH_SYNC_INTERVAL`    | `1800`                           | Full session sync interval (seconds) |
+| `DASH_DB`               | `~/.local/state/llamacpp-dashboard/dashboard.db` | SQLite history database |
 | `LLAMA_URL`             | `http://127.0.0.1:8080`          | llama.cpp server base URL        |
 | `OPENCODE_SERVICE_JSON` | `~/.local/state/opencode/service.json` | OpenCode service registration |
 | `OPENCODE_URL`          | _(unset)_                        | Explicit OpenCode server URL     |
@@ -103,25 +112,60 @@ registration file (`opencode service status` shows the URL); the
 `OPENCODE_*` variables override that when the dashboard runs on another
 machine.
 
+## Persistence
+
+Agents, sessions, and notifications are stored in a local SQLite database
+(`DASH_DB`, default `~/.local/state/llamacpp-dashboard/dashboard.db`), so
+history and costs survive restarts. The database lives outside the checkout,
+so switching between worktrees keeps one shared history.
+
+- **Sessions** — every session OpenCode lists is backfilled on startup by
+  walking the paginated `/api/session` listing (subagent children and
+  archived sessions included), then refreshed every poll and re-synced in
+  full on OpenCode reconnects and every `DASH_SYNC_INTERVAL` seconds. Cost
+  and token totals live in their own columns, so usage is aggregated with
+  plain SQL (`SUM(cost)` grouped by agent, model, or project).
+- **Deletions** — sessions removed upstream (including OpenCode's own
+  retention pruning) are flagged `deleted` locally but retained, so recorded
+  cost history is never lost; they appear in the Session History filter and
+  are excluded from cost totals.
+- **Notifications** — the notification feed is persisted and reloaded on
+  startup. Pending OpenCode questions keep their status across restarts and
+  are reconciled after reconnects: forms settled elsewhere are marked
+  answered/cancelled, and forms that no longer exist are marked closed.
+- **Privacy** — only metadata is stored (titles, agents, models, tokens,
+  costs); message and reasoning content never enters the database.
+
 ## Data sources
 
 | Source        | Endpoints / files                                                     |
 | ------------- | --------------------------------------------------------------------- |
-| OpenCode      | `GET /api/info`, `/api/session`, `/api/session/active`, `/api/agent`, `/api/permission/request`, SSE `/api/event` |
+| OpenCode      | `GET /api/info`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/permission/request`, per-session form routes, SSE `/api/event` |
 | llama.cpp     | `GET /health`, `GET /slots`, `GET /props` (no `--metrics` needed)     |
 | CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
 | GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
 
 The dashboard serves `GET /api/summary` (JSON snapshot of everything the
-collectors gathered), plus server-side OpenCode form routes:
+collectors gathered), server-side OpenCode form routes:
 `GET /api/opencode/session/{sessionID}/form/{formID}` and
-`POST /api/opencode/session/{sessionID}/form/{formID}/reply`. The server
-attaches the local OpenCode credentials to these upstream requests.
+`POST /api/opencode/session/{sessionID}/form/{formID}/reply`, and read-only
+views over the persistent history:
+`GET /api/history/sessions?limit&offset&status&agent&model&project&q`,
+`GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`.
+The server attaches the local OpenCode credentials to the upstream form
+requests.
 
 ## Notes & limitations
 
 - **Hardware metrics are device-wide.** When several agents share the
   machine, utilization cannot be attributed to a single session.
+- **Cost attribution follows the current session row.** OpenCode reports one
+  running cost total per session; per-agent and per-model totals reflect
+  each session's current assignment rather than a historical audit trail of
+  model switches within a session.
+- **OpenCode's event stream is volatile.** Notifications that fire while the
+  dashboard (or OpenCode) is down may not be recoverable; question status is
+  reconciled from the forms themselves after reconnects.
 - **WSL:** CPU/RAM reflect the WSL VM, not the Windows host. GPU
   numbers come from `nvidia-smi` and reflect the real device.
 - **GPU monitoring:** cards are shown only for GPUs reported by
