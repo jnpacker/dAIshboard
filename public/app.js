@@ -6,6 +6,9 @@
 "use strict";
 
 const POLL_MS = 2000;
+const HISTORY_POLL_MS = 15000;
+const HISTORY_PAGE_SIZE = 25;
+const HISTORY_SEARCH_DEBOUNCE_MS = 350;
 const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
@@ -24,6 +27,9 @@ let attentionAlertsInitialized = false;
 const seenAttentionNotes = new Set();
 let activeQuestion = null;
 let questionRequest = 0;
+const sessionHistory = { items: [], total: 0, offset: 0, status: "", query: "" };
+const noteHistory = { items: [], total: 0, offset: 0 };
+let historySearchTimer = null;
 
 /* ---------- helpers ---------- */
 
@@ -43,6 +49,12 @@ const fmtTok = (n) => {
 
 const fmtNum = (n, digits = 0) =>
   n == null || Number.isNaN(n) ? "—" : Number(n).toFixed(digits);
+
+const fmtCost = (c) => {
+  if (c == null || Number.isNaN(Number(c))) return "—";
+  const value = Number(c);
+  return "$" + value.toFixed(value >= 0.01 ? 2 : 4);
+};
 
 const fmtGB = (mb) => (mb / 1024).toFixed(mb / 1024 >= 10 ? 0 : 1);
 
@@ -232,37 +244,38 @@ const NOTE_ICONS = {
   warn: "⚠", question: "?", err: "✗", ok: "✓", gpu: "▲", system: "●",
 };
 
+function noteRowHtml(n, interactive) {
+  const icon = NOTE_ICONS[n.kind] || "·";
+  const meta = [n.detail, ago(n.ts)].filter(Boolean).map(esc).join(" · ");
+  const status = n.form_status || "";
+  const statusLabel = status ? `<span class="form-status ${esc(status)}">${esc(status)}</span>` : "";
+  const openable = Boolean(
+    interactive && n.kind === "question" && n.session_id && n.form_id && status === "pending",
+  );
+  const openAttrs = openable
+    ? ` data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}" tabindex="0" role="button"`
+    : "";
+  const sessionLink = interactive && n.kind === "err" && n.text === "Session failed" && n.open_url;
+  const content = `
+    <span class="icon">${icon}</span>
+    <div style="min-width:0">
+      <div class="notification-title"><div class="ntext">${esc(n.text)}</div>${statusLabel}</div>
+      ${meta ? `<div class="nmeta">${meta}</div>` : ""}
+    </div>`;
+  const link = sessionLink
+    ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session in OpenCode">${content}</a>`
+    : content;
+  return `<li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}"${openAttrs}>${link}</li>`;
+}
+
 function renderNotifications(notes) {
   const el = $("notes");
   const items = (notes || []).slice(-20).reverse();
   if (!items.length) {
     el.innerHTML = `<li class="empty">Nothing yet — events will appear here.</li>`;
-    syncActiveQuestionStatus(notes || []);
-    return;
+  } else {
+    el.innerHTML = items.map((n) => noteRowHtml(n, true)).join("");
   }
-  el.innerHTML = items
-    .map((n) => {
-      const icon = NOTE_ICONS[n.kind] || "·";
-      const meta = [n.detail, ago(n.ts)].filter(Boolean).map(esc).join(" · ");
-      const status = n.form_status || "";
-      const statusLabel = status ? `<span class="form-status ${esc(status)}">${esc(status)}</span>` : "";
-      const openable = n.kind === "question" && n.session_id && n.form_id && status === "pending";
-      const openAttrs = openable
-        ? ` data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}" tabindex="0" role="button"`
-        : "";
-      const sessionLink = n.kind === "err" && n.text === "Session failed" && n.open_url;
-      const content = `
-        <span class="icon">${icon}</span>
-        <div style="min-width:0">
-          <div class="notification-title"><div class="ntext">${esc(n.text)}</div>${statusLabel}</div>
-          ${meta ? `<div class="nmeta">${meta}</div>` : ""}
-        </div>`;
-      const link = sessionLink
-        ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session in OpenCode">${content}</a>`
-        : content;
-      return `<li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}"${openAttrs}>${link}</li>`;
-    })
-    .join("");
   syncActiveQuestionStatus(notes || []);
 }
 
@@ -380,15 +393,20 @@ function syncActiveQuestionStatus(notes) {
   const note = notes.find((item) =>
     item.session_id === activeQuestion.sessionId && item.form_id === activeQuestion.formId
   );
-  if (!note || !["answered", "cancelled"].includes(note.form_status)) return;
-  const wasCancelled = note.form_status === "cancelled";
+  if (!note || !["answered", "cancelled", "closed"].includes(note.form_status)) return;
+  const status = note.form_status;
   activeQuestion = null;
   $("question-submit").disabled = true;
-  $("question-title").textContent = wasCancelled ? "Question cancelled" : "Question answered";
+  $("question-title").textContent =
+    status === "cancelled" ? "Question cancelled"
+      : status === "closed" ? "Question closed"
+        : "Question answered";
   setQuestionStatus(
-    wasCancelled
+    status === "cancelled"
       ? "This question was cancelled in another OpenCode client."
-      : "This question was answered in another OpenCode client."
+      : status === "closed"
+        ? "This question is no longer pending."
+        : "This question was answered in another OpenCode client."
   );
   $("question-fields").querySelectorAll("input, button").forEach((element) => {
     element.disabled = true;
@@ -730,6 +748,27 @@ async function openQuestion(sessionId, formId) {
     if (!response.ok) throw new Error(payload.error || "Could not load this question.");
     let form = payload;
     while (form && form.data && typeof form.data === "object") form = form.data;
+    const settledStatus =
+      form && form.state && form.state.status && form.state.status !== "pending"
+        ? form.state.status
+        : "";
+    if (settledStatus) {
+      // OpenCode still serves settled forms; the dashboard only links pending ones.
+      $("question-title").textContent =
+        settledStatus === "cancelled" ? "Question cancelled"
+          : settledStatus === "answered" ? "Question answered"
+            : "Question closed";
+      setQuestionStatus(
+        settledStatus === "cancelled"
+          ? "This question was cancelled in another OpenCode client."
+          : settledStatus === "answered"
+            ? "This question was answered in another OpenCode client."
+            : "This question is no longer pending.",
+        true
+      );
+      $("question-submit").disabled = true;
+      return;
+    }
     if (!form || !Array.isArray(form.fields) || !form.fields.length) {
       throw new Error("OpenCode returned an invalid or empty form.");
     }
@@ -996,6 +1035,178 @@ async function toggleSoundPreference(category) {
   updateSoundButtons();
 }
 
+/* ---------- history & costs (persistent) ---------- */
+
+function sessionHistoryRow(s) {
+  const status = s.deleted ? "deleted" : (s.status || "idle");
+  const dir = (s.directory || "").split("/").filter(Boolean).pop() || "";
+  const bits = [
+    `${fmtTok(s.tokens_in)} in`,
+    `${fmtTok(s.tokens_out)} out`,
+    fmtCost(s.cost),
+    dir,
+    s.created_ms ? `started ${ago(s.created_ms)}` : "",
+  ].filter(Boolean);
+  const openLink = s.open_url
+    ? `<a class="session-open-link" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">Open in OpenCode ↗</a>`
+    : "";
+  return `
+    <li class="${status}">
+      <div class="line1">
+        <span class="sdot"></span>
+        <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>
+        <span class="agent">${esc(s.agent || "")}</span>
+        <span class="model">${esc(s.model || "")}</span>
+        <span class="ago">${ago(s.updated_ms)}</span>
+      </div>
+      <div class="session-title-line">
+        <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
+        ${openLink}
+      </div>
+      <div class="sess-meta">${bits.map(esc).join(" · ")}</div>
+    </li>`;
+}
+
+function updateHistoryPager(prevId, nextId, rangeId, offset, shown, total) {
+  $(prevId).disabled = offset <= 0;
+  $(nextId).disabled = offset + shown >= total;
+  $(rangeId).textContent = total ? `${offset + 1}–${offset + shown} of ${total}` : "0 recorded";
+}
+
+function clampToLastPage(offset, total) {
+  return Math.floor((total - 1) / HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE;
+}
+
+async function fetchSessionHistory(offset = sessionHistory.offset) {
+  try {
+    const params = new URLSearchParams({
+      limit: String(HISTORY_PAGE_SIZE),
+      offset: String(offset),
+    });
+    if (sessionHistory.status) params.set("status", sessionHistory.status);
+    if (sessionHistory.query) params.set("q", sessionHistory.query);
+    const response = await fetch(`/api/history/sessions?${params}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json();
+    if (!payload.items.length && payload.total > 0 && offset > 0) {
+      return fetchSessionHistory(clampToLastPage(offset, payload.total));
+    }
+    sessionHistory.items = payload.items || [];
+    sessionHistory.total = payload.total || 0;
+    sessionHistory.offset = typeof payload.offset === "number" ? payload.offset : offset;
+    renderSessionHistory();
+  } catch (err) {
+    $("history-sessions").innerHTML =
+      `<li class="idle"><div class="ntext" style="margin-left:16px">History unavailable</div></li>`;
+    updateHistoryPager("history-prev", "history-next", "history-range", 0, 0, 0);
+  }
+}
+
+function renderSessionHistory() {
+  const el = $("history-sessions");
+  const { items, total, offset } = sessionHistory;
+  $("history-count").textContent = total ? `· ${total} recorded` : "";
+  if (!items.length) {
+    el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions recorded</div></li>`;
+  } else {
+    el.innerHTML = items.map(sessionHistoryRow).join("");
+  }
+  updateHistoryPager("history-prev", "history-next", "history-range", offset, items.length, total);
+}
+
+async function fetchNoteHistory(offset = noteHistory.offset) {
+  try {
+    const params = new URLSearchParams({
+      limit: String(HISTORY_PAGE_SIZE),
+      offset: String(offset),
+    });
+    const response = await fetch(`/api/history/notifications?${params}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json();
+    if (!payload.items.length && payload.total > 0 && offset > 0) {
+      return fetchNoteHistory(clampToLastPage(offset, payload.total));
+    }
+    noteHistory.items = payload.items || [];
+    noteHistory.total = payload.total || 0;
+    noteHistory.offset = typeof payload.offset === "number" ? payload.offset : offset;
+    renderNoteHistory();
+  } catch (err) {
+    $("history-notes").innerHTML = `<li class="empty">History unavailable.</li>`;
+    updateHistoryPager("notes-prev", "notes-next", "notes-range", 0, 0, 0);
+  }
+}
+
+function renderNoteHistory() {
+  const el = $("history-notes");
+  const items = noteHistory.items;
+  if (!items.length) {
+    el.innerHTML = `<li class="empty">No notifications recorded.</li>`;
+  } else {
+    el.innerHTML = items.map((n) => noteRowHtml(n, false)).join("");
+  }
+  updateHistoryPager("notes-prev", "notes-next", "notes-range", noteHistory.offset, items.length, noteHistory.total);
+}
+
+function costBreakdown(title, rows) {
+  if (!rows || !rows.length) return "";
+  return `
+    <div class="cost-group">
+      <h3>${esc(title)}</h3>
+      ${rows.map((row) => `
+        <div class="cost-row">
+          <span class="cost-label" title="${esc(row.label)}">${esc(row.label)}</span>
+          <span class="cost-value">${esc(fmtCost(row.cost))}</span>
+          <span class="cost-detail">${fmtTok(row.tokens_in)} in · ${fmtTok(row.tokens_out)} out · ${row.sessions} session${row.sessions === 1 ? "" : "s"}</span>
+        </div>`).join("")}
+    </div>`;
+}
+
+function renderCosts(summary) {
+  const el = $("costs");
+  if (!summary || typeof summary !== "object") {
+    el.innerHTML = `<div class="offline">Cost history unavailable.</div>`;
+    return;
+  }
+  const count = summary.session_count || 0;
+  $("cost-sessions").textContent = count ? `· ${count} session${count === 1 ? "" : "s"} recorded` : "";
+  const cards = [
+    ["Total cost", fmtCost(summary.total_cost), "all recorded sessions"],
+    ["Tokens in", fmtTok(summary.total_tokens_in), "input incl. reasoning"],
+    ["Tokens out", fmtTok(summary.total_tokens_out), "generated"],
+  ];
+  el.innerHTML = `
+    <div class="llm-grid">
+      ${cards.map(([k, v, sub]) => `
+        <div class="stat">
+          <div class="k">${esc(k)}</div>
+          <div class="v">${esc(v)}</div>
+          <div class="sub">${esc(sub)}</div>
+        </div>`).join("")}
+    </div>
+    <div class="cost-cols">
+      ${costBreakdown("By agent", summary.by_agent)}
+      ${costBreakdown("By model", summary.by_model)}
+      ${costBreakdown("By project", summary.by_project)}
+    </div>`;
+}
+
+async function fetchCosts() {
+  try {
+    const response = await fetch("/api/costs", { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    renderCosts(await response.json());
+  } catch (err) {
+    $("costs").innerHTML = `<div class="offline">Cost history unavailable.</div>`;
+    $("cost-sessions").textContent = "";
+  }
+}
+
+function refreshHistory() {
+  fetchCosts();
+  fetchSessionHistory();
+  fetchNoteHistory();
+}
+
 /* ---------- main loop ---------- */
 
 function render(summary) {
@@ -1045,8 +1256,35 @@ function updateClock() {
 tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
+refreshHistory();
+setInterval(refreshHistory, HISTORY_POLL_MS);
 $("question-sound").addEventListener("click", () => toggleSoundPreference("question"));
 $("completion-sound").addEventListener("click", () => toggleSoundPreference("completion"));
+$("history-status").addEventListener("change", () => {
+  sessionHistory.status = $("history-status").value;
+  fetchSessionHistory(0);
+});
+$("history-search").addEventListener("input", () => {
+  window.clearTimeout(historySearchTimer);
+  historySearchTimer = window.setTimeout(() => {
+    const value = $("history-search").value.trim();
+    if (value === sessionHistory.query) return;
+    sessionHistory.query = value;
+    fetchSessionHistory(0);
+  }, HISTORY_SEARCH_DEBOUNCE_MS);
+});
+$("history-prev").addEventListener("click", () => {
+  fetchSessionHistory(Math.max(0, sessionHistory.offset - HISTORY_PAGE_SIZE));
+});
+$("history-next").addEventListener("click", () => {
+  fetchSessionHistory(sessionHistory.offset + HISTORY_PAGE_SIZE);
+});
+$("notes-prev").addEventListener("click", () => {
+  fetchNoteHistory(Math.max(0, noteHistory.offset - HISTORY_PAGE_SIZE));
+});
+$("notes-next").addEventListener("click", () => {
+  fetchNoteHistory(noteHistory.offset + HISTORY_PAGE_SIZE);
+});
 initializeSoundPreferences();
 initializeSavedAlerts();
 $("notes").addEventListener("click", (event) => {

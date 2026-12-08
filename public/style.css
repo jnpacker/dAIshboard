@@ -648,6 +648,120 @@ li.idle .status { color: var(--dim); }
 
 .question-status.error { color: var(--red); }
 
+/* ---------- costs & history ---------- */
+
+.history-controls {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.history-controls select,
+.history-controls input {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 7px;
+  min-width: 0;
+}
+
+.history-controls select { flex: none; }
+.history-controls input { flex: 1; }
+
+.history-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.pager-button {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+
+.pager-button:hover:not(:disabled) { background: #14251b; }
+.pager-button:disabled { opacity: 0.45; cursor: default; }
+
+.pager-range {
+  color: var(--dim);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sessions li.deleted .sdot { background: var(--dim); }
+li.deleted .status { color: var(--dim); }
+li.deleted .title { color: var(--dim); text-decoration: line-through; }
+
+.form-status.closed { color: var(--dim); }
+
+.cost-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.cost-group {
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.cost-group h3 {
+  margin: 0 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--dim);
+}
+
+.cost-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 8px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border-soft);
+}
+
+.cost-row:last-child { border-bottom: none; }
+
+.cost-label {
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.cost-value {
+  color: var(--green);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cost-detail {
+  grid-column: 1 / -1;
+  color: var(--dim);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ---------- footer ---------- */
 
 footer {
