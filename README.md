@@ -7,7 +7,10 @@ A local, dependency-free dashboard that shows, in one page:
 - **llama.cpp** — model, slot activity, prompt/output token rates,
   context usage, from `llama-server`'s `/health`, `/slots`, and `/props`
 - **Agents & sessions** — OpenCode sessions with status (working /
-  completed / failed / idle), agent, model, tokens, cost, project
+  completed / failed / idle), agent, model, tokens, cost, project.
+  Completed sessions stay blue for 10 minutes after their last update,
+  then age to a muted grey so recent work stands out; failed dots pulse
+  red, like the working dot's green pulse
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
