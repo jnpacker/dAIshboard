@@ -1518,6 +1518,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.muted .ntext", css)
         self.assertIn(".notes li.muted .form-status", css)
 
+    def test_dashboard_started_note_uses_green_dot(self):
+        """The "Dashboard started" system notification renders a green dot in
+        both the live feed and the history view; other system notes stay dim."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn('n.kind === "system" && n.text === "Dashboard started"', js)
+        self.assertIn('started ? "started" : ""', js)
+        self.assertIn("noteRowHtml(n, false)", js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".notes li.system .icon { color: var(--dim); }", css)
+        self.assertIn(".notes li.system.started .icon { color: var(--green); }", css)
+
     def test_systemd_make_install_and_remove_targets(self):
         root = Path(server.BASE_DIR)
         with tempfile.TemporaryDirectory() as temp_dir:

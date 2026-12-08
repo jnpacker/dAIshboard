@@ -341,10 +341,11 @@ function noteRowHtml(n, interactive) {
   const completionLink = Boolean(
     interactive && n.kind === "ok" && n.text === "Session completed" && n.open_url,
   );
+  const started = n.kind === "system" && n.text === "Dashboard started";
   // Settled questions and attended completions drop their attention colors.
   const settled = Boolean(status) && status !== "pending";
   const attended = completionLink && mutedCompletionKeys.has(completionNoteKey(n));
-  const classes = [n.kind, status, settled || attended ? "muted" : ""]
+  const classes = [n.kind, status, started ? "started" : "", settled || attended ? "muted" : ""]
     .filter(Boolean)
     .map(esc)
     .join(" ");

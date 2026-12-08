@@ -545,6 +545,7 @@ li.idle .status { color: var(--dim); }
 .notes li.ok .icon { color: var(--green); }
 .notes li.gpu .icon { color: var(--amber); }
 .notes li.system .icon { color: var(--dim); }
+.notes li.system.started .icon { color: var(--green); }
 
 .ntext { color: var(--text); font-size: 0.9286rem; }
 
