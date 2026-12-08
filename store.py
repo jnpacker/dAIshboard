@@ -203,6 +203,11 @@ def recent_day_keys(now_ms_value: int, count: int = 7) -> list:
     ]
 
 
+def month_start_key(now_ms_value: int) -> str:
+    """Local calendar day ('YYYY-MM-01') of the month containing the time."""
+    return datetime.date.fromtimestamp((now_ms_value or 0) / 1000).replace(day=1).isoformat()
+
+
 def log(msg: str) -> None:
     print(f"[store] {msg}", flush=True)
 
@@ -595,18 +600,20 @@ class DashboardStore:
             return 0
 
     def today_usage(self, now_value=None, since_ms=None, days_count=7) -> dict:
-        """Today's usage plus a recent-days trend, from message history.
+        """Today's usage plus recent-days and month-to-date totals.
 
         Usage is attributed to the local calendar day each message was
         created; sessions deleted upstream are excluded, matching
         cost_summary(). `since_ms` marks the start of the current dashboard
         run: `complete` is True only after a full usage backfill finished
         during this run, so the UI can tell "still collecting history" from
-        settled numbers.
+        settled numbers. The month total runs from the local 1st of the
+        current month through today, so it resets at each month boundary.
         """
         now = now_value if now_value is not None else now_ms()
         day = local_day(now)
         days = recent_day_keys(now, days_count)
+        month_start = month_start_key(now)
         empty = {
             "day": day,
             "cost": 0.0,
@@ -620,6 +627,7 @@ class DashboardStore:
             "complete": False,
             "synced_ms": None,
             "recent_days": [],
+            "month": {"cost": 0.0, "tokens_in": 0, "tokens_out": 0, "sessions": 0},
         }
         try:
             with self.lock:
@@ -652,6 +660,16 @@ class DashboardStore:
                     )
                 }
                 synced = self._get_meta("usage_sync_ms")
+                month = self._conn.execute(
+                    "SELECT COALESCE(SUM(um.cost), 0) AS cost, "
+                    "COALESCE(SUM(um.tokens_in), 0) AS ti, "
+                    "COALESCE(SUM(um.tokens_out), 0) AS t_out, "
+                    "COUNT(DISTINCT um.session_id) AS sessions "
+                    "FROM usage_messages um "
+                    "LEFT JOIN sessions s ON s.id = um.session_id "
+                    "WHERE um.day >= ? AND COALESCE(s.deleted, 0) = 0",
+                    (month_start,),
+                ).fetchone()
             complete = bool(synced is not None and (since_ms is None or int(synced) >= since_ms))
             return {
                 "day": day,
@@ -675,6 +693,12 @@ class DashboardStore:
                     }
                     for key in days
                 ],
+                "month": {
+                    "cost": round(month["cost"], 6),
+                    "tokens_in": month["ti"],
+                    "tokens_out": month["t_out"],
+                    "sessions": month["sessions"],
+                },
             }
         except sqlite3.Error as exc:
             log(f"today_usage failed: {exc}")

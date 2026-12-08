@@ -1160,12 +1160,16 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
 /* ---------- today's usage ---------- */
 
 /* 7-day cost trend: one mini bar per day, sized against the week's peak;
- * today's bar stays bright while past days fade. */
+ * today's bar stays bright while past days fade. The month-to-date cost
+ * total sits on the right of the same row and wraps below on narrow
+ * viewports (it carries margin-left:auto, so it right-aligns whenever it
+ * fits beside the bars). */
 
 .usage-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin-top: 10px;
 }
 
@@ -1183,6 +1187,16 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
   gap: 10px;
   min-width: 0;
 }
+
+.usage-month {
+  margin-left: auto;
+  flex: none;
+  color: var(--text);
+  font-size: 0.7857rem;
+  white-space: nowrap;
+}
+
+.usage-month-cost { color: var(--green); }
 
 .usage-day .mini-fill { background: var(--dim); opacity: 0.55; }
 .usage-day.today .mini-fill { background: var(--green); opacity: 1; }

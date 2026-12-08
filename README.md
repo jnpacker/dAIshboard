@@ -23,9 +23,11 @@ A local, dependency-free dashboard that shows, in one page:
 - **Today's usage** — a collapsible daily-totals card at the top of the page:
   cost, tokens in/out, and context-cache traffic for the local day, the
   number of sessions active today, and a 7-day cost trend with today's bar
-  highlighted. Totals are built from per-message usage metadata synced from
-  OpenCode and attributed to the local calendar day each message was
-  created, so they include usage from earlier today before the dashboard
+  highlighted. A month-to-date cost total sits on the right of the trend
+  row — it runs from the local 1st of the month through today, so it resets
+  at each month boundary. Totals are built from per-message usage metadata
+  synced from OpenCode and attributed to the local calendar day each message
+  was created, so they include usage from earlier today before the dashboard
   started (message content is never read or stored). While the current
   run's history backfill is still in progress the card says so, since
   today's numbers may be incomplete until it finishes.
