@@ -1435,6 +1435,10 @@ class TestUsageSync(ServiceTestCase):
         self.assertEqual(today["messages"], 2)
         self.assertEqual(today["sessions"], 1)
         self.assertEqual(len(today["recent_days"]), 7)
+        month = today["month"]
+        self.assertAlmostEqual(month["cost"], 0.3)  # both messages share today's month
+        self.assertEqual(month["sessions"], 1)
+        self.assertEqual(month["tokens_in"], 105)
 
 
 class TestHistoryEndpoints(ServiceTestCase):
@@ -1624,6 +1628,13 @@ class TestHistoryEndpoints(ServiceTestCase):
         self.assertIsNone(today["synced_ms"])
         self.assertEqual(len(today["recent_days"]), 7)
         self.assertEqual([row["day"] for row in today["recent_days"]][-1], today["day"])
+        # the month total spans the local 1st through today; a month flip
+        # between insert and request moves the message out of the window
+        month = today["month"]
+        same_month = today["day"][:7] == inserted_day[:7]
+        self.assertAlmostEqual(month["cost"], 0.45 if same_month else 0.0, places=6)
+        self.assertEqual(month["sessions"], 1 if same_month else 0)
+        self.assertEqual(month["tokens_in"], 100 if same_month else 0)
 
     def test_bad_params_rejected(self):
         for path in (

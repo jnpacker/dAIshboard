@@ -487,6 +487,35 @@ class TestDailyUsage(unittest.TestCase):
         self.assertTrue(all(row["cost"] == 0 for row in today["recent_days"][:-1]))
         self.assertAlmostEqual(today["recent_days"][-1]["cost"], 0.25)
 
+    def test_month_total_runs_from_the_first(self):
+        first = local_ms(2026, 1, 1, 9, 0)
+        previous_month = local_ms(2025, 12, 20, 9, 0)
+        self.store.sync_usage_messages(
+            [
+                usage_record(id="m_first", day="2026-01-01", created_ms=first, cost=0.1),
+                usage_record(id="m_mid", day="2026-01-10", created_ms=self.now - 1000, cost=0.2),
+                usage_record(id="m_prev", day="2025-12-20", created_ms=previous_month, cost=5.0),
+            ]
+        )
+        month = self.store.today_usage(self.now)["month"]
+        self.assertAlmostEqual(month["cost"], 0.3)  # both January rows; December stays out
+        self.assertEqual(month["tokens_in"], 240)
+        self.assertEqual(month["tokens_out"], 80)
+        self.assertEqual(month["sessions"], 1)
+
+    def test_month_total_resets_on_the_first(self):
+        january = local_ms(2026, 1, 31, 23, 0)
+        february = local_ms(2026, 2, 1, 1, 0)
+        self.store.sync_usage_messages(
+            [
+                usage_record(id="m_jan", day="2026-01-31", created_ms=january, cost=5.0),
+                usage_record(id="m_feb", day="2026-02-01", created_ms=february, cost=0.75),
+            ]
+        )
+        month = self.store.today_usage(february)["month"]
+        self.assertAlmostEqual(month["cost"], 0.75)  # January's spend no longer counts
+        self.assertEqual(month["sessions"], 1)
+
     def test_complete_flag_requires_this_runs_backfill(self):
         self.store.sync_usage_messages([usage_record(id="m1", created_ms=self.now)])
         started = self.now - 60_000

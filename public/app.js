@@ -1557,6 +1557,14 @@ function renderToday(today) {
       ${sub ? `<div class="sub" title="${esc(sub)}">${esc(sub)}</div>` : ""}
     </div>`;
   const sessions = today.sessions || 0;
+  const month = today.month;
+  const monthHtml = month
+    ? `<span class="usage-month" title="${esc(
+        `month to date · ${fmtCost(month.cost)} · ${month.sessions} session` +
+        `${month.sessions === 1 ? "" : "s"} · ${fmtTok(month.tokens_in)} in · ` +
+        `${fmtTok(month.tokens_out)} out · resets on the 1st`,
+      )}">Month · <span class="usage-month-cost">${esc(fmtCost(month.cost))}</span></span>`
+    : "";
   el.innerHTML = `
     <div class="llm-grid">
       ${stat("Cost", fmtCost(today.cost), `today · ${sessions} session${sessions === 1 ? "" : "s"} active`)}
@@ -1567,6 +1575,7 @@ function renderToday(today) {
     <div class="usage-row">
       <span class="usage-row-label">Last 7 days</span>
       <span class="usage-days">${spark}</span>
+      ${monthHtml}
     </div>
     ${today.complete ? "" : `<div class="usage-note">collecting message history — today's numbers may be incomplete</div>`}`;
 }
