@@ -26,6 +26,58 @@ from typing import ClassVar
 
 import server
 
+
+class TestAlertSoundRules(unittest.TestCase):
+    """Model sound-policy scenarios; app.js is syntax-checked separately."""
+
+    COOLDOWN_MS = 60_000
+
+    def setUp(self):
+        self.last_notification_at = None
+
+    def notification(self, kind, timestamp, question_muted=False, completion_muted=False):
+        question_allowed = (
+            self.last_notification_at is None
+            or timestamp - self.last_notification_at >= self.COOLDOWN_MS
+        )
+        self.last_notification_at = timestamp
+        return {
+            "popup": True,
+            "question_sound": kind == "question" and question_allowed and not question_muted,
+            "completion_beep": kind == "completion" and not completion_muted,
+        }
+
+    def test_question_cooldown_boundary(self):
+        self.assertTrue(self.notification("question", 0)["question_sound"])
+        self.assertFalse(self.notification("question", 59_999)["question_sound"])
+        self.assertTrue(self.notification("question", 119_999)["question_sound"])
+
+    def test_completion_notification_resets_question_cooldown(self):
+        self.assertTrue(self.notification("question", 0)["question_sound"])
+        completion = self.notification("completion", 59_000)
+        self.assertTrue(completion["completion_beep"])
+        self.assertTrue(completion["popup"])
+        self.assertFalse(self.notification("question", 118_999)["question_sound"])
+        self.assertTrue(self.notification("question", 178_999)["question_sound"])
+
+    def test_completion_beep_is_not_throttled_by_cooldown(self):
+        self.notification("question", 0)
+        self.assertTrue(self.notification("completion", 1)["completion_beep"])
+
+    def test_muting_sounds_does_not_hide_popups_or_mute_other_category(self):
+        question = self.notification("question", 0, question_muted=True)
+        self.assertTrue(question["popup"])
+        self.assertFalse(question["question_sound"])
+        completion = self.notification("completion", 1)
+        self.assertTrue(completion["popup"])
+        self.assertTrue(completion["completion_beep"])
+        question = self.notification("question", 60_001)
+        self.assertTrue(question["question_sound"])
+        completion = self.notification("completion", 60_002, completion_muted=True)
+        self.assertTrue(completion["popup"])
+        self.assertFalse(completion["completion_beep"])
+
+
 # --------------------------------------------------------------------------
 # Fixtures (shapes captured from llama.cpp b11669 and OpenCode 2.4.5)
 # --------------------------------------------------------------------------
@@ -781,7 +833,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("Agent &amp; Inference Dashboard", body)
         self.assertIn("app.js", body)
         self.assertIn("favicon.svg", body)
-        self.assertIn('id="session-alerts"', body)
+        self.assertIn('id="question-sound"', body)
+        self.assertIn('id="completion-sound"', body)
+        self.assertIn('class="bell-slash"', body)
+        self.assertNotIn("Enable alerts", body)
         self.assertIn('id="question-dialog"', body)
         self.assertIn('id="question-form"', body)
 
@@ -793,11 +848,94 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("processAttentionAlerts", body)
         self.assertIn("playCompletionChime", body)
         self.assertIn('SpeechSynthesisUtterance("Huh?")', body)
+        self.assertIn("QUESTION_SOUND_COOLDOWN_MS = 60 * 1000", body)
+        self.assertIn("lastDesktopNotificationAt = now", body)
+        self.assertIn("now - lastDesktopNotificationAt >= QUESTION_SOUND_COOLDOWN_MS", body)
+        self.assertIn('id="question-sound"', self.get("/")[1])
+        self.assertIn('id="completion-sound"', self.get("/")[1])
+        self.assertIn("!questionSoundEnabled || !questionSoundAllowed", body)
+        self.assertIn("if (!completionSoundEnabled) return", body)
+        self.assertIn("notification.onclick = () => window.focus()", body)
+        self.assertIn("getSoundBlockReason", body)
+        self.assertIn('"Blocked"', body)
+        self.assertIn('button.classList.toggle("is-blocked", blocked)', body)
+        self.assertIn("ALERT_PREFERENCE_KEY", body)
+        self.assertIn("initializeSavedAlerts", body)
+        self.assertIn("localStorage.setItem", body)
         self.assertIn("function openQuestion", body)
         self.assertIn("function submitQuestion", body)
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))
+
+    def test_systemd_make_install_and_remove_targets(self):
+        root = Path(server.BASE_DIR)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            unit_dir = temp / "systemd-user"
+            log_path = temp / "systemctl.log"
+            fake_systemctl = temp / "systemctl"
+            bashrc = temp / ".bashrc"
+            old_alias = "alias llstart='systemctl --user start llama-cpp-wsl.service'"
+            new_alias = (
+                "alias llstart='systemctl --user start "
+                "llama-cpp-wsl.service llamacpp-dashboard.service'"
+            )
+            bashrc.write_text(f"# unrelated setting\n{old_alias}\n", encoding="utf-8")
+            fake_systemctl.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log_path}'\n",
+                encoding="utf-8",
+            )
+            fake_systemctl.chmod(0o755)
+            env = os.environ.copy()
+            make_executable = shutil.which("make")
+            self.assertIsNotNone(make_executable)
+
+            subprocess.run(  # noqa: S603 - invokes the repository's fixed Makefile
+                [
+                    make_executable,
+                    "install",
+                    f"SYSTEMD_USER_DIR={unit_dir}",
+                    f"BASHRC={bashrc}",
+                    f"SYSTEMCTL={fake_systemctl}",
+                ],
+                cwd=root,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            unit_path = unit_dir / "llamacpp-dashboard.service"
+            unit = unit_path.read_text(encoding="utf-8")
+            self.assertIn(f"WorkingDirectory={root}", unit)
+            self.assertIn(f"ExecStart=/usr/bin/python3 {root}/server.py", unit)
+            install_calls = log_path.read_text(encoding="utf-8")
+            self.assertIn("--user daemon-reload", install_calls)
+            self.assertIn("--user enable --now llamacpp-dashboard.service", install_calls)
+            self.assertIn(new_alias, bashrc.read_text(encoding="utf-8"))
+
+            subprocess.run(  # noqa: S603 - invokes the repository's fixed Makefile
+                [
+                    make_executable,
+                    "systemctl-remove",
+                    f"SYSTEMD_USER_DIR={unit_dir}",
+                    f"BASHRC={bashrc}",
+                    f"SYSTEMCTL={fake_systemctl}",
+                ],
+                cwd=root,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertFalse(unit_path.exists())
+            remove_calls = log_path.read_text(encoding="utf-8")
+            self.assertIn("--user disable --now llamacpp-dashboard.service", remove_calls)
+            self.assertIn("--user reset-failed llamacpp-dashboard.service", remove_calls)
+            self.assertIn(old_alias, bashrc.read_text(encoding="utf-8"))
+            self.assertIn("# unrelated setting", bashrc.read_text(encoding="utf-8"))
 
     def test_favicon_svg(self):
         status, body, ctype = self.get("/favicon.svg")

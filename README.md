@@ -12,11 +12,19 @@ A local, dependency-free dashboard that shows, in one page:
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
 
-Use **Enable alerts** in the Notifications panel to allow browser/Windows
-notifications and sounds for new questions and completed sessions. Questions
-show a beaver notification and speak “Huh?”; completed sessions use the moose
-notification and chime. Permission is requested by the browser; alerts are
-enabled for the current page until turned off or reloaded.
+Notifications do not expose session commands; pending OpenCode questions are
+clickable and open a form to submit an answer.
+The Notifications panel has separate **Question** and **Completion** bell
+controls, on by default and green when active. Click either to mute/unmute that
+sound; the first click also requests browser notification permission if needed.
+A muted bell is struck through, and unsupported or blocked browser alerts are
+shown as disabled controls. Questions show a beaver notification and speak
+“Huh?”; completed sessions use the moose notification and chime. Mute settings
+are remembered across reloads and do not hide pop-up notifications. Question
+speech is limited to one alert per 60 seconds across question and completion
+notifications, while completion chimes are not throttled. Alert preferences
+are restored on reload when browser permission is still granted; a browser may
+require another gesture to resume audio.
 
 Click a pending question in the dashboard or its desktop notification to open
 the matching OpenCode form. The dashboard renders the form fields and submits

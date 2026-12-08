@@ -6,11 +6,19 @@
 "use strict";
 
 const POLL_MS = 2000;
+const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
+const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
+const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
+const QUESTION_SOUND_COOLDOWN_MS = 60 * 1000;
 
 let lastFetchOk = 0;
 let backendOnline = true;
 let alertsEnabled = false;
+let questionSoundEnabled = true;
+let completionSoundEnabled = true;
 let alertAudio = null;
+let soundBlockReason = "";
+let lastDesktopNotificationAt = null;
 let attentionAlertsInitialized = false;
 const seenAttentionNotes = new Set();
 let activeQuestion = null;
@@ -248,7 +256,7 @@ function attentionNoteKey(note) {
   return note.event_id || [note.ts, note.kind, note.text, note.detail].join("|");
 }
 
-function playCompletionChime() {
+function playChime() {
   if (!alertsEnabled || !alertAudio || alertAudio.state !== "running") return;
 
   const start = alertAudio.currentTime;
@@ -267,8 +275,27 @@ function playCompletionChime() {
   oscillator.stop(start + 0.31);
 }
 
+function playCompletionChime() {
+  if (!completionSoundEnabled) return;
+  playChime();
+}
+
+function playQuestionFallbackChime() {
+  if (!questionSoundEnabled) return;
+  playChime();
+}
+
+function recordDesktopNotification() {
+  const now = Date.now();
+  const questionSoundAllowed = lastDesktopNotificationAt === null
+    || now - lastDesktopNotificationAt >= QUESTION_SOUND_COOLDOWN_MS;
+  lastDesktopNotificationAt = now;
+  return questionSoundAllowed;
+}
+
 function alertForCompletedSession(note) {
   if (!alertsEnabled) return;
+  recordDesktopNotification();
   const detail = note.detail || "An OpenCode session has completed.";
   try {
     const notification = new Notification("Session complete", {
@@ -286,6 +313,7 @@ function alertForCompletedSession(note) {
 
 function alertForQuestion(note) {
   if (!alertsEnabled) return;
+  const questionSoundAllowed = recordDesktopNotification();
   const detail = note.detail
     ? `${note.detail} is waiting for your answer.`
     : "An OpenCode session is waiting for your answer.";
@@ -305,15 +333,16 @@ function alertForQuestion(note) {
     // The spoken alert still helps if the browser blocks desktop notifications.
   }
 
+  if (!questionSoundEnabled || !questionSoundAllowed) return;
   if ("speechSynthesis" in window && "SpeechSynthesisUtterance" in window) {
     const utterance = new SpeechSynthesisUtterance("Huh?");
     utterance.rate = 0.9;
     utterance.pitch = 1.2;
     utterance.volume = 0.8;
-    utterance.onerror = () => playCompletionChime();
+    utterance.onerror = () => playQuestionFallbackChime();
     window.speechSynthesis.speak(utterance);
   } else {
-    playCompletionChime();
+    playQuestionFallbackChime();
   }
 }
 
@@ -662,56 +691,158 @@ function processAttentionAlerts(notes) {
   }
 }
 
-function setAlertButton(label, title, disabled = false) {
-  const button = $("session-alerts");
-  button.textContent = label;
-  button.title = title;
-  button.disabled = disabled;
-  button.setAttribute("aria-pressed", String(alertsEnabled));
+function setSoundButton(id, enabled, category) {
+  const button = $(id);
+  const state = button.querySelector(".sound-state");
+  const blocked = Boolean(soundBlockReason);
+  button.classList.toggle("is-muted", !enabled);
+  button.classList.toggle("is-blocked", blocked);
+  button.disabled = blocked;
+  button.setAttribute("aria-pressed", String(enabled && !blocked));
+  button.setAttribute(
+    "aria-label",
+    blocked ? `${category} sound blocked: ${soundBlockReason}` : `${category} sound ${enabled ? "on" : "muted"}`,
+  );
+  button.title = blocked
+    ? soundBlockReason
+    : !alertsEnabled
+      ? `${enabled ? "Mute" : "Enable"} ${category.toLowerCase()} sound. Click to grant browser alert permission.`
+      : `${enabled ? "Mute" : "Enable"} ${category.toLowerCase()} sound`;
+  state.textContent = blocked ? "Blocked" : enabled ? "On" : "Off";
 }
 
-async function toggleSessionAlerts() {
-  if (alertsEnabled) {
-    alertsEnabled = false;
-    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-    if (alertAudio) {
-      alertAudio.close();
-      alertAudio = null;
-    }
-    setAlertButton("Enable alerts", "Enable beaver notifications and sounds for questions and completed sessions");
-    return;
-  }
+function updateSoundButtons() {
+  setSoundButton("question-sound", questionSoundEnabled, "Question");
+  setSoundButton("completion-sound", completionSoundEnabled, "Completion");
+}
 
+function saveSoundPreference(key, enabled) {
+  try {
+    window.localStorage.setItem(key, String(enabled));
+  } catch (err) {
+    // Storage may be unavailable in private browsing or restricted contexts.
+  }
+}
+
+function initializeSoundPreferences() {
+  try {
+    questionSoundEnabled = window.localStorage.getItem(QUESTION_SOUND_PREFERENCE_KEY) !== "false";
+    completionSoundEnabled = window.localStorage.getItem(COMPLETION_SOUND_PREFERENCE_KEY) !== "false";
+  } catch (err) {
+    // Sounds default to enabled when browser storage is unavailable.
+  }
+  soundBlockReason = getSoundBlockReason();
+  updateSoundButtons();
+}
+
+function getSoundBlockReason() {
+  if (!("Notification" in window)) return "This browser does not support desktop notifications.";
+  if (!(window.AudioContext || window.webkitAudioContext)) return "This browser does not support audio alerts.";
+  if (Notification.permission === "denied") {
+    return "Notifications are blocked. Allow them for this site in browser settings.";
+  }
+  return "";
+}
+
+async function enableAlertsFromGesture() {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
   if (!("Notification" in window) || !AudioContextClass) {
-    setAlertButton("Alerts unsupported", "This browser does not support desktop notifications or audio alerts", true);
+    soundBlockReason = getSoundBlockReason();
+    updateSoundButtons();
+    return false;
+  }
+
+  if (alertsEnabled && alertAudio) {
+    try {
+      await alertAudio.resume();
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  let candidateAudio = null;
+  try {
+    // Request permission and activate audio directly from the sound-control gesture.
+    const permissionPromise = Notification.permission === "default"
+      ? Notification.requestPermission()
+      : Promise.resolve(Notification.permission);
+    candidateAudio = new AudioContextClass();
+    const resumePromise = candidateAudio.resume();
+    const permission = await permissionPromise;
+    if (permission !== "granted") {
+      candidateAudio.close();
+      soundBlockReason = getSoundBlockReason() || "Allow notifications for this site to enable alerts.";
+      updateSoundButtons();
+      return false;
+    }
+    await resumePromise;
+    alertAudio = candidateAudio;
+    alertsEnabled = true;
+    saveAlertPreference(true);
+    soundBlockReason = "";
+    updateSoundButtons();
+    return true;
+  } catch (err) {
+    if (candidateAudio) candidateAudio.close();
+    return false;
+  }
+}
+
+function saveAlertPreference(enabled) {
+  try {
+    window.localStorage.setItem(ALERT_PREFERENCE_KEY, String(enabled));
+  } catch (err) {
+    // Storage may be unavailable in private browsing or restricted contexts.
+  }
+}
+
+function initializeSavedAlerts() {
+  let savedPreference = false;
+  try {
+    savedPreference = window.localStorage.getItem(ALERT_PREFERENCE_KEY) === "true";
+  } catch (err) {
+    // Keep alerts opt-in when browser storage is unavailable.
+  }
+
+  soundBlockReason = getSoundBlockReason();
+  if (soundBlockReason || !savedPreference || Notification.permission !== "granted") {
+    updateSoundButtons();
     return;
   }
 
   try {
-    // Start both permission-gated actions directly from the button click.
-    const permissionPromise = Notification.permission === "default"
-      ? Notification.requestPermission()
-      : Promise.resolve(Notification.permission);
-    alertAudio = new AudioContextClass();
-    const resumePromise = alertAudio.resume();
-    const permission = await permissionPromise;
-    await resumePromise;
-    if (permission !== "granted") {
-      alertAudio.close();
-      alertAudio = null;
-      setAlertButton("Alerts blocked", "Allow notifications for this site in your browser settings", true);
-      return;
-    }
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     alertsEnabled = true;
-    setAlertButton("Alerts on", "Click to turn off question and session completion notifications and sounds");
+    alertAudio = new AudioContextClass();
+    // A browser may require another gesture to resume audio after reload.
+    alertAudio.resume().catch(() => updateSoundButtons());
   } catch (err) {
-    if (alertAudio) {
-      alertAudio.close();
-      alertAudio = null;
-    }
-    setAlertButton("Enable alerts", "Could not enable alerts; check browser notification and audio permissions");
+    alertsEnabled = false;
   }
+  updateSoundButtons();
+}
+
+async function toggleSoundPreference(category) {
+  if (soundBlockReason) return;
+  if (!alertsEnabled && !(await enableAlertsFromGesture())) return;
+  if (alertAudio && alertAudio.state !== "running") {
+    try {
+      await alertAudio.resume();
+    } catch (err) {
+      // Keep the selected preference; the browser may require another gesture.
+    }
+  }
+
+  if (category === "question") {
+    questionSoundEnabled = !questionSoundEnabled;
+    saveSoundPreference(QUESTION_SOUND_PREFERENCE_KEY, questionSoundEnabled);
+    if (!questionSoundEnabled && "speechSynthesis" in window) window.speechSynthesis.cancel();
+  } else {
+    completionSoundEnabled = !completionSoundEnabled;
+    saveSoundPreference(COMPLETION_SOUND_PREFERENCE_KEY, completionSoundEnabled);
+  }
+  updateSoundButtons();
 }
 
 /* ---------- main loop ---------- */
@@ -763,7 +894,10 @@ function updateClock() {
 tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
-$("session-alerts").addEventListener("click", toggleSessionAlerts);
+$("question-sound").addEventListener("click", () => toggleSoundPreference("question"));
+$("completion-sound").addEventListener("click", () => toggleSoundPreference("completion"));
+initializeSoundPreferences();
+initializeSavedAlerts();
 $("notes").addEventListener("click", (event) => {
   const button = event.target.closest(".question-link");
   if (button) openQuestion(button.dataset.sessionId, button.dataset.formId);

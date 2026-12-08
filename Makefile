@@ -1,4 +1,5 @@
 .PHONY: setup lint build test check run install uninstall start stop restart status
+.PHONY: systemctl systemctl-remove
 
 PYTHON ?= python3
 SYSTEMCTL ?= systemctl
@@ -33,6 +34,8 @@ install: ## install, enable, and start the dashboard user service
 	@$(SYSTEMCTL) --user enable --now $(SYSTEMD_SERVICE)
 	@$(PYTHON) scripts/llstart_alias.py install "$(BASHRC)"
 
+systemctl: install ## alias for install
+
 uninstall: ## stop, disable, and remove the dashboard user service
 	@set -e; \
 	if [ -f "$(SYSTEMD_USER_DIR)/$(SYSTEMD_SERVICE)" ]; then \
@@ -44,6 +47,8 @@ uninstall: ## stop, disable, and remove the dashboard user service
 		echo "Dashboard service is not installed."; \
 	fi
 	@$(PYTHON) scripts/llstart_alias.py remove "$(BASHRC)"
+
+systemctl-remove: uninstall ## alias for uninstall
 
 start: ## start the dashboard user service
 	$(SYSTEMCTL) --user start $(SYSTEMD_SERVICE)
