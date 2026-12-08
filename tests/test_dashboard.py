@@ -403,13 +403,18 @@ class TestNotifications(unittest.TestCase):
             {"type": "not.json", "data": "garbage-sentinel"},
         ]
         for event in events:
-            server.handle_event(self.state, event)
+            server.handle_event(self.state, event, "http://127.0.0.1:49374")
 
         notes = self.state.data["notifications"]
         self.assertEqual([n["kind"] for n in notes], ["warn", "ok", "err"])
         self.assertEqual(notes[0]["text"], "Permission needed")
         self.assertEqual(notes[0]["detail"], "Build-GLM · Dashboard build")
         self.assertIn("ses_UNKNOWN9"[-6:], notes[2]["detail"])
+        self.assertEqual(
+            notes[2]["open_url"],
+            server.opencode_session_url("http://127.0.0.1:49374", "ses_UNKNOWN9"),
+        )
+        self.assertNotIn("open_url", notes[0])
         # message/reasoning content must never leak into notifications
         for note in notes:
             self.assertNotIn("private-reasoning-delta", note["text"] + note["detail"])
@@ -919,12 +924,15 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('class="session-open-link"', body)
         self.assertIn('target="_blank" rel="noopener noreferrer"', body)
         self.assertIn("Open in OpenCode", body)
+        self.assertIn('class="notification-session-link"', body)
+        self.assertIn('n.text === "Session failed" && n.open_url', body)
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))
         self.assertIn(".answer-card", body)
         self.assertIn(".submit-card", body)
         self.assertIn("li[data-session-id]", body)
+        self.assertIn(".notification-session-link", body)
         self.assertIn(".answer-card[hidden]", body)
 
     def test_systemd_make_install_and_remove_targets(self):
