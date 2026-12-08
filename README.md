@@ -13,13 +13,17 @@ A local, dependency-free dashboard that shows, in one page:
   alerts, and connect/disconnect events
 
 Notifications are informational only — no links or session commands.
-Use **Enable alerts** in the Notifications panel to allow browser/Windows
-notifications and sounds for new questions and completed sessions. Questions
-show a beaver notification and speak “Huh?”; completed sessions use the moose
-notification and chime. The first enable requires browser permission and a
-user gesture. Once enabled, the preference is restored on reload when browser
-permission is still granted; a browser may require another gesture to resume
-audio.
+The Notifications panel has separate **Question** and **Completion** bell
+controls, on by default and green when active. Click either to mute/unmute that
+sound; the first click also requests browser notification permission if needed.
+A muted bell is struck through, and unsupported or blocked browser alerts are
+shown as disabled controls. Questions show a beaver notification and speak
+“Huh?”; completed sessions use the moose notification and chime. Mute settings
+are remembered across reloads and do not hide pop-up notifications. Question
+speech is limited to one alert per 60 seconds across question and completion
+notifications, while completion chimes are not throttled. Alert preferences
+are restored on reload when browser permission is still granted; a browser may
+require another gesture to resume audio.
 
 ## Run
 

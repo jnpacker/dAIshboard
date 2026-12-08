@@ -26,6 +26,58 @@ from typing import ClassVar
 
 import server
 
+
+class TestAlertSoundRules(unittest.TestCase):
+    """Model sound-policy scenarios; app.js is syntax-checked separately."""
+
+    COOLDOWN_MS = 60_000
+
+    def setUp(self):
+        self.last_notification_at = None
+
+    def notification(self, kind, timestamp, question_muted=False, completion_muted=False):
+        question_allowed = (
+            self.last_notification_at is None
+            or timestamp - self.last_notification_at >= self.COOLDOWN_MS
+        )
+        self.last_notification_at = timestamp
+        return {
+            "popup": True,
+            "question_sound": kind == "question" and question_allowed and not question_muted,
+            "completion_beep": kind == "completion" and not completion_muted,
+        }
+
+    def test_question_cooldown_boundary(self):
+        self.assertTrue(self.notification("question", 0)["question_sound"])
+        self.assertFalse(self.notification("question", 59_999)["question_sound"])
+        self.assertTrue(self.notification("question", 119_999)["question_sound"])
+
+    def test_completion_notification_resets_question_cooldown(self):
+        self.assertTrue(self.notification("question", 0)["question_sound"])
+        completion = self.notification("completion", 59_000)
+        self.assertTrue(completion["completion_beep"])
+        self.assertTrue(completion["popup"])
+        self.assertFalse(self.notification("question", 118_999)["question_sound"])
+        self.assertTrue(self.notification("question", 178_999)["question_sound"])
+
+    def test_completion_beep_is_not_throttled_by_cooldown(self):
+        self.notification("question", 0)
+        self.assertTrue(self.notification("completion", 1)["completion_beep"])
+
+    def test_muting_sounds_does_not_hide_popups_or_mute_other_category(self):
+        question = self.notification("question", 0, question_muted=True)
+        self.assertTrue(question["popup"])
+        self.assertFalse(question["question_sound"])
+        completion = self.notification("completion", 1)
+        self.assertTrue(completion["popup"])
+        self.assertTrue(completion["completion_beep"])
+        question = self.notification("question", 60_001)
+        self.assertTrue(question["question_sound"])
+        completion = self.notification("completion", 60_002, completion_muted=True)
+        self.assertTrue(completion["popup"])
+        self.assertFalse(completion["completion_beep"])
+
+
 # --------------------------------------------------------------------------
 # Fixtures (shapes captured from llama.cpp b11669 and OpenCode 2.4.5)
 # --------------------------------------------------------------------------
@@ -578,7 +630,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("Agent &amp; Inference Dashboard", body)
         self.assertIn("app.js", body)
         self.assertIn("favicon.svg", body)
-        self.assertIn('id="session-alerts"', body)
+        self.assertIn('id="question-sound"', body)
+        self.assertIn('id="completion-sound"', body)
+        self.assertIn('class="bell-slash"', body)
+        self.assertNotIn("Enable alerts", body)
 
     def test_static_assets(self):
         status, body, ctype = self.get("/app.js")
@@ -588,6 +643,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("processAttentionAlerts", body)
         self.assertIn("playCompletionChime", body)
         self.assertIn('SpeechSynthesisUtterance("Huh?")', body)
+        self.assertIn("QUESTION_SOUND_COOLDOWN_MS = 60 * 1000", body)
+        self.assertIn("lastDesktopNotificationAt = now", body)
+        self.assertIn("now - lastDesktopNotificationAt >= QUESTION_SOUND_COOLDOWN_MS", body)
+        self.assertIn('id="question-sound"', self.get("/")[1])
+        self.assertIn('id="completion-sound"', self.get("/")[1])
+        self.assertIn("!questionSoundEnabled || !questionSoundAllowed", body)
+        self.assertIn("if (!completionSoundEnabled) return", body)
+        self.assertIn("notification.onclick = () => window.focus()", body)
+        self.assertIn("getSoundBlockReason", body)
+        self.assertIn('"Blocked"', body)
+        self.assertIn('button.classList.toggle("is-blocked", blocked)', body)
         self.assertIn("ALERT_PREFERENCE_KEY", body)
         self.assertIn("initializeSavedAlerts", body)
         self.assertIn("localStorage.setItem", body)
