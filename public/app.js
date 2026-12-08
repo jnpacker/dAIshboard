@@ -13,6 +13,7 @@ const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
 const QUESTION_SOUND_COOLDOWN_MS = 60 * 1000;
+const NOTIFICATION_DISPLAY_MS = 30 * 1000;
 const SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000;
 
 let lastFetchOk = 0;
@@ -324,12 +325,20 @@ function recordDesktopNotification() {
   return questionSoundAllowed;
 }
 
+function showDesktopNotification(title, options) {
+  // Ask the OS to keep the notification visible, then close it ourselves so it
+  // cannot linger indefinitely. The OS may still dismiss it earlier.
+  const notification = new Notification(title, { ...options, requireInteraction: true });
+  window.setTimeout(() => notification.close(), NOTIFICATION_DISPLAY_MS);
+  return notification;
+}
+
 function alertForCompletedSession(note) {
   if (!alertsEnabled) return;
   recordDesktopNotification();
   const detail = note.detail || "An OpenCode session has completed.";
   try {
-    const notification = new Notification("Session complete", {
+    const notification = showDesktopNotification("Session complete", {
       body: detail,
       icon: "/notification-moose.svg",
       tag: `session-complete-${note.ts}`,
@@ -349,7 +358,7 @@ function alertForQuestion(note) {
     ? `${note.detail} is waiting for your answer.`
     : "An OpenCode session is waiting for your answer.";
   try {
-    const notification = new Notification("OpenCode needs you", {
+    const notification = showDesktopNotification("OpenCode needs you", {
       body: detail,
       icon: "/notification-beaver.svg",
       tag: `question-${note.event_id || note.ts}`,
