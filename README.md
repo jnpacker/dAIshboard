@@ -20,8 +20,11 @@ A local, dependency-free dashboard that shows, in one page:
   project, and browsable session and notification history
 
 The **Hardware** and **llama.cpp** cards are collapsible: click anywhere on a
-card to switch between the full view and a one-line summary (CPU, RAM, and
-GPU utilization; status, model, slots, and output rate). Both cards open
+card to switch between the full view and a single-line summary of small bar
+graphs (CPU, RAM, and per-GPU utilization and VRAM; status, model, slots,
+context, and output rate). A collapsed card is one compact row — title,
+metric bars, and the always right-aligned chevron, with no divider beneath
+it — and the metric line wraps only on narrow screens. Both cards open
 expanded the first time the page loads after a dashboard restart, and each
 card's choice is remembered across page refreshes for as long as the
 dashboard keeps running.

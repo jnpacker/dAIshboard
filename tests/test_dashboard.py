@@ -1427,8 +1427,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("toggleCard", body)
         self.assertIn("handleCardClick", body)
         self.assertIn("syncCardRun", body)
-        self.assertIn("hardwareSummaryText", body)
-        self.assertIn("llamaSummaryText", body)
+        self.assertIn("hardwareSummaryHtml", body)
+        self.assertIn("llamaSummaryHtml", body)
         self.assertIn("started_ms", body)
         self.assertIn("getSelection", body)
         self.assertIn("aria-expanded", body)
@@ -1481,6 +1481,36 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("max-height: calc(100vh - 28px)", body)
         self.assertIn("max-height: calc(100dvh - 28px)", body)
         self.assertNotIn("760px", body)
+
+    def test_collapsed_cards_single_line_metric_bars(self):
+        """Collapsed cards are one compact row of small bar graphs: the
+        summary renders bar markup, the chevron stays pinned to the right,
+        and the collapsed heading drops its divider instead of leaving a
+        line with nothing beneath it."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn("function hardwareSummaryHtml", js)
+        self.assertIn("function llamaSummaryHtml", js)
+        self.assertIn("const miniStat =", js)
+        self.assertIn('class="mini-track"', js)
+        self.assertIn('class="mini-fill ${levelClass(pct)}"', js)
+        self.assertIn("GPU${gpu.index} VRAM", js)
+        self.assertIn("slots ${llm.slots_processing}/${llm.slots_total}", js)
+        self.assertIn("ctx ${fmtTok(llm.ctx_used)}/${fmtTok(llm.ctx_total)}", js)
+        self.assertIn('$("hw-summary").innerHTML = hardwareSummaryHtml(hw)', js)
+        self.assertIn('$("llm-summary").innerHTML = llamaSummaryHtml(llm)', js)
+        self.assertNotIn("hardwareSummaryText", js)
+        self.assertNotIn("llamaSummaryText", js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".mini-stat", css)
+        self.assertIn(".mini-label", css)
+        self.assertIn(".mini-text", css)
+        self.assertIn(".mini-text.err", css)
+        self.assertIn(".mini-track", css)
+        self.assertIn(".mini-fill", css)
+        self.assertIn(".mini-fill.hot", css)
+        self.assertIn(".card-toggle {\n  flex: none;\n  margin-left: auto;", css)
+        self.assertIn(".collapsible.collapsed .card-heading", css)
+        self.assertIn("flex-wrap: wrap", css)
 
     def test_session_aging_and_failed_dot_pulse(self):
         """Completed sessions age to a muted look after 10 minutes, and the
