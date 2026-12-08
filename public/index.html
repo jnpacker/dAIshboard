@@ -25,14 +25,30 @@
       </div>
     </header>
 
-    <section class="panel">
-      <h2>Hardware</h2>
-      <div id="hw"></div>
+    <section class="panel collapsible" id="card-hw">
+      <div class="card-heading">
+        <h2>Hardware</h2>
+        <div class="card-summary" id="hw-summary" hidden></div>
+        <button class="card-toggle" id="hw-toggle" type="button" aria-expanded="true" aria-controls="hw-body" aria-label="Hardware details">
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+      </div>
+      <div class="card-body" id="hw-body">
+        <div id="hw"></div>
+      </div>
     </section>
 
-    <section class="panel">
-      <h2>llama.cpp</h2>
-      <div id="llm"></div>
+    <section class="panel collapsible" id="card-llm">
+      <div class="card-heading">
+        <h2>llama.cpp</h2>
+        <div class="card-summary" id="llm-summary" hidden></div>
+        <button class="card-toggle" id="llm-toggle" type="button" aria-expanded="true" aria-controls="llm-body" aria-label="llama.cpp details">
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"></path></svg>
+        </button>
+      </div>
+      <div class="card-body" id="llm-body">
+        <div id="llm"></div>
+      </div>
     </section>
 
     <div class="cols">

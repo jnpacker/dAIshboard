@@ -19,6 +19,13 @@ A local, dependency-free dashboard that shows, in one page:
   totals in dedicated columns, cost totals grouped by agent, model, and
   project, and browsable session and notification history
 
+The **Hardware** and **llama.cpp** cards are collapsible: click anywhere on a
+card to switch between the full view and a one-line summary (CPU, RAM, and
+GPU utilization; status, model, slots, and output rate). Both cards open
+expanded the first time the page loads after a dashboard restart, and each
+card's choice is remembered across page refreshes for as long as the
+dashboard keeps running.
+
 Notifications do not expose session commands; the whole pending-question card is
 clickable and opens the answer form. A **Session failed** notification links to
 that session in the OpenCode web UI without submitting a retry.

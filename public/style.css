@@ -212,6 +212,84 @@ h1 {
   .cols { grid-template-columns: 1fr; }
 }
 
+/* ---------- collapsible cards ---------- */
+
+/* Whole card is clickable (see app.js); the heading row carries the panel's
+ * title underline so collapsed cards keep the same visual rhythm. */
+
+.collapsible { cursor: pointer; }
+
+.collapsible:hover { border-color: #24352b; }
+
+.card-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.card-heading h2 {
+  margin: 0;
+  padding: 0;
+  border-bottom: none;
+  flex: none;
+}
+
+.card-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-summary[hidden] { display: none; }
+
+.card-body[hidden] { display: none; }
+
+.card-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.card-toggle:hover { background: #14251b; color: var(--text); }
+
+.card-toggle:focus-visible {
+  outline: 1px solid var(--green);
+  outline-offset: 1px;
+}
+
+.chevron {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+
+.collapsible.collapsed .chevron { transform: rotate(-90deg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron { transition: none; }
+}
+
 /* ---------- hardware ---------- */
 
 .row {

@@ -12,6 +12,7 @@ const HISTORY_SEARCH_DEBOUNCE_MS = 350;
 const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
+const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const FONT_SIZE_MIN = 0.8;
 const FONT_SIZE_MAX = 1.5;
@@ -140,7 +141,37 @@ const setPill = (id, ok, label, offlineText) => {
 
 /* ---------- renderers ---------- */
 
+/* One-line summaries shown while a card is collapsed (W3C disclosure-card
+ * pattern: keep enough context visible to decide whether to expand). */
+
+function hardwareSummaryText(hw) {
+  const bits = [];
+  const cpu = (hw && hw.cpu) || {};
+  if (cpu.percent != null) bits.push(`CPU ${fmtNum(cpu.percent, 0)}%`);
+  const ram = (hw && hw.ram) || {};
+  if (ram.total_mb) bits.push(`RAM ${fmtGB(ram.used_mb)}/${fmtGB(ram.total_mb)} GB`);
+  const gpus = (hw && hw.gpus) || [];
+  for (const gpu of gpus) bits.push(`GPU${gpu.index} ${fmtNum(gpu.util)}%`);
+  if (!gpus.length && hw && hw.gpu_error) bits.push("GPU unavailable");
+  return bits.length ? bits.join(" · ") : "collecting…";
+}
+
+function llamaSummaryText(llm) {
+  if (!llm || !llm.connected) {
+    const url = llm && llm.url ? ` at ${llm.url}` : "";
+    return `unreachable${url}`;
+  }
+  const status = llm.sleeping ? "sleeping" : llm.status || "ok";
+  const bits = [status];
+  const model = llm.alias || llm.model || "";
+  if (model) bits.push(model);
+  bits.push(`${llm.slots_processing} / ${llm.slots_total} slots`);
+  bits.push(`${fmtNum(llm.gen_tok_s, 1)} tok/s out`);
+  return bits.join(" · ");
+}
+
 function renderHardware(hw) {
+  $("hw-summary").textContent = hardwareSummaryText(hw);
   const parts = [];
 
   const cpu = hw.cpu || {};
@@ -207,6 +238,7 @@ function renderHardware(hw) {
 
 function renderLlama(llm) {
   const el = $("llm");
+  $("llm-summary").textContent = llamaSummaryText(llm);
   if (!llm || !llm.connected) {
     const url = llm && llm.url ? llm.url : "";
     el.innerHTML =
@@ -1095,6 +1127,88 @@ async function toggleSoundPreference(category) {
   updateSoundButtons();
 }
 
+/* ---------- collapsible cards ---------- */
+
+/* W3C APG disclosure-card pattern: the whole card is clickable, the chevron
+ * button is the keyboard/screen-reader control, and clicks that select text
+ * or hit nested interactive elements do not toggle. Cards start expanded on
+ * the first load after a dashboard restart; each card's choice persists
+ * across refreshes, keyed to the server run id from /api/summary. */
+
+const COLLAPSIBLE_CARDS = [
+  { key: "hw", card: "card-hw", toggle: "hw-toggle", body: "hw-body", summary: "hw-summary" },
+  { key: "llm", card: "card-llm", toggle: "llm-toggle", body: "llm-body", summary: "llm-summary" },
+];
+
+const cardState = { run: null, hw: true, llm: true };
+
+function saveCardState() {
+  try {
+    window.localStorage.setItem(CARD_STATE_PREFERENCE_KEY, JSON.stringify(cardState));
+  } catch (err) {
+    // Storage may be unavailable in private browsing or restricted contexts.
+  }
+}
+
+function loadCardState() {
+  let saved = null;
+  try {
+    saved = JSON.parse(window.localStorage.getItem(CARD_STATE_PREFERENCE_KEY));
+  } catch (err) {
+    // Fall back to expanded cards when browser storage is unavailable.
+  }
+  if (!saved || typeof saved !== "object") return;
+  if (saved.run != null) cardState.run = saved.run;
+  if (typeof saved.hw === "boolean") cardState.hw = saved.hw;
+  if (typeof saved.llm === "boolean") cardState.llm = saved.llm;
+}
+
+function applyCardState() {
+  for (const cfg of COLLAPSIBLE_CARDS) {
+    const expanded = cardState[cfg.key] !== false;
+    $(cfg.card).classList.toggle("collapsed", !expanded);
+    $(cfg.toggle).setAttribute("aria-expanded", String(expanded));
+    $(cfg.body).hidden = !expanded;
+    $(cfg.summary).hidden = expanded;
+  }
+}
+
+function toggleCard(key) {
+  const expanded = cardState[key] !== false;
+  cardState[key] = !expanded;
+  saveCardState();
+  applyCardState();
+}
+
+function handleCardClick(event, cfg) {
+  if (event.defaultPrevented) return;
+  const nested = event.target.closest("a, input, select, textarea, label, [role='button']");
+  if (nested && !nested.closest(".card-toggle")) return;
+  const selection = window.getSelection();
+  if (selection && selection.type === "Range") return;
+  const fromPointer = event.detail > 0;
+  toggleCard(cfg.key);
+  if (fromPointer) $(cfg.toggle).focus();
+}
+
+function syncCardRun(summary) {
+  const run = summary && summary.server && summary.server.started_ms;
+  if (run == null || cardState.run === run) return;
+  cardState.run = run;
+  cardState.hw = true;
+  cardState.llm = true;
+  saveCardState();
+  applyCardState();
+}
+
+function initializeCollapsibleCards() {
+  loadCardState();
+  for (const cfg of COLLAPSIBLE_CARDS) {
+    $(cfg.card).addEventListener("click", (event) => handleCardClick(event, cfg));
+  }
+  applyCardState();
+}
+
 /* ---------- history & costs (persistent) ---------- */
 
 function sessionHistoryRow(s) {
@@ -1273,6 +1387,7 @@ function render(summary) {
   const llm = summary.llamacpp || {};
   const oc = summary.opencode || {};
 
+  syncCardRun(summary);
   setPill("pill-opencode", !!oc.connected, "OpenCode");
   setPill("pill-llama", !!llm.connected, "llama.cpp");
 
@@ -1347,6 +1462,7 @@ $("notes-next").addEventListener("click", () => {
 });
 initializeSoundPreferences();
 initializeSavedAlerts();
+initializeCollapsibleCards();
 $("notes").addEventListener("click", (event) => {
   const item = event.target.closest("li[data-session-id]");
   if (item) openQuestion(item.dataset.sessionId, item.dataset.formId);
