@@ -607,6 +607,63 @@ class TestNotifications(unittest.TestCase):
         server.attach_note_links(summary, "")
         self.assertNotIn("open_url", summary["notifications"][0])
 
+    def test_mark_session_viewed_ages_session_and_its_notes(self):
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [
+                    {"id": "ses_A", "title": "Alpha", "status": "completed", "updated": 1},
+                    {"id": "ses_B", "title": "Beta", "status": "completed", "updated": 1},
+                ],
+            },
+        )
+        self.state.notify("ok", "Session completed", "Alpha", event_id="evt_a", session_id="ses_A")
+        self.state.notify("ok", "Session completed", "Beta", event_id="evt_b", session_id="ses_B")
+        self.state.notify(
+            "question",
+            "Question needs response",
+            event_id="ses_A:form_1",
+            session_id="ses_A",
+            form_id="form_1",
+        )
+
+        self.state.mark_session_viewed("ses_A")
+
+        summary = self.state.snapshot()
+        rows = {row["id"]: row for row in summary["opencode"]["sessions"]}
+        self.assertIn("viewed_ms", rows["ses_A"])
+        self.assertNotIn("viewed_ms", rows["ses_B"])
+        notes = {note["event_id"]: note for note in summary["notifications"]}
+        self.assertIn("viewed_ms", notes["evt_a"])  # completion dims
+        self.assertNotIn("viewed_ms", notes["evt_b"])  # other session untouched
+        # a pending question keeps its attention color
+        self.assertNotIn("viewed_ms", notes["ses_A:form_1"])
+
+    def test_new_completion_clears_viewed_state(self):
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [
+                    {"id": "ses_A", "title": "Alpha", "status": "completed", "updated": 1}
+                ],
+            },
+        )
+        self.state.mark_session_viewed("ses_A")
+        self.assertIn("viewed_ms", self.state.snapshot()["opencode"]["sessions"][0])
+
+        server.handle_event(
+            self.state,
+            {"type": "session.execution.succeeded", "data": {"sessionID": "ses_A"}},
+            "http://127.0.0.1:49374",
+        )
+
+        summary = self.state.snapshot()
+        self.assertNotIn("viewed_ms", summary["opencode"]["sessions"][0])
+        note = next(n for n in summary["notifications"] if n["text"] == "Session completed")
+        self.assertNotIn("viewed_ms", note)
+
     def test_form_lifecycle_updates_question_notification(self):
         server.handle_event(
             self.state,
@@ -1113,6 +1170,11 @@ class TestHistoryEndpoints(ServiceTestCase):
         with urllib.request.urlopen(self.base + path, timeout=5) as response:
             return response.status, json.loads(response.read())
 
+    def post_json(self, path):
+        request = urllib.request.Request(self.base + path, method="POST", data=b"")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+
     def test_sessions_history(self):
         status, payload = self.get_json("/api/history/sessions")
         self.assertEqual(status, 200)
@@ -1154,6 +1216,54 @@ class TestHistoryEndpoints(ServiceTestCase):
         _, payload = self.get_json("/api/summary")
         note = next(item for item in payload["notifications"] if item.get("event_id") == "evt_link")
         self.assertEqual(note["open_url"], server.opencode_session_url(self.base_url, "ses_work"))
+
+    def test_mark_session_viewed_endpoint(self):
+        # the live panel's rows are rebuilt by the collector every poll, so
+        # /api/summary must merge the viewed state back into them
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [{"id": "ses_done", "title": "Done session", "status": "completed"}],
+            },
+        )
+        self.state.notify(
+            "ok",
+            "Session completed",
+            "Build · Done session",
+            event_id="evt_view_me",
+            session_id="ses_done",
+        )
+
+        status, payload = self.post_json("/api/opencode/session/ses_done/viewed")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["session_id"], "ses_done")
+
+        _, summary = self.get_json("/api/summary")
+        row = next(r for r in summary["opencode"]["sessions"] if r["id"] == "ses_done")
+        self.assertIn("viewed_ms", row)
+        note = next(n for n in summary["notifications"] if n.get("event_id") == "evt_view_me")
+        self.assertIn("viewed_ms", note)
+        # a pending question keeps its attention color
+        pending = next(n for n in summary["notifications"] if n.get("form_id") == "form_123")
+        self.assertNotIn("viewed_ms", pending)
+
+        # the persisted history carries the viewed state too
+        _, history = self.get_json("/api/history/sessions")
+        hist_row = next(r for r in history["items"] if r["id"] == "ses_done")
+        self.assertIn("viewed_ms", hist_row)
+
+    def test_mark_session_viewed_rejects_unknown_ids(self):
+        request = urllib.request.Request(
+            self.base + "/api/opencode/session/not%20a%20valid%20id/viewed",
+            method="POST",
+            data=b"",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
 
     def test_costs(self):
         _, payload = self.get_json("/api/costs")
@@ -1547,6 +1657,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.muted .icon", css)
         self.assertIn(".notes li.muted .ntext", css)
         self.assertIn(".notes li.muted .form-status", css)
+
+    def test_viewed_sessions_age_with_their_notifications(self):
+        """Opening a session ages its card and dims its notification rows."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn("s.viewed_ms", js)
+        self.assertIn("function sessionViewedEndpoint", js)
+        self.assertIn("function markSessionViewed", js)
+        self.assertIn("/viewed`", js)
+        self.assertIn("if (note.session_id) markSessionViewed(note.session_id)", js)
+        self.assertIn('data-view-session-id="${esc(n.session_id)}"', js)
+        self.assertIn('closest("li[data-view-session-id]")', js)
+        self.assertIn('closest(".session-card[data-session-id]")', js)
+        self.assertIn('viewed ? "viewed" : ""', js)
+        self.assertIn('data-session-id="${esc(s.id)}"', js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".notes li.viewed .icon", css)
+        self.assertIn(".notes li.viewed .ntext", css)
+        self.assertIn(".notes li.viewed .form-status", css)
+        self.assertIn("color: var(--aged);", css)
 
     def test_dashboard_started_note_uses_green_dot(self):
         """The "Dashboard started" system notification renders a green dot in

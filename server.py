@@ -129,7 +129,9 @@ class State:
         self._last_note = None  # (kind, text, ts) for dedupe
         self._seen_event_ids = set()
         self._event_id_order = deque()
+        self._viewed = {}  # session_id -> viewed_ms for sessions the user opened
         if store is not None:
+            self._viewed.update(store.viewed_sessions())
             # recent_notifications is newest-first; the in-memory feed appends.
             for note in reversed(store.recent_notifications(MAX_NOTIFICATIONS)):
                 self.data["notifications"].append(note)
@@ -202,9 +204,46 @@ class State:
         if self.store is not None:
             self.store.set_form_status(session_id, form_id, status)
 
+    def mark_session_viewed(self, session_id: str) -> None:
+        """Record that the user opened a session; it ages at once.
+
+        Ages the session card (blue to grey) and dims its notification rows;
+        pending questions keep their attention color until they are settled.
+        """
+        if not session_id:
+            return
+        ts = now_ms()
+        with self.lock:
+            self._viewed[session_id] = ts
+            for note in self.data["notifications"]:
+                if (
+                    note.get("session_id") == session_id
+                    and not note.get("viewed_ms")
+                    and note.get("form_status") != "pending"
+                ):
+                    note["viewed_ms"] = ts
+        if self.store is not None:
+            self.store.mark_session_viewed(session_id)
+
+    def clear_session_viewed(self, session_id: str) -> None:
+        """A session that runs again reads fresh until it is opened once more."""
+        if not session_id:
+            return
+        with self.lock:
+            self._viewed.pop(session_id, None)
+        if self.store is not None:
+            self.store.clear_session_viewed(session_id)
+
     def snapshot(self) -> dict:
         with self.lock:
             data = json.loads(json.dumps(self.data))
+            viewed = dict(self._viewed)
+        # The collector rebuilds session rows every poll, so the viewed state
+        # is merged back in here rather than living in the rows themselves.
+        for row in data.get("opencode", {}).get("sessions", []):
+            viewed_ms = viewed.get(row.get("id"))
+            if viewed_ms:
+                row["viewed_ms"] = viewed_ms
         data["server"] = {"started_ms": STARTED_MS}
         return data
 
@@ -988,6 +1027,9 @@ def handle_event(state: State, event: dict, opencode_url: str = "") -> None:
     # Completed and failed sessions link to the OpenCode web UI, so their
     # notes carry the session id (persisted for restarts) and that link.
     linked = etype in ("session.execution.succeeded", "session.execution.failed")
+    if linked and session_id:
+        # A new run reads fresh again until the user opens it once more.
+        state.clear_session_viewed(session_id)
     open_url = opencode_session_url(opencode_url, session_id) if linked and session_id else ""
     state.notify(
         kind,
@@ -1179,7 +1221,17 @@ def make_handler(state: State, store: DashboardStore = None):
             self._send(404, b"not found", "text/plain")
 
         def do_POST(self):
-            if urllib.parse.urlsplit(self.path).path.startswith("/api/opencode/session/"):
+            path = urllib.parse.urlsplit(self.path).path
+            viewed = re.fullmatch(r"/api/opencode/session/([^/]+)/viewed", path)
+            if viewed:
+                session_id = viewed.group(1)
+                if not FORM_ID_RE.fullmatch(session_id):
+                    self._send_json(404, {"error": "Session not found."})
+                    return
+                state.mark_session_viewed(session_id)
+                self._send_json(200, {"ok": True, "session_id": session_id})
+                return
+            if path.startswith("/api/opencode/session/"):
                 self._proxy_form("POST")
                 return
             self._send_json(404, {"error": "Not found."})
