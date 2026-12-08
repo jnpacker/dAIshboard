@@ -15,6 +15,10 @@ const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enable
 const MUTED_COMPLETIONS_PREFERENCE_KEY = "agent-dashboard.muted-completions";
 const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
+const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
+const THEMES = new Set([
+  "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
+]);
 const FONT_SIZE_MIN = 0.8;
 const FONT_SIZE_MAX = 1.5;
 const FONT_SIZE_STEP = 0.1;
@@ -44,6 +48,33 @@ let historySearchTimer = null;
 /* ---------- helpers ---------- */
 
 const $ = (id) => document.getElementById(id);
+
+function applyTheme(theme) {
+  const selectedTheme = THEMES.has(theme) ? theme : "green";
+  document.documentElement.dataset.theme = selectedTheme;
+  return selectedTheme;
+}
+
+function initializeThemeControls() {
+  let theme = "green";
+  try {
+    const savedTheme = window.localStorage.getItem(THEME_PREFERENCE_KEY);
+    if (THEMES.has(savedTheme)) theme = savedTheme;
+  } catch (err) {
+    // Keep the default theme when browser storage is unavailable.
+  }
+  const select = $("theme-select");
+  select.value = applyTheme(theme);
+  select.addEventListener("change", () => {
+    const selectedTheme = applyTheme(select.value);
+    select.value = selectedTheme;
+    try {
+      window.localStorage.setItem(THEME_PREFERENCE_KEY, selectedTheme);
+    } catch (err) {
+      // Keep the selected theme for this page when browser storage is unavailable.
+    }
+  });
+}
 
 function applyFontScale(scale) {
   fontScale = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, scale));
@@ -1520,6 +1551,7 @@ tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
 initializeFontControls();
+initializeThemeControls();
 refreshHistory();
 setInterval(refreshHistory, HISTORY_POLL_MS);
 $("question-sound").addEventListener("click", () => toggleSoundPreference("question"));

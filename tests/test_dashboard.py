@@ -1400,6 +1400,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("if (!completionSoundEnabled) return", body)
         self.assertIn("FONT_SIZE_PREFERENCE_KEY", body)
         self.assertIn("initializeFontControls", body)
+        self.assertIn("THEME_PREFERENCE_KEY", body)
+        self.assertIn("initializeThemeControls", body)
+        self.assertIn("function applyTheme", body)
         self.assertIn("FONT_SIZE_MIN = 0.8", body)
         self.assertIn("FONT_SIZE_MAX = 1.5", body)
         self.assertIn("document.documentElement.style.fontSize", body)
@@ -1472,7 +1475,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("font-size: 0.9286em", body)
         self.assertIn("font-size: 14px;\n  width: min(560px, calc(100vw - 28px));", body)
         self.assertNotIn("font-size: 1.0714rem", body)
-        self.assertIn("color: #aebdb4", body)
+        self.assertIn("color: var(--text-soft)", body)
         self.assertIn(".submit-card", body)
         self.assertIn("li[data-session-id]", body)
         self.assertIn(".notification-session-link", body)
@@ -1481,6 +1484,46 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("max-height: calc(100vh - 28px)", body)
         self.assertIn("max-height: calc(100dvh - 28px)", body)
         self.assertNotIn("760px", body)
+
+    def test_theme_selector_and_persistent_palettes(self):
+        """The bottom-of-page theme selector offers all palettes and restores
+        valid selections while safely falling back when storage is unavailable."""
+        _, page, _ = self.get("/")
+        footer = page[page.index('<footer class="dashboard-footer">') :]
+        self.assertIn('id="theme-select" aria-label="Dashboard color theme"', footer)
+        for theme in (
+            "green",
+            "amber",
+            "black",
+            "dark-grey",
+            "lavender",
+            "mint",
+            "rose",
+            "sky",
+        ):
+            self.assertIn(f'<option value="{theme}">', footer)
+        self.assertLess(footer.index('id="theme-select"'), footer.index("local dashboard"))
+
+        _, js, _ = self.get("/app.js")
+        self.assertIn('const THEME_PREFERENCE_KEY = "agent-dashboard.theme"', js)
+        self.assertIn(
+            '"green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky"',
+            js,
+        )
+        self.assertIn("THEMES.has(savedTheme)", js)
+        self.assertIn('THEMES.has(theme) ? theme : "green"', js)
+        self.assertIn("document.documentElement.dataset.theme = selectedTheme", js)
+        self.assertIn("window.localStorage.getItem(THEME_PREFERENCE_KEY)", js)
+        self.assertIn("window.localStorage.setItem(THEME_PREFERENCE_KEY, selectedTheme)", js)
+        self.assertIn('select.addEventListener("change"', js)
+
+        _, css, _ = self.get("/style.css")
+        for theme in ("amber", "black", "dark-grey", "lavender", "mint", "rose", "sky"):
+            self.assertIn(f':root[data-theme="{theme}"]', css)
+        self.assertIn("--accent: #4ade80", css)
+        self.assertIn("--accent: #fbbf24", css)
+        self.assertIn("color-scheme: light", css)
+        self.assertIn("li.working .status { color: var(--green); }", css)
 
     def test_collapsed_cards_single_line_metric_bars(self):
         """Collapsed cards are one compact row of small bar graphs: the
