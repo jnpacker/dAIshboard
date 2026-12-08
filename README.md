@@ -24,7 +24,10 @@ A local, dependency-free dashboard that shows, in one page:
   labeled direction — Older back toward the oldest recorded history, Newer
   forward to the current month, disabling at each end — and the
   "N sessions this month" count appears only while viewing the current
-  month. Totals and per-agent / model / project breakdowns come from
+  month. The per-agent / model / project breakdown tables cap at eight
+  visible rows with a slim scrollbar (headers stay put, and every row stays
+  reachable by scroll and keyboard), so a busy month cannot stretch the
+  card. Totals and per-agent / model / project breakdowns come from
   per-message usage metadata, so a session spanning month boundaries lands
   in the month its usage actually happened
 - **Session history** — the Agents & Sessions panel is the one session
@@ -55,7 +58,8 @@ and session counts; CPU, RAM, and per-GPU utilization and VRAM; status,
 model, slots, context, and output rate). The Today's usage card's full view
 also carries the monthly Costs & usage section below the daily stats — its
 month pager buttons act without toggling the card — while its collapsed
-summary stays daily. A collapsed card is one compact row
+summary stays daily plus the selected month's total spend. A collapsed card
+is one compact row
 — title, metric bars, and the always right-aligned chevron, with no divider
 beneath it — and the metric line wraps only on narrow screens. All cards open
 expanded the first time the page loads after a dashboard restart, and each

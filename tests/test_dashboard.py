@@ -1957,6 +1957,30 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".costs-heading", css)
         self.assertIn(".costs-heading h3", css)
 
+    def test_cost_table_scroll_cap_and_collapsed_month(self):
+        """Breakdown tables cap at eight rows inside a slim scrollbar region
+        with the group header pinned outside it, and the collapsed usage
+        summary carries the selected month's spend."""
+        _, js, _ = self.get("/app.js")
+        # rows scroll inside a focusable region; the h3 header stays outside
+        self.assertIn('class="cost-rows"', js)
+        self.assertIn('tabindex="0" role="region"', js)
+        self.assertIn("sizeCostTables", js)
+        self.assertIn("COST_TABLE_VISIBLE_ROWS = 8", js)
+        self.assertIn("const rowHeight = first.offsetHeight;", js)
+        self.assertIn("rowHeight * COST_TABLE_VISIBLE_ROWS", js)
+        # the cap re-measures when the usage card is expanded from collapsed
+        self.assertIn("if (cardState.today !== false) sizeCostTables();", js)
+        # the collapsed summary shows the selected month's total spend
+        self.assertIn("shortMonthLabel", js)
+        self.assertIn("todaySummaryHtml(today, month)", js)
+        self.assertIn("monthly spend · ", js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".cost-rows", css)
+        self.assertIn("overflow-y: auto", css)
+        self.assertIn("scrollbar-width: thin", css)
+        self.assertIn(".cost-rows::-webkit-scrollbar", css)
+
     def test_static_assets(self):
         status, body, ctype = self.get("/app.js")
         self.assertEqual(status, 200)
