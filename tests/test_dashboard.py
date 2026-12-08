@@ -81,6 +81,72 @@ class TestAlertSoundRules(unittest.TestCase):
         self.assertFalse(completion["completion_beep"])
 
 
+class TestQuestionSubmitFlow(unittest.TestCase):
+    """Model question-dialog submit gating; app.js is syntax-checked separately."""
+
+    @staticmethod
+    def answerable(fields):
+        return [f for f in fields if f.get("type") != "external" and not f.get("hidden")]
+
+    @classmethod
+    def needs_submit_card(cls, fields):
+        # Mirrors questionNeedsSubmitCard(): several questions always collect
+        # answers behind the Submit answer card, and so do single-question
+        # forms that render a multi-select list or a typed input.
+        answerable = cls.answerable(fields)
+        if len(answerable) > 1:
+            return True
+        return any(
+            f.get("type") == "multiselect" or (f.get("type") != "boolean" and not f.get("options"))
+            for f in answerable
+        )
+
+    @classmethod
+    def single_select_submits_immediately(cls, fields):
+        return not cls.needs_submit_card(fields)
+
+    def test_single_choice_question_submits_immediately(self):
+        fields = [{"type": "string", "key": "q1", "options": ["a", "b"], "required": True}]
+        self.assertTrue(self.single_select_submits_immediately(fields))
+
+    def test_single_boolean_question_submits_immediately(self):
+        fields = [{"type": "boolean", "key": "q1", "required": True}]
+        self.assertTrue(self.single_select_submits_immediately(fields))
+
+    def test_multi_question_form_keeps_dialog_open(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "options": ["c", "d"], "required": True},
+        ]
+        self.assertFalse(self.single_select_submits_immediately(fields))
+        self.assertTrue(self.needs_submit_card(fields))
+
+    def test_conditional_second_question_requires_submit_card(self):
+        # A when-gated field still counts as a question: selecting an answer
+        # must not submit while another question can still appear.
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "when": [{"key": "q1", "value": "a"}]},
+        ]
+        self.assertTrue(self.needs_submit_card(fields))
+
+    def test_single_multiselect_requires_submit_card(self):
+        fields = [{"type": "multiselect", "key": "q1", "options": ["a", "b"]}]
+        self.assertTrue(self.needs_submit_card(fields))
+
+    def test_single_typed_question_requires_submit_card(self):
+        fields = [{"type": "string", "key": "q1", "required": True}]
+        self.assertTrue(self.needs_submit_card(fields))
+
+    def test_hidden_and_external_fields_do_not_count_as_questions(self):
+        fields = [
+            {"type": "string", "key": "q1", "options": ["a", "b"], "required": True},
+            {"type": "string", "key": "q2", "hidden": True, "default": "x"},
+            {"type": "external", "key": "link", "url": "https://example.com"},
+        ]
+        self.assertTrue(self.single_select_submits_immediately(fields))
+
+
 # --------------------------------------------------------------------------
 # Fixtures (shapes captured from llama.cpp b11669 and OpenCode 2.4.5)
 # --------------------------------------------------------------------------
@@ -1269,6 +1335,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function buildAnswerCards", body)
         self.assertIn("function chooseSingleCard", body)
         self.assertIn("function focusAnswerCard", body)
+        self.assertIn("function questionNeedsSubmitCard", body)
+        self.assertIn("!questionNeedsSubmitCard() && complete", body)
+        self.assertIn('field.type !== "external" && !field.hidden', body)
         self.assertIn("option.description", body)
         self.assertIn("answer-card-description", body)
         self.assertIn('closest("li[data-session-id]")', body)
@@ -1296,6 +1365,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("li[data-session-id]", body)
         self.assertIn(".notification-session-link", body)
         self.assertIn(".answer-card[hidden]", body)
+        self.assertIn("max-height: calc(100vh - 28px)", body)
+        self.assertIn("max-height: calc(100dvh - 28px)", body)
+        self.assertNotIn("760px", body)
 
     def test_session_aging_and_failed_dot_pulse(self):
         """Completed sessions age to a muted look after 10 minutes, and the
