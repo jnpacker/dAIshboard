@@ -91,11 +91,19 @@ Python 3.9+ standard library only; no packages to install.
 ## Verification
 
 ```sh
-make check    # lint + build + tests (everything below)
+make check    # lint + build + tests + smoke (everything below)
 make lint     # ruff check + format check, plus esprima JS syntax check
 make build    # byte-compilation of all Python sources
 make test     # unit/runtime tests (loopback only, no external network)
+make smoke    # boot the server with a temporary database and probe its endpoints
 ```
+
+GitHub Actions runs all of these on every push to `main` and on pull
+requests (`.github/workflows/ci.yml`): a lint job, a test job, and a
+build-and-run job that byte-compiles the sources and smoke-tests the
+running server. The smoke test needs no llama.cpp or OpenCode services —
+it starts `server.py` on a free loopback port with a temporary `DASH_DB`
+and probes the static assets and JSON endpoints.
 
 The test suite covers parsing helpers, notification and form lifecycle,
 session row building, both collectors and the form proxy against fake

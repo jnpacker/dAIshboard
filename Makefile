@@ -1,4 +1,4 @@
-.PHONY: setup lint build test check run install uninstall start stop restart status
+.PHONY: setup lint build test smoke check run install uninstall start stop restart status
 .PHONY: systemctl systemctl-remove
 
 PYTHON ?= python3
@@ -22,7 +22,10 @@ build: ## byte-compile everything (catches syntax errors without running)
 test: ## runtime tests (unittest, no network required beyond loopback)
 	$(PYTHON) -m unittest discover -s tests -t . -v
 
-check: lint build test ## everything CI would run
+smoke: ## boot the server with a temporary database and probe its endpoints
+	$(PYTHON) scripts/smoke_test.py
+
+check: lint build test smoke ## everything CI would run
 
 run: ## start the dashboard
 	$(PYTHON) server.py
