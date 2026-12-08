@@ -10,6 +10,7 @@ const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
 const QUESTION_SOUND_COOLDOWN_MS = 60 * 1000;
+const SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000;
 
 let lastFetchOk = 0;
 let backendOnline = true;
@@ -54,6 +55,13 @@ const ago = (ts) => {
   if (s < 86400) return Math.floor(s / 3600) + "h ago";
   return Math.floor(s / 86400) + "d ago";
 };
+
+/* Completed sessions read as fresh (blue) for this long after their last
+ * update, then age to a muted treatment so recent work stays distinct.
+ * Sessions with no timestamp are treated as aged. */
+const isAgedCompleted = (s) =>
+  s.status === "completed" &&
+  Date.now() - (s.updated || 0) >= SESSION_COMPLETED_FRESH_MS;
 
 const levelClass = (pct) => (pct == null ? "" : pct >= 90 ? "hot" : pct >= 75 ? "warn" : "");
 
@@ -200,8 +208,9 @@ function renderSessions(oc) {
       const openLink = s.open_url
         ? `<a class="session-open-link" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">Open in OpenCode ↗</a>`
         : "";
+      const aged = isAgedCompleted(s);
       return `
-        <li class="${status}">
+        <li class="${status}${aged ? " aged" : ""}">
           <div class="line1">
             <span class="sdot"></span>
             <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>

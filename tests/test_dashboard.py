@@ -927,6 +927,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("li[data-session-id]", body)
         self.assertIn(".answer-card[hidden]", body)
 
+    def test_session_aging_and_failed_dot_pulse(self):
+        """Completed sessions age to a muted look after 10 minutes, and the
+        failed dot pulses like the working dot (with a red glow)."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn("SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000", js)
+        self.assertIn("isAgedCompleted", js)
+        self.assertIn('s.status === "completed"', js)
+        self.assertIn("Date.now() - (s.updated || 0) >= SESSION_COMPLETED_FRESH_MS", js)
+        self.assertIn('class="${status}${aged ? " aged" : ""}"', js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn("--aged: #748880", css)
+        self.assertIn("li.completed.aged .sdot { background: var(--aged); }", css)
+        self.assertIn("li.completed.aged .status { color: var(--aged); }", css)
+        self.assertIn("li.failed .sdot { background: var(--red);", css)
+        self.assertIn("--pulse: 248, 113, 113", css)
+        self.assertIn("--pulse: 74, 222, 128", css)
+        self.assertIn("rgba(var(--pulse, 74, 222, 128)", css)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+
     def test_systemd_make_install_and_remove_targets(self):
         root = Path(server.BASE_DIR)
         with tempfile.TemporaryDirectory() as temp_dir:

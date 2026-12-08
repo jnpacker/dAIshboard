@@ -10,6 +10,7 @@
   --amber: #fbbf24;
   --red: #f87171;
   --blue: #60a5fa;
+  --aged: #748880;
   --track: #14201a;
 }
 
@@ -339,12 +340,14 @@ ul.sessions, ul.notes {
   flex: none;
 }
 
-li.working .sdot { background: var(--green); animation: pulse 1.6s ease infinite; }
+li.working .sdot { background: var(--green); --pulse: 74, 222, 128; animation: pulse 1.6s ease infinite; }
 li.completed .sdot { background: var(--blue); }
-li.failed .sdot { background: var(--red); }
+li.completed.aged .sdot { background: var(--aged); }
+li.failed .sdot { background: var(--red); --pulse: 248, 113, 113; animation: pulse 1.6s ease infinite; }
 
 li.working .status { color: var(--green); }
 li.completed .status { color: var(--blue); }
+li.completed.aged .status { color: var(--aged); }
 li.failed .status { color: var(--red); }
 li.idle .status { color: var(--dim); }
 
@@ -617,7 +620,11 @@ footer {
 }
 
 @keyframes pulse {
-  0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.45); }
-  70% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(var(--pulse, 74, 222, 128), 0.45); }
+  70% { box-shadow: 0 0 0 6px rgba(var(--pulse, 74, 222, 128), 0); }
+  100% { box-shadow: 0 0 0 0 rgba(var(--pulse, 74, 222, 128), 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  li.working .sdot, li.failed .sdot { animation: none; }
 }
