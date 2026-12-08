@@ -492,12 +492,21 @@ function buildAnswerCards(field, key, labelText, mode) {
     cards.setAttribute("aria-label", labelText);
   }
 
-  const addCard = (value, text) => {
+  const addCard = (value, text, description = "") => {
     const card = document.createElement("button");
     card.type = "button";
     card.className = "answer-card" + (mode === "multiselect" ? " toggle" : "");
     card.dataset.value = value;
-    card.textContent = text;
+    const title = document.createElement("span");
+    title.className = "answer-card-title";
+    title.textContent = text;
+    card.appendChild(title);
+    if (description.trim()) {
+      const detail = document.createElement("span");
+      detail.className = "answer-card-description";
+      detail.textContent = description;
+      card.appendChild(detail);
+    }
     card.tabIndex = cards.querySelector(".answer-card") ? -1 : 0;
     if (mode === "single") {
       card.setAttribute("role", "radio");
@@ -517,9 +526,13 @@ function buildAnswerCards(field, key, labelText, mode) {
   };
 
   for (const option of answerCardOptions(field)) {
-    const value = String(typeof option === "object" ? option.value : option);
-    const text = String(typeof option === "object" ? option.label || option.value : option);
-    const card = addCard(value, text);
+    const optionObject = typeof option === "object" && option !== null;
+    const value = String(optionObject ? option.value : option);
+    const text = String(optionObject ? option.label || option.value : option);
+    const description = optionObject && typeof option.description === "string"
+      ? option.description
+      : "";
+    const card = addCard(value, text, description);
     if (mode === "single") {
       if (field.default != null && String(field.default) === value) selectAnswerCard(cards, card);
     } else if (Array.isArray(field.default) && field.default.map(String).includes(value)) {
