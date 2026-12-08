@@ -118,6 +118,7 @@ class State:
         event_id: str = "",
         session_id: str = "",
         form_id: str = "",
+        open_url: str = "",
     ) -> None:
         ts = now_ms()
         with self.lock:
@@ -135,6 +136,8 @@ class State:
             self._last_note = (kind, text, ts)
             notes = self.data["notifications"]
             note = {"ts": ts, "kind": kind, "text": text, "detail": detail}
+            if open_url:
+                note["open_url"] = open_url
             if event_id:
                 note["event_id"] = event_id
                 self._seen_event_ids.add(event_id)
@@ -709,12 +712,12 @@ def event_listener(state: State) -> None:
                         event = json.loads(line[5:].strip())
                     except json.JSONDecodeError:
                         continue
-                    handle_event(state, event)
+                    handle_event(state, event, url)
         except NETWORK_ERRORS:
             time.sleep(5)  # service gone away — reconnect shortly
 
 
-def handle_event(state: State, event: dict) -> None:
+def handle_event(state: State, event: dict, opencode_url: str = "") -> None:
     etype = event.get("type", "")
     if etype not in WATCHED_EVENTS:
         return
@@ -739,6 +742,11 @@ def handle_event(state: State, event: dict) -> None:
     detail_bits = [bit for bit in (agent, title) if bit]
     form_id = form.get("id", "") if etype == "form.created" else ""
     event_id = f"{session_id}:{form_id}" if form_id else ""
+    open_url = (
+        opencode_session_url(opencode_url, session_id)
+        if etype == "session.execution.failed" and session_id
+        else ""
+    )
     state.notify(
         kind,
         text,
@@ -746,6 +754,7 @@ def handle_event(state: State, event: dict) -> None:
         event_id=event_id,
         session_id=session_id if form_id else "",
         form_id=form_id,
+        open_url=open_url,
     )
 
 

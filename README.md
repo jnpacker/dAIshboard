@@ -13,7 +13,8 @@ A local, dependency-free dashboard that shows, in one page:
   alerts, and connect/disconnect events
 
 Notifications do not expose session commands; the whole pending-question card is
-clickable and opens the answer form.
+clickable and opens the answer form. A **Session failed** notification links to
+that session in the OpenCode web UI without submitting a retry.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.

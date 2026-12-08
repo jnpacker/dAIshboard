@@ -241,14 +241,17 @@ function renderNotifications(notes) {
       const openAttrs = openable
         ? ` data-session-id="${esc(n.session_id)}" data-form-id="${esc(n.form_id)}" tabindex="0" role="button"`
         : "";
-      return `
-        <li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}"${openAttrs}>
-          <span class="icon">${icon}</span>
-          <div style="min-width:0">
-            <div class="notification-title"><div class="ntext">${esc(n.text)}</div>${statusLabel}</div>
-            ${meta ? `<div class="nmeta">${meta}</div>` : ""}
-          </div>
-        </li>`;
+      const sessionLink = n.kind === "err" && n.text === "Session failed" && n.open_url;
+      const content = `
+        <span class="icon">${icon}</span>
+        <div style="min-width:0">
+          <div class="notification-title"><div class="ntext">${esc(n.text)}</div>${statusLabel}</div>
+          ${meta ? `<div class="nmeta">${meta}</div>` : ""}
+        </div>`;
+      const link = sessionLink
+        ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session in OpenCode">${content}</a>`
+        : content;
+      return `<li class="${esc(n.kind)}${status ? ` ${esc(status)}` : ""}"${openAttrs}>${link}</li>`;
     })
     .join("");
   syncActiveQuestionStatus(notes || []);
