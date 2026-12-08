@@ -37,6 +37,17 @@
         <div id="today">
           <div class="offline">Loading today's usage…</div>
         </div>
+        <div class="costs-heading">
+          <h3>Monthly costs &amp; usage <span class="count" id="cost-sessions"></span></h3>
+          <div class="month-pager">
+            <button type="button" class="pager-button" id="cost-prev" disabled>‹ Older</button>
+            <span class="pager-range" id="cost-month"></span>
+            <button type="button" class="pager-button" id="cost-next" disabled>Newer ›</button>
+          </div>
+        </div>
+        <div id="costs">
+          <div class="offline">Loading monthly costs…</div>
+        </div>
       </div>
     </section>
 
@@ -113,20 +124,6 @@
         <ul class="notes" id="notes"></ul>
       </section>
     </div>
-
-    <section class="panel">
-      <div class="costs-heading">
-        <h2>Costs &amp; Usage <span class="count" id="cost-sessions"></span></h2>
-        <div class="month-pager">
-          <button type="button" class="pager-button" id="cost-prev" disabled>‹ Newer</button>
-          <span class="pager-range" id="cost-month"></span>
-          <button type="button" class="pager-button" id="cost-next" disabled>Older ›</button>
-        </div>
-      </div>
-      <div id="costs">
-        <div class="offline">Loading cost history…</div>
-      </div>
-    </section>
 
     <section class="panel">
       <h2>Notification History</h2>

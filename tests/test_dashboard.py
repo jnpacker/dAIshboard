@@ -1911,8 +1911,8 @@ class TestDashboardServer(unittest.TestCase):
 
     def test_merged_session_panel_and_month_costs(self):
         """Session history is browsed inside the main sessions panel with day
-        and month rulers, and Costs & Usage is scoped to one month at a time
-        with Older/Newer month navigation."""
+        and month rulers, and monthly Costs & Usage lives inside the Today's
+        Usage card with a correctly-labeled Older/Newer month pager."""
         _, body, _ = self.get("/")
         # the standalone Session History panel is gone; its controls and
         # pager live in the main sessions panel now
@@ -1924,9 +1924,14 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="history-prev"', body)
         self.assertIn('id="history-next"', body)
         self.assertIn('id="history-range"', body)
-        # Costs & Usage carries a month pager on its heading line
-        self.assertIn('id="cost-prev"', body)
-        self.assertIn('id="cost-next"', body)
+        # monthly Costs & Usage is a section of the Today's usage card, not a
+        # standalone panel; the pager sits on the monthly heading line and is
+        # labeled in its stepping direction (Older goes back, Newer forward)
+        self.assertNotIn("<h2>Costs &amp; Usage", body)
+        self.assertIn("Monthly costs &amp; usage", body)
+        self.assertLess(body.index('id="today-body"'), body.index('id="costs"'))
+        self.assertIn('id="cost-prev" disabled>\u2039 Older</button>', body)
+        self.assertIn('id="cost-next" disabled>Newer \u203a</button>', body)
         self.assertIn('id="cost-month"', body)
         _, js, _ = self.get("/app.js")
         self.assertIn("renderMergedSessions", js)
@@ -1937,6 +1942,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("shiftMonth", js)
         self.assertIn('params.set("month", costs.month)', js)
         self.assertIn("monthLabel(", js)
+        # the "sessions this month" headline only reads on the current month
+        self.assertIn("costs.month === summary.current_month", js)
+        # month pager buttons inside the collapsible card must not toggle it
+        self.assertIn('"a, button, input, select, textarea, label', js)
         # items older than a day show an absolute date instead of "Nd ago"
         self.assertIn("return fmtDate(ts);", js)
         self.assertNotIn('"d ago"', js)
@@ -1946,6 +1955,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".sessions li.rule", css)
         self.assertIn(".sessions li.month-rule", css)
         self.assertIn(".costs-heading", css)
+        self.assertIn(".costs-heading h3", css)
 
     def test_static_assets(self):
         status, body, ctype = self.get("/app.js")
