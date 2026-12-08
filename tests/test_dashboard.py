@@ -1,7 +1,8 @@
 """Runtime tests for the Agent & Inference Dashboard.
 
 Covers parsing helpers, notification pipeline, session row building, the
-llama.cpp and OpenCode collectors against fake HTTP services, and the
+llama.cpp and OpenCode collectors against fake HTTP services, session
+history sync and persistence, the history/cost HTTP endpoints, and the
 dashboard's own HTTP server. Loopback only; no external network.
 
 Run from the project root:
@@ -19,12 +20,14 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
 import server
+import store
 
 
 class TestAlertSoundRules(unittest.TestCase):
@@ -179,6 +182,13 @@ OC_AGENTS_SAMPLE = [
 ]
 
 OC_PERMS_SAMPLE = [{"sessionID": "ses_work", "type": "bash"}]
+
+
+def temp_store(testcase):
+    """A DashboardStore backed by a per-test temporary directory."""
+    directory = tempfile.TemporaryDirectory()
+    testcase.addCleanup(directory.cleanup)
+    return store.DashboardStore(Path(directory.name) / "dashboard.db")
 
 
 # --------------------------------------------------------------------------
@@ -348,6 +358,77 @@ class TestOpenCodeSessionUrl(unittest.TestCase):
         self.assertEqual(server.opencode_session_url("http://localhost:49374", ""), "")
 
 
+class TestSessionRecord(unittest.TestCase):
+    """session_record() builds the full persistence row for every session."""
+
+    def test_record_from_opencode_session(self):
+        record = server.session_record(OC_SESSIONS_SAMPLE[0], {"ses_work": {"type": "running"}})
+        self.assertEqual(record["id"], "ses_work")
+        self.assertEqual(record["status"], "working")
+        self.assertEqual(record["agent_id"], "Build-GLM")
+        self.assertEqual(record["model_id"], "rits/zai-org/glm-5-3")
+        self.assertEqual(record["directory"], "/home/x/proj")
+        self.assertEqual(record["title"], "Working session")
+        self.assertIsNone(record["parent_id"])
+        # cost and token totals are dedicated columns
+        self.assertEqual(record["cost"], 0.5)
+        self.assertEqual(record["tokens_in"], 1050)  # input + reasoning
+        self.assertEqual(record["tokens_out"], 200)
+        self.assertEqual(record["tokens_reasoning"], 50)
+        self.assertEqual(record["created_ms"], 1000)
+        self.assertEqual(record["updated_ms"], 2000)
+
+    def test_record_keeps_child_parent_and_cache(self):
+        sess = {
+            "id": "ses_child2",
+            "parentID": "ses_work",
+            "projectID": "proj_hash",
+            "agent": "explore",
+            "tokens": {"input": 5, "output": 6, "reasoning": 0, "cache": {"read": 7, "write": 8}},
+            "time": {"updated": 42},
+            "location": {"directory": "/home/x/proj/"},
+        }
+        record = server.session_record(sess, {})
+        self.assertEqual(record["parent_id"], "ses_work")
+        self.assertEqual(record["project_id"], "proj_hash")
+        self.assertEqual(record["status"], "idle")
+        self.assertEqual(record["cache_read"], 7)
+        self.assertEqual(record["cache_write"], 8)
+        self.assertEqual(record["directory"], "/home/x/proj")  # trailing slash stripped
+        self.assertEqual(record["cost"], 0.0)
+        self.assertIsNone(record["created_ms"])
+
+    def test_status_derivation(self):
+        self.assertEqual(server.session_status({"id": "s", "outcome": None}, {"s": 1}), "working")
+        self.assertEqual(server.session_status({"id": "s", "outcome": "failed"}, {}), "failed")
+        self.assertEqual(
+            server.session_status({"id": "s", "outcome": "succeeded"}, {}), "completed"
+        )
+        self.assertEqual(server.session_status({"id": "s", "outcome": None}, {}), "idle")
+
+
+class TestUnwrapPage(unittest.TestCase):
+    def test_data_cursor_wrapper(self):
+        payload = {"data": OC_SESSIONS_SAMPLE, "cursor": {"next": "cur_2", "previous": None}}
+        page, cursor = server.unwrap_page(payload)
+        self.assertEqual(page, OC_SESSIONS_SAMPLE)
+        self.assertEqual(cursor, "cur_2")
+
+    def test_wrapper_without_next_cursor_ends_pagination(self):
+        page, cursor = server.unwrap_page({"data": [], "cursor": {"next": None}})
+        self.assertEqual(page, [])
+        self.assertIsNone(cursor)
+
+    def test_bare_list(self):
+        page, cursor = server.unwrap_page([{"id": "s"}])
+        self.assertEqual(page, [{"id": "s"}])
+        self.assertIsNone(cursor)
+
+    def test_unexpected_payload(self):
+        self.assertEqual(server.unwrap_page({"error": "x"}), ([], None))
+        self.assertEqual(server.unwrap_page(None), ([], None))
+
+
 # --------------------------------------------------------------------------
 # Notification pipeline tests
 # --------------------------------------------------------------------------
@@ -515,20 +596,56 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
 
     password = "test-pw"
     posted_answer: ClassVar[object] = None
+    # Full listing used by paginated sync requests (?order=desc&cursor=…).
+    all_sessions: ClassVar[list] = list(OC_SESSIONS_SAMPLE)
 
     def log_message(self, *args):
         pass
 
-    def do_GET(self):
+    def _reply(self, body, code=200):
+        payload = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _authorized(self):
         expected = "Basic " + base64.b64encode(f"opencode:{self.password}".encode()).decode()
         if self.headers.get("Authorization") != expected:
             self.send_response(401)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return False
+        return True
+
+    def _session_page(self, query):
+        """Serve /api/session?order=desc&limit&cursor pages over all_sessions."""
+        limit = int(query.get("limit", ["50"])[0])
+        cursor = int(query.get("cursor", ["0"])[0])
+        page = self.all_sessions[cursor : cursor + limit]
+        next_cursor = cursor + limit
+        self._reply(
+            {
+                "data": page,
+                "cursor": {
+                    "next": str(next_cursor) if next_cursor < len(self.all_sessions) else None,
+                    "previous": None,
+                },
+            }
+        )
+
+    def do_GET(self):
+        if not self._authorized():
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(parsed.query)
+        if parsed.path == "/api/session" and "order" in query:
+            self._session_page(query)
             return
         routes = {
             "/api/info": ({"version": "2.4.5", "hostname": "testhost"}, 200),
-            "/api/session": ({"data": OC_SESSIONS_SAMPLE, "cursor": "next"}, 200),
+            "/api/session": ({"data": self.all_sessions, "cursor": "next"}, 200),
             "/api/session/active": ({"data": {"ses_work": {"type": "running"}}}, 200),
             "/api/agent": ({"location": {}, "data": OC_AGENTS_SAMPLE}, 200),
             "/api/permission/request": ({"location": {}, "data": OC_PERMS_SAMPLE}, 200),
@@ -551,21 +668,25 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
                 },
                 200,
             ),
+            # A form OpenCode already settled reports its state.
+            "/api/session/ses_form/form/form_settled": (
+                {
+                    "data": {
+                        "id": "form_settled",
+                        "sessionID": "ses_form",
+                        "title": "Already answered elsewhere",
+                        "fields": [],
+                        "state": {"status": "answered", "answer": {}},
+                    }
+                },
+                200,
+            ),
         }
-        body, code = routes.get(self.path, ({"error": "not found"}, 404))
-        payload = json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        body, code = routes.get(parsed.path, ({"error": "not found"}, 404))
+        self._reply(body, code)
 
     def do_POST(self):
-        expected = "Basic " + base64.b64encode(f"opencode:{self.password}".encode()).decode()
-        if self.headers.get("Authorization") != expected:
-            self.send_response(401)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if not self._authorized():
             return
         if self.path != "/api/session/ses_form/form/form_123/reply":
             self.send_response(404)
@@ -574,12 +695,7 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
             return
         length = int(self.headers["Content-Length"])
         self.__class__.posted_answer = json.loads(self.rfile.read(length))
-        payload = json.dumps({"data": {"ok": True}}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self._reply({"data": {"ok": True}})
 
 
 class ServiceTestCase(unittest.TestCase):
@@ -714,6 +830,245 @@ class TestOpenCodeCollector(ServiceTestCase):
         self.assertIn("error", oc)
         self.assertEqual(oc["sessions"], [])
         self.assertEqual(oc["pending_permissions"], 0)
+
+    def test_collect_persists_sessions_including_children(self):
+        dashboard_store = temp_store(self)
+        state = server.State(dashboard_store)
+        collector = server.OpenCodeCollector(state)
+        collector.collect()
+
+        items, total = dashboard_store.query_sessions()
+        self.assertEqual(total, 4)  # the live panel hides children; the store keeps them
+        by_id = {row["id"]: row for row in items}
+        self.assertIn("ses_child", by_id)
+        self.assertEqual(by_id["ses_child"]["agent"], "Explore")  # agent names joined in
+        self.assertEqual(by_id["ses_work"]["status"], "working")
+        self.assertEqual(by_id["ses_work"]["cost"], 0.5)
+        self.assertEqual(by_id["ses_fail"]["status"], "failed")
+
+    def test_reconnect_triggers_on_reconnect_callback(self):
+        calls = []
+        collector = server.OpenCodeCollector(server.State(), on_reconnect=lambda: calls.append(1))
+        collector.was_connected = False
+        collector._maybe_notify(True)
+        collector._maybe_notify(True)
+        collector._maybe_notify(False)
+        self.assertEqual(len(calls), 1)
+
+
+class TestSessionDeletedEvent(unittest.TestCase):
+    def test_deleted_event_marks_store_row(self):
+        dashboard_store = temp_store(self)
+        state = server.State(dashboard_store)
+        dashboard_store.upsert_sessions([server.session_record({"id": "ses_x"}, {})])
+        server.handle_event(state, {"type": "session.deleted", "data": {"sessionID": "ses_x"}})
+        items, _ = dashboard_store.query_sessions()
+        self.assertEqual(len(items), 1)
+        self.assertTrue(items[0]["deleted"])
+
+    def test_deleted_event_without_store_is_ignored(self):
+        state = server.State()
+        server.handle_event(state, {"type": "session.deleted", "data": {"sessionID": "ses_x"}})
+        self.assertEqual(state.data["notifications"], [])
+
+
+class TestFullSync(ServiceTestCase):
+    handler_cls = FakeOpenCodeHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.OPENCODE_URL
+        cls._orig_pw = server.OPENCODE_PASSWORD
+        server.OPENCODE_URL = cls.base_url
+        server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
+        cls._orig_listing = FakeOpenCodeHandler.all_sessions
+        # 120 sessions force two pages at the default sync page limit (100)
+        FakeOpenCodeHandler.all_sessions = [
+            {
+                "id": f"ses_{i:03d}",
+                "agent": "build",
+                "model": {"id": "prov/glm-5-3"},
+                "outcome": "succeeded",
+                "time": {"created": i, "updated": i},
+                "title": f"Session {i}",
+                "location": {"directory": f"/home/x/proj{i % 3}"},
+                "tokens": {"input": i, "output": 2 * i},
+                "cost": i / 10.0,
+            }
+            for i in range(120)
+        ]
+
+    @classmethod
+    def tearDownClass(cls):
+        FakeOpenCodeHandler.all_sessions = cls._orig_listing
+        server.OPENCODE_URL = cls._orig_url
+        server.OPENCODE_PASSWORD = cls._orig_pw
+        cls.stop_service()
+
+    def test_full_sync_backfills_all_pages_and_flags_missing(self):
+        dashboard_store = temp_store(self)
+        state = server.State(dashboard_store)
+        # a session recorded earlier that no longer exists upstream
+        dashboard_store.upsert_sessions(
+            [server.session_record({"id": "ses_ghost", "time": {"updated": 1}}, {})]
+        )
+
+        server.full_sync(state, server.OPENCODE_URL, server.OPENCODE_PASSWORD)
+
+        _, total = dashboard_store.query_sessions()
+        self.assertEqual(total, 121)  # 120 synced + 1 retained ghost
+        by_id = {row["id"]: row for row in dashboard_store.query_sessions(limit=200)[0]}
+        self.assertTrue(by_id["ses_ghost"]["deleted"])
+        self.assertFalse(by_id["ses_119"]["deleted"])
+        self.assertAlmostEqual(by_id["ses_119"]["cost"], 11.9)
+        summary = dashboard_store.cost_summary()
+        self.assertEqual(summary["session_count"], 120)  # ghost excluded from totals
+        self.assertAlmostEqual(summary["total_cost"], 714.0, places=6)
+
+    def test_full_sync_reconciles_pending_questions(self):
+        dashboard_store = temp_store(self)
+        state = server.State(dashboard_store)
+        for form_id in ("form_123", "form_settled", "form_missing"):
+            state.notify(
+                "question",
+                "Question needs response",
+                event_id=f"ses_form:{form_id}",
+                session_id="ses_form",
+                form_id=form_id,
+            )
+
+        server.full_sync(state, server.OPENCODE_URL, server.OPENCODE_PASSWORD)
+
+        items, _ = dashboard_store.query_notifications(kind="question")
+        by_form = {row["form_id"]: row for row in items}
+        self.assertEqual(by_form["form_123"]["form_status"], "pending")  # still open upstream
+        self.assertEqual(by_form["form_settled"]["form_status"], "answered")
+        self.assertEqual(by_form["form_missing"]["form_status"], "closed")
+
+    def test_fetch_all_sessions_reports_incomplete_when_page_capped(self):
+        sessions, complete = server.fetch_all_sessions(
+            server.OPENCODE_URL, server.OPENCODE_PASSWORD, limit=100, max_pages=1
+        )
+        self.assertEqual(len(sessions), 100)
+        self.assertFalse(complete)
+        sessions, complete = server.fetch_all_sessions(
+            server.OPENCODE_URL, server.OPENCODE_PASSWORD, limit=100, max_pages=5
+        )
+        self.assertEqual(len(sessions), 120)
+        self.assertTrue(complete)
+
+
+class TestHistoryEndpoints(ServiceTestCase):
+    handler_cls = FakeOpenCodeHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.OPENCODE_URL
+        cls._orig_pw = server.OPENCODE_PASSWORD
+        server.OPENCODE_URL = cls.base_url
+        server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.store = store.DashboardStore(Path(directory.name) / "dashboard.db")
+        cls.addClassCleanup(cls.store.close)
+        cls.state = server.State(cls.store)
+        active = {"ses_work": {"type": "running"}}
+        cls.store.upsert_agents(OC_AGENTS_SAMPLE)
+        cls.store.upsert_sessions(
+            [server.session_record(sess, active) for sess in OC_SESSIONS_SAMPLE]
+        )
+        cls.state.notify("ok", "Session completed", "Build · Done session", event_id="evt_done")
+        cls.state.notify(
+            "question",
+            "Question needs response",
+            event_id="ses_form:form_123",
+            session_id="ses_form",
+            form_id="form_123",
+        )
+        cls.state.notify("warn", "Permission needed", "Build · Working session")
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state, cls.store))
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+        server.OPENCODE_URL = cls._orig_url
+        server.OPENCODE_PASSWORD = cls._orig_pw
+        cls.stop_service()
+
+    def get_json(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as response:
+            return response.status, json.loads(response.read())
+
+    def test_sessions_history(self):
+        status, payload = self.get_json("/api/history/sessions")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["total"], 4)
+        self.assertEqual(payload["limit"], 50)
+        self.assertEqual(payload["offset"], 0)
+        by_id = {row["id"]: row for row in payload["items"]}
+        self.assertEqual(by_id["ses_work"]["cost"], 0.5)
+        self.assertEqual(by_id["ses_work"]["agent"], "Build-GLM")
+        self.assertFalse(by_id["ses_work"]["deleted"])
+        # history rows carry the same direct OpenCode link as the live panel
+        self.assertTrue(by_id["ses_work"]["open_url"].startswith(self.base_url + "/server/"))
+
+    def test_sessions_history_filters_and_pagination(self):
+        _, payload = self.get_json("/api/history/sessions?status=failed")
+        self.assertEqual([row["id"] for row in payload["items"]], ["ses_fail"])
+        _, payload = self.get_json("/api/history/sessions?q=working")
+        self.assertEqual([row["id"] for row in payload["items"]], ["ses_work"])
+        _, payload = self.get_json("/api/history/sessions?limit=2&offset=1")
+        self.assertEqual(payload["total"], 4)
+        self.assertEqual([row["id"] for row in payload["items"]], ["ses_done", "ses_fail"])
+
+    def test_notification_history(self):
+        _, payload = self.get_json("/api/history/notifications?kind=question")
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["items"][0]["form_id"], "form_123")
+        self.assertEqual(payload["items"][0]["form_status"], "pending")
+
+    def test_costs(self):
+        _, payload = self.get_json("/api/costs")
+        self.assertEqual(payload["session_count"], 4)
+        self.assertEqual(payload["total_cost"], 0.5)
+        agents = {row["key"]: row for row in payload["by_agent"]}
+        self.assertEqual(agents["Build-GLM"]["cost"], 0.5)
+        models = {row["key"]: row for row in payload["by_model"]}
+        self.assertEqual(models["rits/zai-org/glm-5-3"]["cost"], 0.5)
+
+    def test_bad_params_rejected(self):
+        for path in (
+            "/api/history/sessions?status=bogus",
+            "/api/history/sessions?limit=abc",
+            "/api/history/notifications?kind=nope",
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(self.base + path, timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+
+    def test_history_endpoints_require_store(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(server.State()))
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{httpd.server_address[1]}/api/costs", timeout=5
+                )
+            self.assertEqual(ctx.exception.code, 503)
+            ctx.exception.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
 
 
 class TestFormProxy(ServiceTestCase):
@@ -953,6 +1308,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("li[data-session-id]", body)
         self.assertIn(".notification-session-link", body)
         self.assertIn(".answer-card[hidden]", body)
+
+    def test_session_aging_and_failed_dot_pulse(self):
+        """Completed sessions age to a muted look after 10 minutes, and the
+        failed dot pulses like the working dot (with a red glow)."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn("SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000", js)
+        self.assertIn("isAgedCompleted", js)
+        self.assertIn('s.status === "completed"', js)
+        self.assertIn("Date.now() - (s.updated || 0) >= SESSION_COMPLETED_FRESH_MS", js)
+        self.assertIn('class="${status}${aged ? " aged" : ""}"', js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn("--aged: #748880", css)
+        self.assertIn("li.completed.aged .sdot { background: var(--aged); }", css)
+        self.assertIn("li.completed.aged .status { color: var(--aged); }", css)
+        self.assertIn("li.failed .sdot { background: var(--red);", css)
+        self.assertIn("--pulse: 248, 113, 113", css)
+        self.assertIn("--pulse: 74, 222, 128", css)
+        self.assertIn("rgba(var(--pulse, 74, 222, 128)", css)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
 
     def test_systemd_make_install_and_remove_targets(self):
         root = Path(server.BASE_DIR)
