@@ -26,12 +26,15 @@ import base64
 import csv
 import io
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -61,6 +64,8 @@ GPU_VRAM_ALERT_PCT = 90.0
 GPU_ALERT_COOLDOWN_S = 600.0
 MAX_NOTIFICATIONS = 50
 MAX_SESSION_ROWS = 14
+MAX_FORM_REPLY_BYTES = 1024 * 1024
+FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -105,7 +110,15 @@ class State:
         with self.lock:
             self.data[section] = payload
 
-    def notify(self, kind: str, text: str, detail: str = "", event_id: str = "") -> None:
+    def notify(
+        self,
+        kind: str,
+        text: str,
+        detail: str = "",
+        event_id: str = "",
+        session_id: str = "",
+        form_id: str = "",
+    ) -> None:
         ts = now_ms()
         with self.lock:
             if event_id and event_id in self._seen_event_ids:
@@ -129,9 +142,24 @@ class State:
                 if len(self._event_id_order) > 256:
                     expired_id = self._event_id_order.popleft()
                     self._seen_event_ids.discard(expired_id)
+            if session_id and form_id:
+                note.update(
+                    {
+                        "session_id": session_id,
+                        "form_id": form_id,
+                        "form_status": "pending",
+                    }
+                )
             notes.append(note)
             if len(notes) > MAX_NOTIFICATIONS:
                 del notes[:-MAX_NOTIFICATIONS]
+
+    def set_form_status(self, session_id: str, form_id: str, status: str) -> None:
+        """Update the matching question notification after OpenCode settles it."""
+        with self.lock:
+            for note in self.data["notifications"]:
+                if note.get("session_id") == session_id and note.get("form_id") == form_id:
+                    note["form_status"] = status
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -158,6 +186,43 @@ def http_json(url: str, password: str = "", timeout: float = 3.0):
         req.add_header("Authorization", f"Basic {token}")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode())
+
+
+def opencode_api_request(url: str, password: str, method: str, body=None):
+    """Call a local OpenCode API route using server-side credentials."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if password:
+        token = base64.b64encode(f"opencode:{password}".encode()).decode()
+        req.add_header("Authorization", f"Basic {token}")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        payload = resp.read()
+    return json.loads(payload.decode()) if payload else {}
+
+
+def valid_form_answer(answer) -> bool:
+    """Accept OpenCode's field-keyed scalar or string-array answer values."""
+    if not isinstance(answer, dict) or not answer or len(answer) > 100:
+        return False
+    for key, value in answer.items():
+        if not isinstance(key, str) or not key or len(key) > 200:
+            return False
+        if isinstance(value, str):
+            if len(value) > 100_000:
+                return False
+        elif isinstance(value, (bool, int)) or (isinstance(value, float) and math.isfinite(value)):
+            continue
+        elif isinstance(value, list):
+            if len(value) <= 100 and all(
+                isinstance(item, str) and len(item) <= 10_000 for item in value
+            ):
+                continue
+            return False
+        else:
+            return False
+    return True
 
 
 def unwrap(payload):
@@ -599,6 +664,8 @@ class OpenCodeCollector:
 WATCHED_EVENTS = {
     "permission.asked": ("warn", "Permission needed"),
     "form.created": ("question", "Question needs response"),
+    "form.replied": ("question", "Question answered"),
+    "form.cancelled": ("question", "Question cancelled"),
     "session.execution.succeeded": ("ok", "Session completed"),
     "session.execution.failed": ("err", "Session failed"),
 }
@@ -633,15 +700,35 @@ def handle_event(state: State, event: dict) -> None:
     etype = event.get("type", "")
     if etype not in WATCHED_EVENTS:
         return
-    kind, text = WATCHED_EVENTS[etype]
     data = event.get("data") or {}
-    form = (data.get("form") or {}) if etype == "form.created" else {}
+    form = data.get("form") or {}
+    if etype in ("form.replied", "form.cancelled"):
+        session_id = data.get("sessionID") or form.get("sessionID") or ""
+        form_id = data.get("id") or data.get("formID") or form.get("id") or ""
+        if session_id and form_id:
+            state.set_form_status(
+                session_id,
+                form_id,
+                "answered" if etype == "form.replied" else "cancelled",
+            )
+        return
+
+    kind, text = WATCHED_EVENTS[etype]
     session_id = form.get("sessionID") or data.get("sessionID") or ""
     title, agent = state.session_label(session_id)
     if title is None:
         title = f"session …{session_id[-6:]}" if session_id else "unknown session"
     detail_bits = [bit for bit in (agent, title) if bit]
-    state.notify(kind, text, " · ".join(detail_bits), event_id=form.get("id", ""))
+    form_id = form.get("id", "") if etype == "form.created" else ""
+    event_id = f"{session_id}:{form_id}" if form_id else ""
+    state.notify(
+        kind,
+        text,
+        " · ".join(detail_bits),
+        event_id=event_id,
+        session_id=session_id if form_id else "",
+        form_id=form_id,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -664,8 +751,88 @@ def make_handler(state: State):
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_json(self, code: int, payload: dict) -> None:
+            self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
+
+        def _form_route(self):
+            match = re.fullmatch(
+                r"/api/opencode/session/([^/]+)/form/([^/]+)(/reply)?",
+                urllib.parse.urlsplit(self.path).path,
+            )
+            if not match:
+                return None
+            session_id, form_id, reply = match.groups()
+            if not FORM_ID_RE.fullmatch(session_id) or not FORM_ID_RE.fullmatch(form_id):
+                return None
+            return session_id, form_id, bool(reply)
+
+        def _read_form_answer(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return None
+            if length <= 0 or length > MAX_FORM_REPLY_BYTES:
+                return None
+            try:
+                payload = json.loads(self.rfile.read(length))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return None
+            if not isinstance(payload, dict) or not valid_form_answer(payload.get("answer")):
+                return None
+            return {"answer": payload["answer"]}
+
+        def _proxy_form(self, method: str) -> None:
+            route = self._form_route()
+            if not route:
+                self._send_json(404, {"error": "Form route not found."})
+                return
+            session_id, form_id, is_reply = route
+            if (method == "POST") != is_reply:
+                self._send_json(405, {"error": "Method not allowed."})
+                return
+
+            body = self._read_form_answer() if is_reply else None
+            if is_reply and body is None:
+                self._send_json(400, {"error": "A valid form answer is required."})
+                return
+
+            url, password = opencode_auth()
+            if not url:
+                self._send_json(503, {"error": "OpenCode is not available."})
+                return
+            endpoint = (
+                f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}"
+                f"/form/{urllib.parse.quote(form_id, safe='')}"
+            )
+            if is_reply:
+                endpoint += "/reply"
+            try:
+                result = opencode_api_request(endpoint, password, method, body)
+            except urllib.error.HTTPError as exc:
+                status_code = exc.code
+                exc.close()
+                if status_code in (404, 410):
+                    self._send_json(410, {"error": "This question is no longer pending."})
+                elif status_code in (400, 422):
+                    self._send_json(400, {"error": "OpenCode rejected this answer."})
+                else:
+                    self._send_json(502, {"error": "OpenCode could not process this question."})
+                return
+            except NETWORK_ERRORS:
+                self._send_json(502, {"error": "Could not reach OpenCode."})
+                return
+
+            if is_reply:
+                # Only a successful OpenCode reply confirms the answer.
+                state.set_form_status(session_id, form_id, "answered")
+            result = unwrap(result)
+            self._send_json(200, result if isinstance(result, dict) else {"data": result})
+
         def do_GET(self):
             path = self.path.split("?", 1)[0]
+            if path.startswith("/api/opencode/session/"):
+                self._proxy_form("GET")
+                return
             if path == "/api/summary":
                 body = json.dumps(state.snapshot()).encode()
                 self._send(200, body, "application/json; charset=utf-8")
@@ -682,6 +849,12 @@ def make_handler(state: State):
                     self._send(404, b"missing asset", "text/plain")
                 return
             self._send(404, b"not found", "text/plain")
+
+        def do_POST(self):
+            if urllib.parse.urlsplit(self.path).path.startswith("/api/opencode/session/"):
+                self._proxy_form("POST")
+                return
+            self._send_json(404, {"error": "Not found."})
 
     return DashboardHandler
 
