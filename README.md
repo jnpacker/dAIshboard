@@ -12,7 +12,8 @@ A local, dependency-free dashboard that shows, in one page:
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events
 
-Notifications are informational only — no links or session commands.
+Notifications do not expose session commands; pending OpenCode questions are
+clickable and open a form to submit an answer.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
@@ -25,6 +26,14 @@ notifications, while completion chimes are not throttled. Alert preferences
 are restored on reload when browser permission is still granted; a browser may
 require another gesture to resume audio.
 
+Click a pending question in the dashboard or its desktop notification to open
+the matching OpenCode form. The dashboard renders the form fields and submits
+answers through the local server; OpenCode credentials are never sent to the
+browser. A question is shown as answered only after OpenCode confirms the
+reply. Replies or cancellations made in another OpenCode client are reflected
+when their events arrive. If a question is no longer pending or OpenCode
+rejects a reply, the form displays an error and remains unanswered.
+
 ## Run
 
 ```sh
@@ -32,21 +41,23 @@ python3 server.py
 # open http://127.0.0.1:7860
 ```
 
-To install and start the dashboard as a user service:
+To install and start the dashboard as a user-level systemd service:
 
 ```sh
-make install       # or: make systemctl
-systemctl --user start llamacpp-dashboard.service
+make install
+systemctl --user status llamacpp-dashboard.service
 ```
 
-The service runs independently of llama.cpp. Installation updates the standard
-`llstart` alias in `~/.bashrc` to start both services. Open a new shell or
-reload the file with `source ~/.bashrc` to use the updated alias.
+`make install` installs the service unit from the directory where `make` is
+run, reloads systemd, enables and starts the service, and updates the standard
+`llstart` alias to start the dashboard with llama.cpp. If you run it from a
+different checkout or worktree later, it rewrites the unit to use that
+directory. Reload your shell with `source ~/.bashrc` to use the updated alias.
 
-Remove the installed dashboard service with `make uninstall` (or
-`make systemctl-remove`). This stops and disables the service, removes its unit
-file, reloads the user service manager, and restores the standard `llstart`
-alias to start only llama.cpp.
+Control the service with `make start`, `make stop`, `make restart`, and
+`make status`. Remove it with `make uninstall`; this stops and disables the
+service, removes the unit, reloads systemd, and restores `llstart` to start
+only llama.cpp.
 
 Python 3.9+ standard library only; no packages to install.
 
@@ -59,10 +70,10 @@ make build    # byte-compilation of all Python sources
 make test     # unit/runtime tests (loopback only, no external network)
 ```
 
-The test suite covers the parsing helpers, notification pipeline
-(including a reasoning-content leak check), session row building, both
-collectors against fake llama.cpp/OpenCode HTTP services, and the
-dashboard's own HTTP server. The JavaScript syntax check needs esprima
+The test suite covers parsing helpers, notification and form lifecycle,
+session row building, both collectors and the form proxy against fake
+loopback HTTP services, and the dashboard's own HTTP server. The JavaScript
+syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
 
 ## Configuration (environment variables)
@@ -91,8 +102,11 @@ machine.
 | CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
 | GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
 
-The dashboard itself serves one endpoint: `GET /api/summary` (JSON
-snapshot of everything the collectors gathered).
+The dashboard serves `GET /api/summary` (JSON snapshot of everything the
+collectors gathered), plus server-side OpenCode form routes:
+`GET /api/opencode/session/{sessionID}/form/{formID}` and
+`POST /api/opencode/session/{sessionID}/form/{formID}/reply`. The server
+attaches the local OpenCode credentials to these upstream requests.
 
 ## Notes & limitations
 

@@ -1,4 +1,5 @@
-.PHONY: setup lint build test check run install systemctl uninstall systemctl-remove
+.PHONY: setup lint build test check run install uninstall start stop restart status
+.PHONY: systemctl systemctl-remove
 
 PYTHON ?= python3
 SYSTEMCTL ?= systemctl
@@ -26,17 +27,18 @@ check: lint build test ## everything CI would run
 run: ## start the dashboard
 	$(PYTHON) server.py
 
-systemctl: ## install and enable the dashboard user service
+install: ## install, enable, and start the dashboard user service
 	@mkdir -p "$(SYSTEMD_USER_DIR)"
 	@sed 's|@APP_DIR@|$(APP_DIR)|g' systemd/$(SYSTEMD_SERVICE).in > "$(SYSTEMD_USER_DIR)/$(SYSTEMD_SERVICE)"
 	@$(SYSTEMCTL) --user daemon-reload
 	@$(SYSTEMCTL) --user enable --now $(SYSTEMD_SERVICE)
 	@$(PYTHON) scripts/llstart_alias.py install "$(BASHRC)"
 
-install: systemctl ## alias for systemctl: install and start the dashboard service
+systemctl: install ## alias for install
 
-systemctl-remove: ## stop, disable, and remove the dashboard user service
-	@if [ -f "$(SYSTEMD_USER_DIR)/$(SYSTEMD_SERVICE)" ]; then \
+uninstall: ## stop, disable, and remove the dashboard user service
+	@set -e; \
+	if [ -f "$(SYSTEMD_USER_DIR)/$(SYSTEMD_SERVICE)" ]; then \
 		$(SYSTEMCTL) --user disable --now $(SYSTEMD_SERVICE); \
 		rm -f "$(SYSTEMD_USER_DIR)/$(SYSTEMD_SERVICE)"; \
 		$(SYSTEMCTL) --user daemon-reload; \
@@ -46,7 +48,19 @@ systemctl-remove: ## stop, disable, and remove the dashboard user service
 	fi
 	@$(PYTHON) scripts/llstart_alias.py remove "$(BASHRC)"
 
-uninstall: systemctl-remove ## alias for systemctl-remove
+systemctl-remove: uninstall ## alias for uninstall
+
+start: ## start the dashboard user service
+	$(SYSTEMCTL) --user start $(SYSTEMD_SERVICE)
+
+stop: ## stop the dashboard user service
+	$(SYSTEMCTL) --user stop $(SYSTEMD_SERVICE)
+
+restart: ## restart the dashboard user service
+	$(SYSTEMCTL) --user restart $(SYSTEMD_SERVICE)
+
+status: ## show dashboard user service status
+	$(SYSTEMCTL) --user status $(SYSTEMD_SERVICE)
 
 help: ## show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'

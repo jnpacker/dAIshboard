@@ -208,6 +208,21 @@ class TestUnwrap(unittest.TestCase):
         self.assertEqual(server.unwrap(payload), payload)
 
 
+class TestFormAnswerValidation(unittest.TestCase):
+    def test_field_keyed_values_are_accepted(self):
+        self.assertTrue(
+            server.valid_form_answer(
+                {"text": "hello", "count": 2, "enabled": False, "choices": ["a", "b"]}
+            )
+        )
+
+    def test_invalid_or_unbounded_values_are_rejected(self):
+        self.assertFalse(server.valid_form_answer(["not", "an", "object"]))
+        self.assertFalse(server.valid_form_answer({}))
+        self.assertFalse(server.valid_form_answer({"field": float("nan")}))
+        self.assertFalse(server.valid_form_answer({"field": "x" * 100_001}))
+
+
 class TestHardwareParsing(unittest.TestCase):
     def test_parse_nvidia_smi_two_gpus(self):
         gpus = server.parse_nvidia_smi_output(NVIDIA_SMI_SAMPLE)
@@ -369,6 +384,42 @@ class TestNotifications(unittest.TestCase):
         for note in notes:
             self.assertNotIn("private-reasoning-delta", note["text"] + note["detail"])
 
+    def test_form_lifecycle_updates_question_notification(self):
+        server.handle_event(
+            self.state,
+            {
+                "type": "form.created",
+                "data": {
+                    "form": {
+                        "id": "form_123",
+                        "sessionID": "ses_TEST1",
+                    }
+                },
+            },
+        )
+        note = self.state.snapshot()["notifications"][0]
+        self.assertEqual(note["form_status"], "pending")
+        self.assertEqual(note["session_id"], "ses_TEST1")
+        self.assertEqual(note["form_id"], "form_123")
+
+        server.handle_event(
+            self.state,
+            {
+                "type": "form.replied",
+                "data": {"id": "form_123", "sessionID": "ses_TEST1", "answer": {"choice": "yes"}},
+            },
+        )
+        self.assertEqual(self.state.snapshot()["notifications"][0]["form_status"], "answered")
+
+        server.handle_event(
+            self.state,
+            {
+                "type": "form.cancelled",
+                "data": {"id": "form_123", "sessionID": "ses_TEST1"},
+            },
+        )
+        self.assertEqual(self.state.snapshot()["notifications"][0]["form_status"], "cancelled")
+
     def test_gpu_alert_and_cooldown(self):
         collector = server.HardwareCollector(self.state)
         hot = {
@@ -428,6 +479,7 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     """Serves canned OpenCode API responses; enforces Basic auth."""
 
     password = "test-pw"
+    posted_answer: ClassVar[object] = None
 
     def log_message(self, *args):
         pass
@@ -445,10 +497,50 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
             "/api/session/active": ({"data": {"ses_work": {"type": "running"}}}, 200),
             "/api/agent": ({"location": {}, "data": OC_AGENTS_SAMPLE}, 200),
             "/api/permission/request": ({"location": {}, "data": OC_PERMS_SAMPLE}, 200),
+            "/api/session/ses_form/form/form_123": (
+                {
+                    "data": {
+                        "id": "form_123",
+                        "sessionID": "ses_form",
+                        "title": "Choose a response",
+                        "fields": [
+                            {
+                                "key": "choice",
+                                "type": "string",
+                                "title": "Choice",
+                                "options": [{"value": "yes", "label": "Yes"}],
+                                "required": True,
+                            }
+                        ],
+                    }
+                },
+                200,
+            ),
         }
         body, code = routes.get(self.path, ({"error": "not found"}, 404))
         payload = json.dumps(body).encode()
         self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_POST(self):
+        expected = "Basic " + base64.b64encode(f"opencode:{self.password}".encode()).decode()
+        if self.headers.get("Authorization") != expected:
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path != "/api/session/ses_form/form/form_123/reply":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        length = int(self.headers["Content-Length"])
+        self.__class__.posted_answer = json.loads(self.rfile.read(length))
+        payload = json.dumps({"data": {"ok": True}}).encode()
+        self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -583,6 +675,117 @@ class TestOpenCodeCollector(ServiceTestCase):
         self.assertEqual(oc["pending_permissions"], 0)
 
 
+class TestFormProxy(ServiceTestCase):
+    handler_cls = FakeOpenCodeHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.OPENCODE_URL
+        cls._orig_pw = server.OPENCODE_PASSWORD
+        server.OPENCODE_URL = cls.base_url
+        server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
+        cls.state = server.State()
+        cls.httpd_dashboard = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state))
+        cls.dashboard_base = f"http://127.0.0.1:{cls.httpd_dashboard.server_address[1]}"
+        cls.dashboard_thread = threading.Thread(
+            target=cls.httpd_dashboard.serve_forever, daemon=True
+        )
+        cls.dashboard_thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd_dashboard.shutdown()
+        cls.httpd_dashboard.server_close()
+        cls.dashboard_thread.join(timeout=5)
+        server.OPENCODE_URL = cls._orig_url
+        server.OPENCODE_PASSWORD = cls._orig_pw
+        cls.stop_service()
+
+    def test_get_form_is_proxied_and_unwrapped(self):
+        with urllib.request.urlopen(
+            self.dashboard_base + "/api/opencode/session/ses_form/form/form_123", timeout=5
+        ) as response:
+            self.assertEqual(response.status, 200)
+            form = json.loads(response.read())
+        self.assertEqual(form["id"], "form_123")
+        self.assertEqual(form["fields"][0]["key"], "choice")
+
+    def test_reply_is_proxied_and_marks_answer_only_after_success(self):
+        self.state.notify(
+            "question",
+            "Question needs response",
+            event_id="ses_form:form_123",
+            session_id="ses_form",
+            form_id="form_123",
+        )
+        payload = json.dumps({"answer": {"choice": "yes"}}).encode()
+        request = urllib.request.Request(
+            self.dashboard_base + "/api/opencode/session/ses_form/form/form_123/reply",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(response.read()), {"ok": True})
+        self.assertEqual(FakeOpenCodeHandler.posted_answer, {"answer": {"choice": "yes"}})
+        self.assertEqual(self.state.snapshot()["notifications"][0]["form_status"], "answered")
+
+    def test_stale_reply_does_not_mark_question_answered(self):
+        self.state.notify(
+            "question",
+            "Question needs response",
+            event_id="ses_gone:frm_gone",
+            session_id="ses_gone",
+            form_id="frm_gone",
+        )
+        payload = json.dumps({"answer": {"choice": "yes"}}).encode()
+        request = urllib.request.Request(
+            self.dashboard_base + "/api/opencode/session/ses_gone/form/frm_gone/reply",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 410)
+        self.assertEqual(
+            json.loads(ctx.exception.read()),
+            {"error": "This question is no longer pending."},
+        )
+        ctx.exception.close()
+        note = next(
+            item
+            for item in self.state.snapshot()["notifications"]
+            if item.get("form_id") == "frm_gone"
+        )
+        self.assertEqual(note["form_status"], "pending")
+
+    def test_invalid_answer_is_rejected_without_proxying(self):
+        FakeOpenCodeHandler.posted_answer = None
+        payload = json.dumps({"answer": ["not", "field-keyed"]}).encode()
+        request = urllib.request.Request(
+            self.dashboard_base + "/api/opencode/session/ses_form/form/form_123/reply",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 400)
+        ctx.exception.close()
+        self.assertIsNone(FakeOpenCodeHandler.posted_answer)
+
+    def test_form_ids_are_restricted_to_single_path_segments(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(
+                self.dashboard_base + "/api/opencode/session/../form/form_123", timeout=5
+            )
+        self.assertIn(ctx.exception.code, (400, 404))
+        ctx.exception.close()
+
+
 # --------------------------------------------------------------------------
 # Dashboard HTTP server tests
 # --------------------------------------------------------------------------
@@ -634,6 +837,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="completion-sound"', body)
         self.assertIn('class="bell-slash"', body)
         self.assertNotIn("Enable alerts", body)
+        self.assertIn('id="question-dialog"', body)
+        self.assertIn('id="question-form"', body)
 
     def test_static_assets(self):
         status, body, ctype = self.get("/app.js")
@@ -657,6 +862,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("ALERT_PREFERENCE_KEY", body)
         self.assertIn("initializeSavedAlerts", body)
         self.assertIn("localStorage.setItem", body)
+        self.assertIn("function openQuestion", body)
+        self.assertIn("function submitQuestion", body)
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))
@@ -762,6 +969,75 @@ class TestDashboardServer(unittest.TestCase):
     def test_no_store_cache_header(self):
         with urllib.request.urlopen(self.base + "/api/summary", timeout=5) as resp:
             self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+    def test_systemd_targets_install_at_invocation_directory(self):
+        repo = Path(server.BASE_DIR)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            alternate_repo = temp / "alternate-checkout"
+            alternate_repo.mkdir()
+            shutil.copy2(repo / "Makefile", alternate_repo / "Makefile")
+            shutil.copytree(repo / "systemd", alternate_repo / "systemd")
+            (alternate_repo / "scripts").mkdir()
+            shutil.copy2(repo / "scripts" / "llstart_alias.py", alternate_repo / "scripts")
+
+            unit_dir = temp / "systemd-user"
+            log_path = temp / "systemctl.log"
+            fake_systemctl = temp / "systemctl"
+            bashrc = temp / ".bashrc"
+            old_alias = "alias llstart='systemctl --user start llama-cpp-wsl.service'"
+            new_alias = (
+                "alias llstart='systemctl --user start "
+                "llama-cpp-wsl.service llamacpp-dashboard.service'"
+            )
+            bashrc.write_text(f"# unrelated setting\n{old_alias}\n", encoding="utf-8")
+            fake_systemctl.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log_path}'\n",
+                encoding="utf-8",
+            )
+            fake_systemctl.chmod(0o755)
+            make_executable = shutil.which("make")
+            self.assertIsNotNone(make_executable)
+
+            def run_make(cwd, target):
+                subprocess.run(  # noqa: S603 - invokes the repository's fixed Makefile
+                    [
+                        make_executable,
+                        target,
+                        f"SYSTEMD_USER_DIR={unit_dir}",
+                        f"BASHRC={bashrc}",
+                        f"SYSTEMCTL={fake_systemctl}",
+                    ],
+                    cwd=cwd,
+                    env=os.environ.copy(),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            unit_path = unit_dir / "llamacpp-dashboard.service"
+            run_make(repo, "install")
+            unit = unit_path.read_text(encoding="utf-8")
+            self.assertIn(f"WorkingDirectory={repo}", unit)
+            self.assertIn(f"ExecStart=/usr/bin/python3 {repo}/server.py", unit)
+            self.assertIn(new_alias, bashrc.read_text(encoding="utf-8"))
+
+            run_make(alternate_repo, "install")
+            unit = unit_path.read_text(encoding="utf-8")
+            self.assertIn(f"WorkingDirectory={alternate_repo}", unit)
+            self.assertIn(f"ExecStart=/usr/bin/python3 {alternate_repo}/server.py", unit)
+
+            for target in ("start", "stop", "restart", "status"):
+                run_make(alternate_repo, target)
+            calls = log_path.read_text(encoding="utf-8")
+            for operation in ("start", "stop", "restart", "status"):
+                self.assertIn(f"--user {operation} llamacpp-dashboard.service", calls)
+
+            run_make(alternate_repo, "uninstall")
+            self.assertFalse(unit_path.exists())
+            self.assertIn("--user disable --now llamacpp-dashboard.service", log_path.read_text())
+            self.assertIn(old_alias, bashrc.read_text(encoding="utf-8"))
+            self.assertIn("# unrelated setting", bashrc.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
