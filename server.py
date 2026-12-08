@@ -82,6 +82,11 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+# Process start time — identifies this dashboard run so the frontend can tell
+# a page refresh (keep saved UI state) from a dashboard restart (reset it).
+STARTED_MS = now_ms()
+
+
 def log(msg: str) -> None:
     print(f"[dashboard] {msg}", flush=True)
 
@@ -163,7 +168,9 @@ class State:
 
     def snapshot(self) -> dict:
         with self.lock:
-            return json.loads(json.dumps(self.data))
+            data = json.loads(json.dumps(self.data))
+        data["server"] = {"started_ms": STARTED_MS}
+        return data
 
     def session_label(self, session_id: str):
         """Best-effort (title, agent) lookup for a session id."""
