@@ -27,6 +27,10 @@ notifications, while completion chimes are not throttled. Alert preferences
 are restored on reload when browser permission is still granted; a browser may
 require another gesture to resume audio.
 
+The header’s **A−** and **A+** controls adjust dashboard text from 80% to 150%
+in 10% steps. The percentage button resets text to the 100% default, and the
+selected size is remembered across reloads.
+
 Click anywhere on a pending question card in the dashboard (or its desktop
 notification) to open the matching OpenCode form. Answers render as full cards
 that show the entire choice — including its description when provided — with
