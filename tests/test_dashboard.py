@@ -1132,7 +1132,12 @@ class TestOpenCodeCollector(ServiceTestCase):
         collector.collect()
 
         items, total = dashboard_store.query_sessions()
-        self.assertEqual(total, 4)  # the live panel hides children; the store keeps them
+        self.assertEqual(total, 3)  # the merged panel hides children, like the live view
+        by_id = {row["id"]: row for row in items}
+        self.assertNotIn("ses_child", by_id)
+        # the store still keeps children for cost aggregation
+        items, total = dashboard_store.query_sessions(include_children=True)
+        self.assertEqual(total, 4)
         by_id = {row["id"]: row for row in items}
         self.assertIn("ses_child", by_id)
         self.assertEqual(by_id["ses_child"]["agent"], "Explore")  # agent names joined in
@@ -1250,9 +1255,14 @@ class TestFullSync(ServiceTestCase):
         self.assertTrue(by_id["ses_ghost"]["deleted"])
         self.assertFalse(by_id["ses_119"]["deleted"])
         self.assertAlmostEqual(by_id["ses_119"]["cost"], 11.9)
-        summary = dashboard_store.cost_summary()
-        self.assertEqual(summary["session_count"], 120)  # ghost excluded from totals
-        self.assertAlmostEqual(summary["total_cost"], 714.0, places=6)
+        # Month totals come from per-message usage history; this fake serves
+        # no messages, so the Costs & Usage month is empty even though the
+        # session rows carry costs.
+        month = dashboard_store.month_summary(store.local_month(store.now_ms()))
+        self.assertEqual(month["month"], store.local_month(store.now_ms()))
+        self.assertEqual(month["session_count"], 0)
+        self.assertEqual(month["total_cost"], 0.0)
+        self.assertIsNone(month["earliest_month"])
 
     def test_full_sync_reconciles_pending_questions(self):
         dashboard_store = temp_store(self)
@@ -1471,7 +1481,7 @@ class TestHistoryEndpoints(ServiceTestCase):
         )
         cls.state.notify("warn", "Permission needed", "Build · Working session")
         # one usage message from ses_work (still alive upstream) for the
-        # daily totals section served alongside the all-time cost summary
+        # daily totals section served alongside the month cost summary
         cls.usage_inserted_at = store.now_ms()
         cls.store.sync_usage_messages(
             [
@@ -1486,6 +1496,25 @@ class TestHistoryEndpoints(ServiceTestCase):
                     "cache_write": 5,
                     "cost": 0.45,
                     "created_ms": cls.usage_inserted_at,
+                }
+            ]
+        )
+        # one usage message from two months back, for the month pager
+        old_ms = store.now_ms() - 60 * 24 * 3600 * 1000
+        cls.old_month = store.local_day(old_ms)[:7]
+        cls.store.sync_usage_messages(
+            [
+                {
+                    "id": "msg_old",
+                    "session_id": "ses_done",
+                    "day": store.local_day(old_ms),
+                    "tokens_in": 10,
+                    "tokens_out": 5,
+                    "tokens_reasoning": 0,
+                    "cache_read": 0,
+                    "cache_write": 0,
+                    "cost": 0.3,
+                    "created_ms": old_ms,
                 }
             ]
         )
@@ -1515,9 +1544,10 @@ class TestHistoryEndpoints(ServiceTestCase):
     def test_sessions_history(self):
         status, payload = self.get_json("/api/history/sessions")
         self.assertEqual(status, 200)
-        self.assertEqual(payload["total"], 4)
+        self.assertEqual(payload["total"], 3)  # sub-agent children stay out of the panel
         self.assertEqual(payload["limit"], 50)
         self.assertEqual(payload["offset"], 0)
+        self.assertNotIn("ses_child", {row["id"] for row in payload["items"]})
         by_id = {row["id"]: row for row in payload["items"]}
         self.assertEqual(by_id["ses_work"]["cost"], 0.5)
         self.assertEqual(by_id["ses_work"]["agent"], "Build-GLM")
@@ -1531,8 +1561,8 @@ class TestHistoryEndpoints(ServiceTestCase):
         _, payload = self.get_json("/api/history/sessions?q=working")
         self.assertEqual([row["id"] for row in payload["items"]], ["ses_work"])
         _, payload = self.get_json("/api/history/sessions?limit=2&offset=1")
-        self.assertEqual(payload["total"], 4)
-        self.assertEqual([row["id"] for row in payload["items"]], ["ses_done", "ses_fail"])
+        self.assertEqual(payload["total"], 3)
+        self.assertEqual([row["id"] for row in payload["items"]], ["ses_fail", "ses_work"])
 
     def test_notification_history(self):
         _, payload = self.get_json("/api/history/notifications?kind=question")
@@ -1602,14 +1632,38 @@ class TestHistoryEndpoints(ServiceTestCase):
         self.assertEqual(ctx.exception.code, 404)
         ctx.exception.close()
 
-    def test_costs(self):
+    def test_costs_default_to_the_current_month(self):
         _, payload = self.get_json("/api/costs")
-        self.assertEqual(payload["session_count"], 4)
-        self.assertEqual(payload["total_cost"], 0.5)
+        current = store.local_month(store.now_ms())
+        self.assertEqual(payload["month"], current)
+        self.assertEqual(payload["current_month"], current)
+        self.assertEqual(payload["earliest_month"], self.old_month)
+        # totals come from per-message usage: only msg_today is this month
+        self.assertAlmostEqual(payload["total_cost"], 0.45)
+        self.assertEqual(payload["session_count"], 1)
         agents = {row["key"]: row for row in payload["by_agent"]}
-        self.assertEqual(agents["Build-GLM"]["cost"], 0.5)
+        self.assertEqual(agents["Build-GLM"]["cost"], 0.45)
         models = {row["key"]: row for row in payload["by_model"]}
-        self.assertEqual(models["rits/zai-org/glm-5-3"]["cost"], 0.5)
+        self.assertEqual(models["rits/zai-org/glm-5-3"]["cost"], 0.45)
+
+    def test_costs_month_parameter_scopes_totals(self):
+        _, payload = self.get_json(f"/api/costs?month={self.old_month}")
+        self.assertEqual(payload["month"], self.old_month)
+        self.assertAlmostEqual(payload["total_cost"], 0.3)
+        self.assertEqual(payload["session_count"], 1)
+        self.assertEqual(payload["earliest_month"], self.old_month)
+        # the daily totals card still rides along regardless of the month
+        self.assertIn("today", payload)
+
+    def test_costs_rejects_bad_months(self):
+        for month in ("2026-13", "26-1", "December", "2026-1", "2026-00"):
+            request = urllib.request.Request(
+                self.base + f"/api/costs?month={urllib.parse.quote(month)}", method="GET"
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
 
     def test_costs_include_today_usage(self):
         _, payload = self.get_json("/api/costs")
@@ -1854,6 +1908,44 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('aria-controls="llm-body"', body)
         self.assertIn('class="chevron"', body)
         self.assertIn("collapsible", body)
+
+    def test_merged_session_panel_and_month_costs(self):
+        """Session history is browsed inside the main sessions panel with day
+        and month rulers, and Costs & Usage is scoped to one month at a time
+        with Older/Newer month navigation."""
+        _, body, _ = self.get("/")
+        # the standalone Session History panel is gone; its controls and
+        # pager live in the main sessions panel now
+        self.assertNotIn('id="history-sessions"', body)
+        self.assertNotIn("Session History", body)
+        self.assertIn('id="sessions"', body)
+        self.assertIn('id="history-status"', body)
+        self.assertIn('id="history-search"', body)
+        self.assertIn('id="history-prev"', body)
+        self.assertIn('id="history-next"', body)
+        self.assertIn('id="history-range"', body)
+        # Costs & Usage carries a month pager on its heading line
+        self.assertIn('id="cost-prev"', body)
+        self.assertIn('id="cost-next"', body)
+        self.assertIn('id="cost-month"', body)
+        _, js, _ = self.get("/app.js")
+        self.assertIn("renderMergedSessions", js)
+        self.assertIn("mergeLiveRow", js)  # live rows overlay stored history
+        self.assertIn("month-rule", js)
+        self.assertIn("day-rule", js)
+        self.assertIn("dayRuleLabel", js)
+        self.assertIn("shiftMonth", js)
+        self.assertIn('params.set("month", costs.month)', js)
+        self.assertIn("monthLabel(", js)
+        # items older than a day show an absolute date instead of "Nd ago"
+        self.assertIn("return fmtDate(ts);", js)
+        self.assertNotIn('"d ago"', js)
+        _, css, _ = self.get("/style.css")
+        # the sessions/notifications row spans exactly the cards' width
+        self.assertIn("grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr)", css)
+        self.assertIn(".sessions li.rule", css)
+        self.assertIn(".sessions li.month-rule", css)
+        self.assertIn(".costs-heading", css)
 
     def test_static_assets(self):
         status, body, ctype = self.get("/app.js")

@@ -41,8 +41,10 @@ const seenAttentionNotes = new Set();
 const mutedCompletionKeys = new Set();
 let activeQuestion = null;
 let questionRequest = 0;
-const sessionHistory = { items: [], total: 0, offset: 0, status: "", query: "" };
+const sessionHistory = { items: [], total: 0, offset: 0, status: "", query: "", available: false };
 const noteHistory = { items: [], total: 0, offset: 0 };
+const costs = { month: "" }; // "" = the current month
+let liveOpencode = null; // latest /api/summary opencode section, for the overlay
 let historySearchTimer = null;
 
 /* ---------- helpers ---------- */
@@ -148,7 +150,48 @@ const ago = (ts) => {
   if (s < 60) return Math.floor(s) + "s ago";
   if (s < 3600) return Math.floor(s / 60) + "m ago";
   if (s < 86400) return Math.floor(s / 3600) + "h ago";
-  return Math.floor(s / 86400) + "d ago";
+  return fmtDate(ts);
+};
+
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/* Absolute date for items older than a day; day and month rulers share the
+ * format so the list reads consistently while scanning back. */
+const fmtDate = (ts) => {
+  if (!ts) return "—";
+  const d = new Date(ts);
+  const label = `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`;
+  return d.getFullYear() === new Date().getFullYear() ? label : `${label}, ${d.getFullYear()}`;
+};
+
+/* Local calendar keys and labels for the session list rulers. */
+const dayKey = (ts) => {
+  const d = new Date(ts);
+  return (
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` +
+    `-${String(d.getDate()).padStart(2, "0")}`
+  );
+};
+
+const monthKey = (ts) => dayKey(ts).slice(0, 7);
+
+const monthLabel = (key) => {
+  const [year, month] = key.split("-").map(Number);
+  return month >= 1 && month <= 12 ? `${MONTHS[month - 1]} ${year}` : key;
+};
+
+const dayRuleLabel = (key) => {
+  const d = new Date(`${key}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return key;
+  const today = new Date();
+  if (key === dayKey(today.getTime())) return "Today";
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (key === dayKey(yesterday.getTime())) return "Yesterday";
+  return `${DAYS[d.getDay()]} ${fmtDate(d.getTime())}`;
 };
 
 /* Completed sessions read as fresh (blue) for this long after their last
@@ -338,48 +381,135 @@ function renderLlama(llm) {
     </div>`;
 }
 
-function renderSessions(oc) {
-  const el = $("sessions");
-  const countEl = $("agent-count");
-  const pending = oc && oc.pending_permissions ? oc.pending_permissions : 0;
-  countEl.textContent = pending ? `· ${pending} permission${pending > 1 ? "s" : ""} pending` : "";
+/* One session card, shared by the merged panel. Stored history rows carry
+ * created_ms/updated_ms/viewed_ms; live rows carry updated/viewed_ms. The
+ * live overlay refreshes status, tokens, and cost in place. */
+function sessionCardHtml(s) {
+  const status = s.deleted ? "deleted" : (s.status || "idle");
+  const updatedTs = s.updated_ms || s.updated || 0;
+  const dir = (s.directory || "").split("/").filter(Boolean).pop() || "";
+  const bits = [
+    `${fmtTok(s.tokens_in)} in`,
+    `${fmtTok(s.tokens_out)} out`,
+    fmtCost(s.cost),
+    dir,
+    s.created_ms ? `started ${ago(s.created_ms)}` : "",
+  ].filter(Boolean);
+  const aged = isAgedCompleted({ ...s, updated: updatedTs });
+  const content = `
+      <div class="line1">
+        <span class="sdot"></span>
+        <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>
+        <span class="agent">${esc(s.agent || "")}</span>
+        <span class="model">${esc(s.model || "")}</span>
+        <span class="ago">${ago(updatedTs)}</span>
+      </div>
+      <div class="session-title-line">
+        <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
+        ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
+      </div>
+      <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
+  const card = s.open_url
+    ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
+    : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
+  return `<li class="${status}${aged ? " aged" : ""}">${card}</li>`;
+}
 
-  const rows = (oc && oc.sessions) || [];
-  if (!rows.length) {
-    const reason = oc && oc.error ? ` — ${oc.error}` : "";
-    el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions${esc(reason)}</div></li>`;
+/* The main Agents & Sessions table pages through stored history, newest
+ * first; page 0 is the live view, since the store holds every session the
+ * collector sees. Live rows from /api/summary overlay the stored ones so
+ * status, tokens, and cost stay fresh between history refreshes. When the
+ * history store is unreachable the panel falls back to live-only rows. */
+function renderSessions(oc) {
+  liveOpencode = oc || null;
+  renderMergedSessions();
+}
+
+function liveSessionMap() {
+  const rows = (liveOpencode && liveOpencode.sessions) || [];
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
+function mergeLiveRow(row, live) {
+  if (!live) return row;
+  return {
+    ...row,
+    status: live.status || row.status,
+    title: live.title || row.title,
+    agent: live.agent || row.agent,
+    model: live.model || row.model,
+    tokens_in: live.tokens_in,
+    tokens_out: live.tokens_out,
+    cost: live.cost,
+    directory: live.directory || row.directory,
+    open_url: live.open_url || row.open_url,
+    updated_ms: live.updated || row.updated_ms,
+  };
+}
+
+function renderMergedSessions() {
+  const el = $("sessions");
+  const live = liveOpencode;
+  const pending = (live && live.pending_permissions) || 0;
+  const headerBits = [];
+  if (pending) headerBits.push(`· ${pending} permission${pending > 1 ? "s" : ""} pending`);
+  if (sessionHistory.total) headerBits.push(`· ${sessionHistory.total} recorded`);
+  $("agent-count").textContent = headerBits.join(" ");
+
+  const { items, total, offset } = sessionHistory;
+  const liveRows = (live && live.sessions) || [];
+
+  if (!sessionHistory.available) {
+    // History store unreachable: show the live rows alone.
+    if (!liveRows.length) {
+      const reason = live && live.error ? ` — ${live.error}` : "";
+      el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions${esc(reason)}</div></li>`;
+    } else {
+      el.innerHTML = liveRows.map(sessionCardHtml).join("");
+    }
+    updateHistoryPager("history-prev", "history-next", "history-range", 0, 0, 0);
     return;
   }
 
-  el.innerHTML = rows
-    .map((s) => {
-      const status = s.status || "idle";
-      const bits = [
-        `${fmtTok(s.tokens_in)} in`,
-        `${fmtTok(s.tokens_out)} out`,
-        s.cost ? "$" + s.cost.toFixed(2) : "",
-        s.directory ? s.directory : "",
-      ].filter(Boolean);
-      const aged = isAgedCompleted(s);
-      const content = `
-          <div class="line1">
-            <span class="sdot"></span>
-            <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>
-            <span class="agent">${esc(s.agent || "")}</span>
-            <span class="model">${esc(s.model || "")}</span>
-            <span class="ago">${ago(s.updated)}</span>
-          </div>
-          <div class="session-title-line">
-            <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
-            ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
-          </div>
-          <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
-      const card = s.open_url
-        ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
-        : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
-      return `<li class="${status}${aged ? " aged" : ""}">${card}</li>`;
-    })
-    .join("");
+  if (!items.length) {
+    // Fresh store: fall back to live rows until the history catches up.
+    const filtered = sessionHistory.status || sessionHistory.query;
+    if (!filtered && liveRows.length) {
+      el.innerHTML = liveRows.map(sessionCardHtml).join("");
+    } else {
+      const emptyText = filtered ? "No sessions match" : "No sessions recorded";
+      el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
+    }
+    updateHistoryPager("history-prev", "history-next", "history-range", offset, items.length, total);
+    return;
+  }
+
+  const liveById = liveSessionMap();
+  const currentMonth = monthKey(Date.now());
+  let prevDay = null;
+  let prevMonth = null;
+  let html = "";
+  items.forEach((row, index) => {
+    const s = mergeLiveRow(row, liveById.get(row.id));
+    const updatedTs = s.updated_ms || s.updated || 0;
+    if (updatedTs) {
+      // Horizontal rulers between session groups: one per day, and a
+      // stronger one when the month changes while paging back.
+      const day = dayKey(updatedTs);
+      const month = day.slice(0, 7);
+      const monthChanged = month !== prevMonth && (index > 0 || month !== currentMonth);
+      if (monthChanged) {
+        html += `<li class="rule month-rule" aria-hidden="true"><span>${esc(monthLabel(month))}</span></li>`;
+      } else if (day !== prevDay) {
+        html += `<li class="rule day-rule" aria-hidden="true"><span>${esc(dayRuleLabel(day))}</span></li>`;
+      }
+      prevDay = day;
+      prevMonth = month;
+    }
+    html += sessionCardHtml(s);
+  });
+  el.innerHTML = html;
+  updateHistoryPager("history-prev", "history-next", "history-range", offset, items.length, total);
 }
 
 const NOTE_ICONS = {
@@ -1371,35 +1501,6 @@ function initializeCollapsibleCards() {
 
 /* ---------- history & costs (persistent) ---------- */
 
-function sessionHistoryRow(s) {
-  const status = s.deleted ? "deleted" : (s.status || "idle");
-  const dir = (s.directory || "").split("/").filter(Boolean).pop() || "";
-  const bits = [
-    `${fmtTok(s.tokens_in)} in`,
-    `${fmtTok(s.tokens_out)} out`,
-    fmtCost(s.cost),
-    dir,
-    s.created_ms ? `started ${ago(s.created_ms)}` : "",
-  ].filter(Boolean);
-  const content = `
-      <div class="line1">
-        <span class="sdot"></span>
-        <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>
-        <span class="agent">${esc(s.agent || "")}</span>
-        <span class="model">${esc(s.model || "")}</span>
-        <span class="ago">${ago(s.updated_ms)}</span>
-      </div>
-      <div class="session-title-line">
-        <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
-        ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
-      </div>
-      <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
-  const card = s.open_url
-    ? `<a class="session-card" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
-    : `<div class="session-card">${content}</div>`;
-  return `<li class="${status}">${card}</li>`;
-}
-
 function updateHistoryPager(prevId, nextId, rangeId, offset, shown, total) {
   $(prevId).disabled = offset <= 0;
   $(nextId).disabled = offset + shown >= total;
@@ -1427,24 +1528,15 @@ async function fetchSessionHistory(offset = sessionHistory.offset) {
     sessionHistory.items = payload.items || [];
     sessionHistory.total = payload.total || 0;
     sessionHistory.offset = typeof payload.offset === "number" ? payload.offset : offset;
-    renderSessionHistory();
+    sessionHistory.available = true;
+    renderMergedSessions();
   } catch (err) {
-    $("history-sessions").innerHTML =
-      `<li class="idle"><div class="ntext" style="margin-left:16px">History unavailable</div></li>`;
-    updateHistoryPager("history-prev", "history-next", "history-range", 0, 0, 0);
+    // The merged panel falls back to live-only rows until history returns.
+    sessionHistory.available = false;
+    sessionHistory.items = [];
+    sessionHistory.total = 0;
+    renderMergedSessions();
   }
-}
-
-function renderSessionHistory() {
-  const el = $("history-sessions");
-  const { items, total, offset } = sessionHistory;
-  $("history-count").textContent = total ? `· ${total} recorded` : "";
-  if (!items.length) {
-    el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions recorded</div></li>`;
-  } else {
-    el.innerHTML = items.map(sessionHistoryRow).join("");
-  }
-  updateHistoryPager("history-prev", "history-next", "history-range", offset, items.length, total);
 }
 
 async function fetchNoteHistory(offset = noteHistory.offset) {
@@ -1580,17 +1672,38 @@ function renderToday(today) {
     ${today.complete ? "" : `<div class="usage-note">collecting message history — today's numbers may be incomplete</div>`}`;
 }
 
+/* ---------- costs & usage (one calendar month at a time) ---------- */
+
+/* Step a 'YYYY-MM' key by the given number of months. */
+const shiftMonth = (month, delta) => {
+  const [year, monthIndex] = month.split("-").map(Number);
+  const total = year * 12 + (monthIndex - 1) + delta;
+  const nextYear = Math.floor(total / 12);
+  const nextMonth = total % 12;
+  return `${nextYear}-${String(nextMonth + 1).padStart(2, "0")}`;
+};
+
 function renderCosts(summary) {
   renderToday(summary && typeof summary === "object" ? summary.today : null);
   const el = $("costs");
   if (!summary || typeof summary !== "object") {
     el.innerHTML = `<div class="offline">Cost history unavailable.</div>`;
+    $("cost-month").textContent = "";
+    $("cost-prev").disabled = true;
+    $("cost-next").disabled = true;
     return;
   }
+  // Adopt the server's month (it defaults to the current one) and keep the
+  // pager honest: no stepping into the future or before recorded history.
+  if (summary.month) costs.month = summary.month;
+  const label = costs.month ? monthLabel(costs.month) : "";
+  $("cost-month").textContent = label;
+  $("cost-prev").disabled = !summary.earliest_month || costs.month <= summary.earliest_month;
+  $("cost-next").disabled = costs.month >= (summary.current_month || costs.month);
   const count = summary.session_count || 0;
-  $("cost-sessions").textContent = count ? `· ${count} session${count === 1 ? "" : "s"} recorded` : "";
+  $("cost-sessions").textContent = count ? `· ${count} session${count === 1 ? "" : "s"} this month` : "";
   const cards = [
-    ["Total cost", fmtCost(summary.total_cost), "all recorded sessions"],
+    ["Total cost", fmtCost(summary.total_cost), label],
     ["Tokens in", fmtTok(summary.total_tokens_in), "input incl. reasoning"],
     ["Tokens out", fmtTok(summary.total_tokens_out), "generated"],
   ];
@@ -1612,13 +1725,19 @@ function renderCosts(summary) {
 
 async function fetchCosts() {
   try {
-    const response = await fetch("/api/costs", { cache: "no-store" });
+    const params = new URLSearchParams();
+    if (costs.month) params.set("month", costs.month);
+    const suffix = params.toString() ? `?${params}` : "";
+    const response = await fetch(`/api/costs${suffix}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     renderCosts(await response.json());
   } catch (err) {
     renderToday(null);
     $("costs").innerHTML = `<div class="offline">Cost history unavailable.</div>`;
     $("cost-sessions").textContent = "";
+    $("cost-month").textContent = "";
+    $("cost-prev").disabled = true;
+    $("cost-next").disabled = true;
   }
 }
 
@@ -1702,6 +1821,16 @@ $("history-prev").addEventListener("click", () => {
 });
 $("history-next").addEventListener("click", () => {
   fetchSessionHistory(sessionHistory.offset + HISTORY_PAGE_SIZE);
+});
+$("cost-prev").addEventListener("click", () => {
+  if (!costs.month) return;
+  costs.month = shiftMonth(costs.month, -1);
+  fetchCosts();
+});
+$("cost-next").addEventListener("click", () => {
+  if (!costs.month) return;
+  costs.month = shiftMonth(costs.month, 1);
+  fetchCosts();
 });
 $("notes-prev").addEventListener("click", () => {
   fetchNoteHistory(Math.max(0, noteHistory.offset - HISTORY_PAGE_SIZE));

@@ -119,6 +119,22 @@ class TestSessionPersistence(unittest.TestCase):
         items, _ = self.store.query_sessions()
         self.assertTrue(items[0]["deleted"])
 
+    def test_query_sessions_hides_children_unless_asked(self):
+        # The merged sessions panel shows top-level sessions only, like the
+        # live view; children stay stored for cost aggregation.
+        self.store.upsert_sessions(
+            [
+                session_record(id="ses_parent"),
+                session_record(id="ses_kid", parent_id="ses_parent"),
+            ]
+        )
+        items, total = self.store.query_sessions()
+        self.assertEqual(total, 1)
+        self.assertEqual([row["id"] for row in items], ["ses_parent"])
+        items, total = self.store.query_sessions(include_children=True)
+        self.assertEqual(total, 2)
+        self.assertEqual(sorted(row["id"] for row in items), ["ses_kid", "ses_parent"])
+
     def test_persistence_survives_restart(self):
         self.store.upsert_sessions([session_record()])
         self.store.close()
@@ -299,7 +315,7 @@ class TestSessionQueries(unittest.TestCase):
         self.assertEqual(total, 0)
 
 
-class TestCostSummary(unittest.TestCase):
+class TestMonthSummary(unittest.TestCase):
     def setUp(self):
         self.store = temp_store(self)
         self.store.upsert_agents([{"id": "build", "name": "Build"}, {"id": "plan", "name": "Plan"}])
@@ -346,16 +362,82 @@ class TestCostSummary(unittest.TestCase):
             ]
         )
         self.store.mark_deleted("ses_dead")
+        # Month totals come from per-message usage, attributed to the day
+        # each message was created — not from the session-level totals above.
+        self.store.sync_usage_messages(
+            [
+                usage_record(
+                    id="m_a1",
+                    session_id="ses_a",
+                    day="2026-01-05",
+                    cost=1.5,
+                    tokens_in=100,
+                    tokens_out=50,
+                    created_ms=local_ms(2026, 1, 5),
+                ),
+                usage_record(
+                    id="m_a2",
+                    session_id="ses_a",
+                    day="2025-12-20",
+                    cost=7.0,
+                    tokens_in=700,
+                    tokens_out=70,
+                    created_ms=local_ms(2025, 12, 20),
+                ),
+                usage_record(
+                    id="m_b1",
+                    session_id="ses_b",
+                    day="2026-01-20",
+                    cost=0.5,
+                    tokens_in=10,
+                    tokens_out=5,
+                    created_ms=local_ms(2026, 1, 20),
+                ),
+                usage_record(
+                    id="m_c1",
+                    session_id="ses_c",
+                    day="2026-01-10",
+                    cost=3.0,
+                    tokens_in=7,
+                    tokens_out=3,
+                    created_ms=local_ms(2026, 1, 10),
+                ),
+                usage_record(
+                    id="m_d1",
+                    session_id="ses_dead",
+                    day="2026-01-15",
+                    cost=99.0,
+                    created_ms=local_ms(2026, 1, 15),
+                ),
+            ]
+        )
 
-    def test_totals_exclude_deleted_sessions(self):
-        summary = self.store.cost_summary()
-        self.assertEqual(summary["total_cost"], 5.0)
+    def test_totals_are_scoped_to_one_month_and_exclude_deleted(self):
+        summary = self.store.month_summary("2026-01")
+        self.assertEqual(summary["month"], "2026-01")
+        self.assertEqual(summary["total_cost"], 5.0)  # December usage stays out
         self.assertEqual(summary["total_tokens_in"], 117)
         self.assertEqual(summary["total_tokens_out"], 58)
         self.assertEqual(summary["session_count"], 3)
+        self.assertEqual(summary["earliest_month"], "2025-12")
+
+    def test_sessions_spanning_months_split_across_them(self):
+        december = self.store.month_summary("2025-12")
+        self.assertEqual(december["total_cost"], 7.0)
+        self.assertEqual(december["session_count"], 1)
+        february = self.store.month_summary("2026-02")
+        self.assertEqual(february["total_cost"], 0.0)
+        self.assertEqual(february["session_count"], 0)
+        self.assertEqual(february["by_agent"], [])
+
+    def test_invalid_month_returns_empty_totals(self):
+        for bad in ("2026-13", "20261", "not-a-month", ""):
+            summary = self.store.month_summary(bad)
+            self.assertEqual(summary["total_cost"], 0.0)
+            self.assertEqual(summary["session_count"], 0)
 
     def test_by_agent_groups_and_sorts_by_cost(self):
-        summary = self.store.cost_summary()
+        summary = self.store.month_summary("2026-01")
         self.assertEqual(
             [(row["key"], row["cost"], row["sessions"]) for row in summary["by_agent"]],
             [("plan", 3.0, 1), ("build", 2.0, 2)],
@@ -363,14 +445,14 @@ class TestCostSummary(unittest.TestCase):
         self.assertEqual(summary["by_agent"][0]["label"], "Plan")
 
     def test_by_model_uses_short_labels(self):
-        summary = self.store.cost_summary()
+        summary = self.store.month_summary("2026-01")
         self.assertEqual(
             [(row["label"], row["cost"]) for row in summary["by_model"]],
             [("gpt-6", 3.0), ("glm-5", 2.0)],
         )
 
     def test_by_project_labels_from_directory(self):
-        summary = self.store.cost_summary()
+        summary = self.store.month_summary("2026-01")
         self.assertEqual(
             [(row["key"], row["label"], row["cost"]) for row in summary["by_project"]],
             [("p2", "beta", 3.0), ("p1", "alpha", 2.0)],

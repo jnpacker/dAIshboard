@@ -43,7 +43,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from store import DashboardStore, default_db_path, local_day
+from store import MONTH_RE, DashboardStore, default_db_path, local_day, local_month
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -1243,10 +1243,17 @@ def make_handler(state: State, store: DashboardStore = None):
                 self._send_json(503, {"error": "History storage is not available."})
                 return
             if path == "/api/costs":
-                payload = store.cost_summary()
-                # Daily totals card data: today's usage from message history,
-                # with `complete` telling whether this run's backfill ran.
-                payload["today"] = store.today_usage(now_ms(), since_ms=STARTED_MS)
+                month = (query.get("month") or [""])[0].strip()
+                if month and not MONTH_RE.fullmatch(month):
+                    self._send_json(400, {"error": "month must look like YYYY-MM."})
+                    return
+                now = now_ms()
+                current_month = local_month(now)
+                # Month-scoped totals from message history (see month_summary);
+                # the daily totals card data rides along regardless of month.
+                payload = store.month_summary(month or current_month)
+                payload["current_month"] = current_month
+                payload["today"] = store.today_usage(now, since_ms=STARTED_MS)
                 self._send_json(200, payload)
                 return
 
