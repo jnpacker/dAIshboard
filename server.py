@@ -43,7 +43,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from store import DashboardStore, default_db_path
+from store import DashboardStore, default_db_path, local_day
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -633,6 +633,80 @@ def session_record(sess, active) -> dict:
     }
 
 
+def message_usage_record(session_id: str, msg) -> dict:
+    """Metadata-only usage record for one OpenCode message.
+
+    Messages carry final token counts, cost, and a creation time, so daily
+    totals can be attributed to the day the usage happened. Message and
+    reasoning content is never read or stored.
+    """
+    if not isinstance(msg, dict):
+        return None
+    msg_id = msg.get("id")
+    created = ((msg.get("time") or {}).get("created")) or 0
+    if not msg_id or not created:
+        return None
+    toks = msg.get("tokens") or {}
+    cache = toks.get("cache") or {}
+    return {
+        "id": msg_id,
+        "session_id": session_id,
+        "day": local_day(created),
+        "tokens_in": (toks.get("input") or 0) + (toks.get("reasoning") or 0),
+        "tokens_out": toks.get("output") or 0,
+        "tokens_reasoning": toks.get("reasoning") or 0,
+        "cache_read": cache.get("read") or 0,
+        "cache_write": cache.get("write") or 0,
+        "cost": float(msg.get("cost") or 0.0),
+        "created_ms": created,
+    }
+
+
+def sync_session_usage(
+    dashboard_store,
+    url: str,
+    password: str,
+    session_id: str,
+    page_limit: int = 100,
+    max_pages: int = 40,
+) -> int:
+    """Persist a session's per-message usage metadata, newest pages first.
+
+    Pages are walked (order=desc) until one arrives entirely unchanged, so a
+    steady-state sync costs a single request per session while the first run
+    backfills full history. Returns message rows written; network failures
+    are logged and return what was written so far.
+    """
+    if dashboard_store is None or not session_id:
+        return 0
+    base_endpoint = f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}/message"
+    cursor = ""
+    written = 0
+    try:
+        for _ in range(max_pages):
+            # The cursor token carries the direction itself, so `order` may
+            # only be sent on the first (cursor-less) request.
+            endpoint = f"{base_endpoint}?limit={page_limit}"
+            if cursor:
+                endpoint += "&cursor=" + urllib.parse.quote(cursor, safe="")
+            else:
+                endpoint += "&order=desc"
+            page, cursor = unwrap_page(http_json(endpoint, password, timeout=10))
+            records = [
+                record
+                for record in (message_usage_record(session_id, msg) for msg in page)
+                if record
+            ]
+            changed = dashboard_store.sync_usage_messages(records)
+            written += changed
+            if not page or not cursor or changed == 0:
+                break
+        return written
+    except NETWORK_ERRORS as exc:
+        log(f"usage sync for {session_id} failed: {exc}")
+        return written
+
+
 def build_session_rows(sessions, active, agent_names, limit=MAX_SESSION_ROWS):
     """Merge the session list + active map into display rows (top-level only)."""
     sessions = [s for s in sessions if isinstance(s, dict)]
@@ -687,6 +761,9 @@ class OpenCodeCollector:
         self.state = state
         self.was_connected = None
         self.on_reconnect = on_reconnect  # called when OpenCode comes back
+        # session id -> last observed time.updated; sessions whose timestamp
+        # advances between polls get their message usage refreshed inline
+        self.session_updated = {}
 
     def collect(self) -> None:
         url, password = opencode_auth()
@@ -749,6 +826,17 @@ class OpenCodeCollector:
             self.state.store.upsert_sessions(
                 [session_record(s, active) for s in sessions if isinstance(s, dict)]
             )
+            # Refresh per-message usage for sessions that advanced since the
+            # last poll; first sightings wait for the full sync's backfill.
+            for sess in sessions:
+                if not isinstance(sess, dict):
+                    continue
+                sid = sess.get("id")
+                when = (sess.get("time") or {}).get("updated") or 0
+                previous = self.session_updated.get(sid)
+                self.session_updated[sid] = when
+                if previous is not None and when > previous:
+                    sync_session_usage(self.state.store, url, password, sid)
 
         self.state.update(
             "opencode",
@@ -834,7 +922,17 @@ def full_sync(state: State, url: str, password: str) -> None:
     removed = 0
     if complete:
         removed = store.mark_unseen_deleted({r["id"] for r in records})
-    log(f"session sync: {len(records)} sessions stored, {removed} flagged deleted")
+    usage_rows = 0
+    for sess in sessions:
+        if isinstance(sess, dict) and sess.get("id"):
+            usage_rows += sync_session_usage(store, url, password, sess["id"])
+    # Marks that this dashboard run finished a full usage backfill; the
+    # frontend shows "collecting history" until it sees a fresh marker.
+    store.set_meta("usage_sync_ms", now_ms())
+    log(
+        f"session sync: {len(records)} sessions stored, {removed} flagged deleted, "
+        f"{usage_rows} usage messages"
+    )
     reconcile_pending_forms(state, url, password)
 
 
@@ -1103,7 +1201,11 @@ def make_handler(state: State, store: DashboardStore = None):
                 self._send_json(503, {"error": "History storage is not available."})
                 return
             if path == "/api/costs":
-                self._send_json(200, store.cost_summary())
+                payload = store.cost_summary()
+                # Daily totals card data: today's usage from message history,
+                # with `complete` telling whether this run's backfill ran.
+                payload["today"] = store.today_usage(now_ms(), since_ms=STARTED_MS)
+                self._send_json(200, payload)
                 return
 
             def int_param(name, default):

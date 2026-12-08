@@ -961,6 +961,43 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
   text-overflow: ellipsis;
 }
 
+/* ---------- today's usage ---------- */
+
+/* 7-day cost trend: one mini bar per day, sized against the week's peak;
+ * today's bar stays bright while past days fade. */
+
+.usage-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.usage-row-label {
+  flex: none;
+  color: var(--dim);
+  font-size: 0.7857rem;
+  letter-spacing: 0.08em;
+}
+
+.usage-days {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.usage-day .mini-fill { background: var(--dim); opacity: 0.55; }
+.usage-day.today .mini-fill { background: var(--green); opacity: 1; }
+.usage-day.today .mini-label { color: var(--green); }
+
+.usage-note {
+  margin-top: 8px;
+  color: var(--amber);
+  font-size: 0.7857rem;
+}
+
 /* ---------- footer ---------- */
 
 footer {

@@ -2,19 +2,23 @@
 """SQLite persistence for the Agent & Inference Dashboard.
 
 Stores OpenCode agents and sessions (with cost and token totals in dedicated
-columns so usage can be aggregated with plain SQL) plus the dashboard's
-notification history, so all of it survives restarts.
+columns so usage can be aggregated with plain SQL), per-message usage
+metadata attributed to local calendar days, and the dashboard's notification
+history, so all of it survives restarts.
 
 Standard library only (sqlite3), Python 3.9+.
 """
 
+import datetime
 import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+# Bumped to 2 when usage_messages was added; the schema is additive (CREATE
+# TABLE IF NOT EXISTS), so existing databases pick the new tables up on open.
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -73,6 +77,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_event
     ON notifications(event_id) WHERE event_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_notifications_ts ON notifications(ts_ms);
 CREATE INDEX IF NOT EXISTS idx_notifications_form ON notifications(session_id, form_id);
+
+CREATE TABLE IF NOT EXISTS usage_messages (
+    id               TEXT PRIMARY KEY,
+    session_id       TEXT NOT NULL,
+    day              TEXT NOT NULL,
+    tokens_in        INTEGER NOT NULL DEFAULT 0,
+    tokens_out       INTEGER NOT NULL DEFAULT 0,
+    tokens_reasoning INTEGER NOT NULL DEFAULT 0,
+    cache_read       INTEGER NOT NULL DEFAULT 0,
+    cache_write      INTEGER NOT NULL DEFAULT 0,
+    cost             REAL NOT NULL DEFAULT 0,
+    created_ms       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_messages_day ON usage_messages(day);
+CREATE INDEX IF NOT EXISTS idx_usage_messages_session ON usage_messages(session_id);
 """
 
 SESSION_FIELDS = (
@@ -130,9 +149,55 @@ ON CONFLICT(id) DO UPDATE SET
     deleted          = 0
 """
 
+USAGE_FIELDS = (
+    "id",
+    "session_id",
+    "day",
+    "tokens_in",
+    "tokens_out",
+    "tokens_reasoning",
+    "cache_read",
+    "cache_write",
+    "cost",
+    "created_ms",
+)
+
+USAGE_UPSERT = """
+INSERT INTO usage_messages (
+    id, session_id, day, tokens_in, tokens_out, tokens_reasoning,
+    cache_read, cache_write, cost, created_ms
+) VALUES (
+    :id, :session_id, :day, :tokens_in, :tokens_out, :tokens_reasoning,
+    :cache_read, :cache_write, :cost, :created_ms
+)
+ON CONFLICT(id) DO UPDATE SET
+    session_id       = excluded.session_id,
+    day              = excluded.day,
+    tokens_in        = excluded.tokens_in,
+    tokens_out       = excluded.tokens_out,
+    tokens_reasoning = excluded.tokens_reasoning,
+    cache_read       = excluded.cache_read,
+    cache_write      = excluded.cache_write,
+    cost             = excluded.cost,
+    created_ms       = excluded.created_ms
+"""
+
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def local_day(ms: int) -> str:
+    """Local calendar day ('YYYY-MM-DD') containing the given epoch ms."""
+    return datetime.date.fromtimestamp((ms or 0) / 1000).isoformat()
+
+
+def recent_day_keys(now_ms_value: int, count: int = 7) -> list:
+    """The last `count` local day keys, oldest first, ending today."""
+    today = datetime.date.fromtimestamp((now_ms_value or 0) / 1000)
+    return [
+        (today - datetime.timedelta(days=back)).isoformat() for back in range(count - 1, -1, -1)
+    ]
 
 
 def log(msg: str) -> None:
@@ -400,6 +465,162 @@ class DashboardStore:
             }
         except sqlite3.Error as exc:
             log(f"cost_summary failed: {exc}")
+            return empty
+
+    # ------------------------------------------------------------------
+    # Daily usage (per-message history)
+    # ------------------------------------------------------------------
+
+    def _get_meta(self, key: str):
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value) -> None:
+        try:
+            with self.lock, self._conn:
+                self._conn.execute(
+                    "INSERT INTO meta(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, str(value)),
+                )
+        except sqlite3.Error as exc:
+            log(f"set_meta failed: {exc}")
+
+    def sync_usage_messages(self, records) -> int:
+        """Insert new / refresh changed usage-message rows; return rows written.
+
+        OpenCode reports a message's final tokens and cost only once it has
+        settled, so re-observed rows are compared field by field and rewritten
+        when they grew (streaming convergence). Returns 0 when every record
+        matches what is already stored, which lets callers stop walking
+        upstream pages once they reach already-synced history.
+        """
+        rows = []
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            if not (
+                rec.get("id") and rec.get("session_id") and rec.get("day") and rec.get("created_ms")
+            ):
+                continue
+            rows.append(
+                {
+                    "id": rec["id"],
+                    "session_id": rec["session_id"],
+                    "day": rec["day"],
+                    "tokens_in": int(rec.get("tokens_in") or 0),
+                    "tokens_out": int(rec.get("tokens_out") or 0),
+                    "tokens_reasoning": int(rec.get("tokens_reasoning") or 0),
+                    "cache_read": int(rec.get("cache_read") or 0),
+                    "cache_write": int(rec.get("cache_write") or 0),
+                    "cost": float(rec.get("cost") or 0.0),
+                    "created_ms": int(rec["created_ms"]),
+                }
+            )
+        if not rows:
+            return 0
+        try:
+            with self.lock, self._conn:
+                written = 0
+                for row in rows:
+                    existing = self._conn.execute(
+                        "SELECT * FROM usage_messages WHERE id = ?", (row["id"],)
+                    ).fetchone()
+                    if existing is not None and all(
+                        existing[key] == row[key] for key in row if key != "id"
+                    ):
+                        continue
+                    self._conn.execute(USAGE_UPSERT, row)
+                    written += 1
+                return written
+        except sqlite3.Error as exc:
+            log(f"sync_usage_messages failed: {exc}")
+            return 0
+
+    def today_usage(self, now_value=None, since_ms=None, days_count=7) -> dict:
+        """Today's usage plus a recent-days trend, from message history.
+
+        Usage is attributed to the local calendar day each message was
+        created; sessions deleted upstream are excluded, matching
+        cost_summary(). `since_ms` marks the start of the current dashboard
+        run: `complete` is True only after a full usage backfill finished
+        during this run, so the UI can tell "still collecting history" from
+        settled numbers.
+        """
+        now = now_value if now_value is not None else now_ms()
+        day = local_day(now)
+        days = recent_day_keys(now, days_count)
+        empty = {
+            "day": day,
+            "cost": 0.0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "tokens_reasoning": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "sessions": 0,
+            "messages": 0,
+            "complete": False,
+            "synced_ms": None,
+            "recent_days": [],
+        }
+        try:
+            with self.lock:
+                row = self._conn.execute(
+                    "SELECT COALESCE(SUM(um.cost), 0) AS cost, "
+                    "COALESCE(SUM(um.tokens_in), 0) AS ti, "
+                    "COALESCE(SUM(um.tokens_out), 0) AS t_out, "
+                    "COALESCE(SUM(um.tokens_reasoning), 0) AS tr, "
+                    "COALESCE(SUM(um.cache_read), 0) AS cr, "
+                    "COALESCE(SUM(um.cache_write), 0) AS cw, "
+                    "COUNT(*) AS n, COUNT(DISTINCT um.session_id) AS sessions "
+                    "FROM usage_messages um "
+                    "LEFT JOIN sessions s ON s.id = um.session_id "
+                    "WHERE um.day = ? AND COALESCE(s.deleted, 0) = 0",
+                    (day,),
+                ).fetchone()
+                placeholders = ",".join("?" * len(days))
+                recent = {
+                    found["day"]: found
+                    for found in self._conn.execute(
+                        "SELECT um.day AS day, COALESCE(SUM(um.cost), 0) AS cost, "
+                        "COALESCE(SUM(um.tokens_in), 0) AS ti, "
+                        "COALESCE(SUM(um.tokens_out), 0) AS t_out, "
+                        "COUNT(DISTINCT um.session_id) AS sessions "
+                        "FROM usage_messages um "
+                        "LEFT JOIN sessions s ON s.id = um.session_id "
+                        f"WHERE um.day IN ({placeholders}) "  # noqa: S608
+                        "AND COALESCE(s.deleted, 0) = 0 GROUP BY um.day",
+                        days,
+                    )
+                }
+                synced = self._get_meta("usage_sync_ms")
+            complete = bool(synced is not None and (since_ms is None or int(synced) >= since_ms))
+            return {
+                "day": day,
+                "cost": round(row["cost"], 6),
+                "tokens_in": row["ti"],
+                "tokens_out": row["t_out"],
+                "tokens_reasoning": row["tr"],
+                "cache_read": row["cr"],
+                "cache_write": row["cw"],
+                "sessions": row["sessions"],
+                "messages": row["n"],
+                "complete": complete,
+                "synced_ms": int(synced) if synced is not None else None,
+                "recent_days": [
+                    {
+                        "day": key,
+                        "cost": round(recent[key]["cost"], 6) if key in recent else 0.0,
+                        "tokens_in": recent[key]["ti"] if key in recent else 0,
+                        "tokens_out": recent[key]["t_out"] if key in recent else 0,
+                        "sessions": recent[key]["sessions"] if key in recent else 0,
+                    }
+                    for key in days
+                ],
+            }
+        except sqlite3.Error as exc:
+            log(f"today_usage failed: {exc}")
             return empty
 
     # ------------------------------------------------------------------

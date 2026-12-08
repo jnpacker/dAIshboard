@@ -18,13 +18,23 @@ A local, dependency-free dashboard that shows, in one page:
   (subagent children and archived sessions included) with cost and token
   totals in dedicated columns, cost totals grouped by agent, model, and
   project, and browsable session and notification history
+- **Today's usage** — a collapsible daily-totals card at the top of the page:
+  cost, tokens in/out, and context-cache traffic for the local day, the
+  number of sessions active today, and a 7-day cost trend with today's bar
+  highlighted. Totals are built from per-message usage metadata synced from
+  OpenCode and attributed to the local calendar day each message was
+  created, so they include usage from earlier today before the dashboard
+  started (message content is never read or stored). While the current
+  run's history backfill is still in progress the card says so, since
+  today's numbers may be incomplete until it finishes.
 
-The **Hardware** and **llama.cpp** cards are collapsible: click anywhere on a
-card to switch between the full view and a single-line summary of small bar
-graphs (CPU, RAM, and per-GPU utilization and VRAM; status, model, slots,
-context, and output rate). A collapsed card is one compact row — title,
-metric bars, and the always right-aligned chevron, with no divider beneath
-it — and the metric line wraps only on narrow screens. Both cards open
+The **Today's usage**, **Hardware**, and **llama.cpp** cards are collapsible:
+click anywhere on a card to switch between the full view and a single-line
+summary of small bar graphs (today's cost against the week's high plus tokens
+and session counts; CPU, RAM, and per-GPU utilization and VRAM; status,
+model, slots, context, and output rate). A collapsed card is one compact row
+— title, metric bars, and the always right-aligned chevron, with no divider
+beneath it — and the metric line wraps only on narrow screens. All cards open
 expanded the first time the page loads after a dashboard restart, and each
 card's choice is remembered across page refreshes for as long as the
 dashboard keeps running.
@@ -126,7 +136,8 @@ and probes the static assets and JSON endpoints.
 The test suite covers parsing helpers, notification and form lifecycle,
 session row building, both collectors and the form proxy against fake
 loopback HTTP services, SQLite persistence and restart survival, the
-paginated session sync, the history and cost endpoints, and the dashboard's
+paginated session sync, daily usage aggregation and its incremental message
+sync, the history and cost endpoints, and the dashboard's
 own HTTP server. The JavaScript
 syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
@@ -173,6 +184,15 @@ so switching between worktrees keeps one shared history.
   questions keep their status across restarts and
   are reconciled after reconnects: forms settled elsewhere are marked
   answered/cancelled, and forms that no longer exist are marked closed.
+- **Daily usage** — per-message usage metadata (id, session, creation time,
+  tokens, cost) is stored in its own table and attributed to local calendar
+  days. It is backfilled for every session on startup and re-synced on
+  OpenCode reconnects and every `DASH_SYNC_INTERVAL` seconds; between full
+  syncs, each poll refreshes the messages of sessions that advanced, so the
+  Today's usage card tracks live work. Syncs stop at the first upstream page
+  that is already known and unchanged, which keeps the steady state at one
+  small request per session. Sessions deleted upstream are excluded from
+  daily totals, matching the all-time panel.
 - **Privacy** — only metadata is stored (titles, agents, models, tokens,
   costs); message and reasoning content never enters the database.
 
@@ -180,7 +200,7 @@ so switching between worktrees keeps one shared history.
 
 | Source        | Endpoints / files                                                     |
 | ------------- | --------------------------------------------------------------------- |
-| OpenCode      | `GET /api/info`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/permission/request`, per-session form routes, SSE `/api/event` |
+| OpenCode      | `GET /api/info`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/permission/request`, `/api/session/{id}/message` (paginated, usage metadata only), per-session form routes, SSE `/api/event` |
 | llama.cpp     | `GET /health`, `GET /slots`, `GET /props` (no `--metrics` needed)     |
 | CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
 | GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
@@ -191,9 +211,9 @@ collectors gathered), server-side OpenCode form routes:
 `POST /api/opencode/session/{sessionID}/form/{formID}/reply`, and read-only
 views over the persistent history:
 `GET /api/history/sessions?limit&offset&status&agent&model&project&q`,
-`GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`.
-The server attaches the local OpenCode credentials to the upstream form
-requests.
+`GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`
+(all-time totals plus a `today` section for the daily card). The server
+attaches the local OpenCode credentials to the upstream form requests.
 
 ## Notes & limitations
 
@@ -203,6 +223,12 @@ requests.
   running cost total per session; per-agent and per-model totals reflect
   each session's current assignment rather than a historical audit trail of
   model switches within a session.
+- **Daily totals come from message metadata.** Usage is attributed to the day
+  a message was created, so a message that was still streaming when it was
+  last observed settles at the next sync (a few seconds while its session is
+  active, otherwise the next full sync). Usage from sessions OpenCode pruned
+  before the dashboard ever saw them cannot be recovered, and the card flags
+  itself as incomplete until the current run's history backfill finishes.
 - **OpenCode's event stream is volatile.** Notifications that fire while the
   dashboard (or OpenCode) is down may not be recoverable; question status is
   reconciled from the forms themselves after reconnects.

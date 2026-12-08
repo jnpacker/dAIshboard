@@ -1225,11 +1225,12 @@ async function toggleSoundPreference(category) {
  * across refreshes, keyed to the server run id from /api/summary. */
 
 const COLLAPSIBLE_CARDS = [
+  { key: "today", card: "card-today", toggle: "today-toggle", body: "today-body", summary: "today-summary" },
   { key: "hw", card: "card-hw", toggle: "hw-toggle", body: "hw-body", summary: "hw-summary" },
   { key: "llm", card: "card-llm", toggle: "llm-toggle", body: "llm-body", summary: "llm-summary" },
 ];
 
-const cardState = { run: null, hw: true, llm: true };
+const cardState = { run: null, today: true, hw: true, llm: true };
 
 function saveCardState() {
   try {
@@ -1248,6 +1249,7 @@ function loadCardState() {
   }
   if (!saved || typeof saved !== "object") return;
   if (saved.run != null) cardState.run = saved.run;
+  if (typeof saved.today === "boolean") cardState.today = saved.today;
   if (typeof saved.hw === "boolean") cardState.hw = saved.hw;
   if (typeof saved.llm === "boolean") cardState.llm = saved.llm;
 }
@@ -1284,6 +1286,7 @@ function syncCardRun(summary) {
   const run = summary && summary.server && summary.server.started_ms;
   if (run == null || cardState.run === run) return;
   cardState.run = run;
+  cardState.today = true;
   cardState.hw = true;
   cardState.llm = true;
   saveCardState();
@@ -1423,7 +1426,85 @@ function costBreakdown(title, rows) {
     </div>`;
 }
 
+/* ---------- today's usage (daily totals card) ---------- */
+
+/* Daily totals come from /api/costs' `today` section: per-message usage
+ * metadata synced from OpenCode and attributed to local calendar days, so
+ * the numbers include usage from earlier today before the dashboard began
+ * observing (as long as the sessions still exist upstream). */
+
+const dayLabel = (iso) => {
+  const parsed = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(parsed.getTime())
+    ? iso
+    : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][parsed.getDay()];
+};
+
+const weekPeakCost = (today) =>
+  Math.max(
+    0,
+    ...((today && today.recent_days) || []).map((d) => Number(d.cost) || 0),
+  );
+
+function todaySummaryHtml(today) {
+  if (!today) return miniText("usage unavailable");
+  const peak = weekPeakCost(today);
+  const cost = Number(today.cost) || 0;
+  const pct = peak > 0 ? (100 * cost) / peak : null;
+  const parts = [
+    miniStat(fmtCost(cost), pct, `today · 7-day high ${fmtCost(peak)}`),
+    miniText(`${fmtTok(today.tokens_in)} in`),
+    miniText(`${fmtTok(today.tokens_out)} out`),
+    miniText(`${today.sessions} session${today.sessions === 1 ? "" : "s"}`),
+  ];
+  if (!today.complete) parts.push(miniText("syncing history…"));
+  return parts.join("");
+}
+
+function renderToday(today) {
+  $("today-summary").innerHTML = todaySummaryHtml(today);
+  const el = $("today");
+  if (!today) {
+    el.innerHTML = `<div class="offline">Usage history unavailable.</div>`;
+    return;
+  }
+  const peak = weekPeakCost(today);
+  const spark = (today.recent_days || [])
+    .map((d) => {
+      const cost = Number(d.cost) || 0;
+      const pct = peak > 0 ? (100 * cost) / peak : 0;
+      const title =
+        `${d.day} · ${fmtCost(cost)} · ${fmtTok(d.tokens_in)} in · ` +
+        `${fmtTok(d.tokens_out)} out · ${d.sessions} session${d.sessions === 1 ? "" : "s"}`;
+      return (
+        `<span class="usage-day${d.day === today.day ? " today" : ""}" title="${esc(title)}">` +
+        `${miniStat(dayLabel(d.day), pct)}</span>`
+      );
+    })
+    .join("");
+  const stat = (k, v, sub) => `
+    <div class="stat">
+      <div class="k">${esc(k)}</div>
+      <div class="v" title="${esc(v)}">${esc(v)}</div>
+      ${sub ? `<div class="sub" title="${esc(sub)}">${esc(sub)}</div>` : ""}
+    </div>`;
+  const sessions = today.sessions || 0;
+  el.innerHTML = `
+    <div class="llm-grid">
+      ${stat("Cost", fmtCost(today.cost), `today · ${sessions} session${sessions === 1 ? "" : "s"} active`)}
+      ${stat("Tokens in", fmtTok(today.tokens_in), `incl. ${fmtTok(today.tokens_reasoning)} reasoning`)}
+      ${stat("Tokens out", fmtTok(today.tokens_out), "generated today")}
+      ${stat("Context", fmtTok(today.cache_read), `cache read · ${fmtTok(today.cache_write)} write`)}
+    </div>
+    <div class="usage-row">
+      <span class="usage-row-label">Last 7 days</span>
+      <span class="usage-days">${spark}</span>
+    </div>
+    ${today.complete ? "" : `<div class="usage-note">collecting message history — today's numbers may be incomplete</div>`}`;
+}
+
 function renderCosts(summary) {
+  renderToday(summary && typeof summary === "object" ? summary.today : null);
   const el = $("costs");
   if (!summary || typeof summary !== "object") {
     el.innerHTML = `<div class="offline">Cost history unavailable.</div>`;
@@ -1458,6 +1539,7 @@ async function fetchCosts() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     renderCosts(await response.json());
   } catch (err) {
+    renderToday(null);
     $("costs").innerHTML = `<div class="offline">Cost history unavailable.</div>`;
     $("cost-sessions").textContent = "";
   }
