@@ -1256,6 +1256,15 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("!questionSoundEnabled || !questionSoundAllowed", body)
         self.assertIn("if (!completionSoundEnabled) return", body)
         self.assertIn("notification.onclick = () => window.focus()", body)
+        self.assertIn("NOTIFICATION_DISPLAY_MS = 30 * 1000", body)
+        self.assertIn("function showDesktopNotification", body)
+        self.assertIn("requireInteraction: true", body)
+        self.assertIn(
+            "window.setTimeout(() => notification.close(), NOTIFICATION_DISPLAY_MS)", body
+        )
+        self.assertIn('showDesktopNotification("Session complete"', body)
+        self.assertIn('showDesktopNotification("OpenCode needs you"', body)
+        self.assertIn("new Notification(title, { ...options, requireInteraction: true })", body)
         self.assertIn("getSoundBlockReason", body)
         self.assertIn('"Blocked"', body)
         self.assertIn('button.classList.toggle("is-blocked", blocked)', body)
