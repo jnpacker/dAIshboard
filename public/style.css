@@ -354,12 +354,34 @@ li.idle .status { color: var(--dim); }
 .model { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ago { margin-left: auto; color: var(--dim); flex: none; }
 
-.title {
+.session-title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
   margin: 2px 0 0 16px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.session-open-link {
+  flex: none;
+  color: var(--green);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.session-open-link:hover,
+.session-open-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .sess-meta {

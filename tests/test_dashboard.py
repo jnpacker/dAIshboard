@@ -318,6 +318,36 @@ class TestSessionRows(unittest.TestCase):
         self.assertEqual(rows[0]["id"], "ses_done")
 
 
+class TestOpenCodeSessionUrl(unittest.TestCase):
+    def test_builds_native_session_url(self):
+        url = server.opencode_session_url(
+            "http://127.0.0.1:49374/",
+            "ses_da9756a29ffexV7l6P5cNkh6V3",
+        )
+        self.assertEqual(
+            url,
+            "http://127.0.0.1:49374/server/"
+            "aHR0cDovLzEyNy4wLjAuMTo0OTM3NA/session/"
+            "ses_da9756a29ffexV7l6P5cNkh6V3",
+        )
+
+    def test_encodes_server_and_session_as_single_path_segments(self):
+        server_url = "https://example.test:8443/a path/π"
+        session_id = "ses/a+b?c"
+        url = server.opencode_session_url(server_url, session_id)
+        parsed_url = urllib.parse.urlsplit(url)
+        self.assertEqual(parsed_url.netloc, "example.test:8443")
+        parts = parsed_url.path.split("/")
+        encoded_server = urllib.parse.unquote(parts[-3])
+        padded_server = encoded_server + "=" * (-len(encoded_server) % 4)
+        self.assertEqual(base64.b64decode(padded_server).decode(), server_url)
+        self.assertEqual(urllib.parse.unquote(parts[-1]), session_id)
+
+    def test_rejects_non_http_server_urls_and_missing_session_ids(self):
+        self.assertEqual(server.opencode_session_url("javascript:alert(1)", "ses_x"), "")
+        self.assertEqual(server.opencode_session_url("http://localhost:49374", ""), "")
+
+
 # --------------------------------------------------------------------------
 # Notification pipeline tests
 # --------------------------------------------------------------------------
@@ -657,6 +687,12 @@ class TestOpenCodeCollector(ServiceTestCase):
         self.assertEqual(by_id["ses_done"]["status"], "completed")
         self.assertNotIn("ses_child", by_id)
         self.assertEqual(oc["agents"]["build"], "Build")
+        self.assertEqual(
+            by_id["ses_work"]["open_url"],
+            f"{self.base_url}/server/"
+            f"{base64.b64encode(self.base_url.encode()).decode().rstrip('=')}"
+            "/session/ses_work",
+        )
 
     def test_collect_service_gone(self):
         state = server.State()
@@ -880,6 +916,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("role", body)
         self.assertNotIn("question-link", body)
         self.assertNotIn("question-choices", body)
+        self.assertIn('class="session-open-link"', body)
+        self.assertIn('target="_blank" rel="noopener noreferrer"', body)
+        self.assertIn("Open in OpenCode", body)
         status, body, ctype = self.get("/style.css")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/css"))

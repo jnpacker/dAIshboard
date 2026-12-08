@@ -197,6 +197,9 @@ function renderSessions(oc) {
         s.cost ? "$" + s.cost.toFixed(2) : "",
         s.directory ? s.directory : "",
       ].filter(Boolean);
+      const openLink = s.open_url
+        ? `<a class="session-open-link" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">Open in OpenCode ↗</a>`
+        : "";
       return `
         <li class="${status}">
           <div class="line1">
@@ -206,7 +209,10 @@ function renderSessions(oc) {
             <span class="model">${esc(s.model || "")}</span>
             <span class="ago">${ago(s.updated)}</span>
           </div>
-          <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
+          <div class="session-title-line">
+            <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
+            ${openLink}
+          </div>
           <div class="sess-meta">${bits.map(esc).join(" · ")}</div>
         </li>`;
     })
