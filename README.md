@@ -33,6 +33,24 @@ python3 server.py
 # open http://127.0.0.1:7860
 ```
 
+To install and start the dashboard as a user-level systemd service:
+
+```sh
+make install
+systemctl --user status llamacpp-dashboard.service
+```
+
+`make install` installs the service unit from the directory where `make` is
+run, reloads systemd, enables and starts the service, and updates the standard
+`llstart` alias to start the dashboard with llama.cpp. If you run it from a
+different checkout or worktree later, it rewrites the unit to use that
+directory. Reload your shell with `source ~/.bashrc` to use the updated alias.
+
+Control the service with `make start`, `make stop`, `make restart`, and
+`make status`. Remove it with `make uninstall`; this stops and disables the
+service, removes the unit, reloads systemd, and restores `llstart` to start
+only llama.cpp.
+
 Python 3.9+ standard library only; no packages to install.
 
 ## Verification

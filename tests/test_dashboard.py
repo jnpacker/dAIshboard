@@ -11,12 +11,17 @@ Run from the project root:
 
 import base64
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import ClassVar
 
 import server
@@ -826,6 +831,75 @@ class TestDashboardServer(unittest.TestCase):
     def test_no_store_cache_header(self):
         with urllib.request.urlopen(self.base + "/api/summary", timeout=5) as resp:
             self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+
+    def test_systemd_targets_install_at_invocation_directory(self):
+        repo = Path(server.BASE_DIR)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            alternate_repo = temp / "alternate-checkout"
+            alternate_repo.mkdir()
+            shutil.copy2(repo / "Makefile", alternate_repo / "Makefile")
+            shutil.copytree(repo / "systemd", alternate_repo / "systemd")
+            (alternate_repo / "scripts").mkdir()
+            shutil.copy2(repo / "scripts" / "llstart_alias.py", alternate_repo / "scripts")
+
+            unit_dir = temp / "systemd-user"
+            log_path = temp / "systemctl.log"
+            fake_systemctl = temp / "systemctl"
+            bashrc = temp / ".bashrc"
+            old_alias = "alias llstart='systemctl --user start llama-cpp-wsl.service'"
+            new_alias = (
+                "alias llstart='systemctl --user start "
+                "llama-cpp-wsl.service llamacpp-dashboard.service'"
+            )
+            bashrc.write_text(f"# unrelated setting\n{old_alias}\n", encoding="utf-8")
+            fake_systemctl.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log_path}'\n",
+                encoding="utf-8",
+            )
+            fake_systemctl.chmod(0o755)
+            make_executable = shutil.which("make")
+            self.assertIsNotNone(make_executable)
+
+            def run_make(cwd, target):
+                subprocess.run(  # noqa: S603 - invokes the repository's fixed Makefile
+                    [
+                        make_executable,
+                        target,
+                        f"SYSTEMD_USER_DIR={unit_dir}",
+                        f"BASHRC={bashrc}",
+                        f"SYSTEMCTL={fake_systemctl}",
+                    ],
+                    cwd=cwd,
+                    env=os.environ.copy(),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            unit_path = unit_dir / "llamacpp-dashboard.service"
+            run_make(repo, "install")
+            unit = unit_path.read_text(encoding="utf-8")
+            self.assertIn(f"WorkingDirectory={repo}", unit)
+            self.assertIn(f"ExecStart=/usr/bin/python3 {repo}/server.py", unit)
+            self.assertIn(new_alias, bashrc.read_text(encoding="utf-8"))
+
+            run_make(alternate_repo, "install")
+            unit = unit_path.read_text(encoding="utf-8")
+            self.assertIn(f"WorkingDirectory={alternate_repo}", unit)
+            self.assertIn(f"ExecStart=/usr/bin/python3 {alternate_repo}/server.py", unit)
+
+            for target in ("start", "stop", "restart", "status"):
+                run_make(alternate_repo, target)
+            calls = log_path.read_text(encoding="utf-8")
+            for operation in ("start", "stop", "restart", "status"):
+                self.assertIn(f"--user {operation} llamacpp-dashboard.service", calls)
+
+            run_make(alternate_repo, "uninstall")
+            self.assertFalse(unit_path.exists())
+            self.assertIn("--user disable --now llamacpp-dashboard.service", log_path.read_text())
+            self.assertIn(old_alias, bashrc.read_text(encoding="utf-8"))
+            self.assertIn("# unrelated setting", bashrc.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
