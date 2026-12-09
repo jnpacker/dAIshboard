@@ -135,6 +135,57 @@ python3 server.py
 # open http://127.0.0.1:7860
 ```
 
+Plain HTTP is the default; HTTPS is opt-in (next section).
+
+## HTTPS (opt-in)
+
+To serve `https://localhost:7860` instead of plain HTTP, set both
+`DASH_TLS_CERT` and `DASH_TLS_KEY` (paths may start with `~`):
+
+```sh
+export DASH_TLS_CERT=~/.local/share/llamacpp-dashboard/certs/localhost.pem
+export DASH_TLS_KEY=~/.local/share/llamacpp-dashboard/certs/localhost-key.pem
+python3 server.py
+# open https://localhost:7860
+```
+
+The easiest locally trusted certificate comes from
+[mkcert](https://github.com/FiloSottile/mkcert):
+
+```sh
+mkcert -install            # one-time: add the local CA to your trust stores
+mkdir -p ~/.local/share/llamacpp-dashboard/certs
+cd ~/.local/share/llamacpp-dashboard/certs
+mkcert localhost 127.0.0.1 ::1
+# writes localhost+2.pem and localhost+2-key.pem
+```
+
+Both variables must be set together. When only one is set, or the files are
+missing or unreadable, the server refuses to start and prints the reason — it
+never silently falls back to plain HTTP. When neither is set, everything works
+exactly as before: llstart and a plain `python3 server.py` are unaffected, and
+a shell that exports the two variables carries them into llstart too. A TLS
+listener serves the same port the HTTP one would — there is no dual-stack
+listener and no redirect.
+
+For the installed systemd user service (which does not read your shell
+environment), put the variables in `~/.config/llamacpp-dashboard/env` and
+reinstall:
+
+```sh
+mkdir -p ~/.config/llamacpp-dashboard
+cat > ~/.config/llamacpp-dashboard/env <<EOF
+DASH_TLS_CERT=$HOME/.local/share/llamacpp-dashboard/certs/localhost+2.pem
+DASH_TLS_KEY=$HOME/.local/share/llamacpp-dashboard/certs/localhost+2-key.pem
+EOF
+make install
+systemctl --user restart llamacpp-dashboard
+```
+
+The unit reads that file through `EnvironmentFile`; a missing file means plain
+HTTP, as before. Certificates live outside the checkout, like the SQLite
+database, so they are never committed.
+
 To install and start the dashboard as a user-level systemd service:
 
 ```sh
@@ -176,8 +227,9 @@ The test suite covers parsing helpers, notification and form lifecycle,
 session row building, both collectors and the form proxy against fake
 loopback HTTP services, SQLite persistence and restart survival, the
 paginated session sync, daily usage aggregation and its incremental message
-sync, the history and cost endpoints, and the dashboard's
-own HTTP server. The JavaScript
+sync, the history and cost endpoints, the dashboard's own HTTP server, and
+the opt-in HTTPS mode (TLS startup, an end-to-end request, and the fail-fast
+configuration errors). The JavaScript
 syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
 
@@ -185,8 +237,10 @@ once: `make setup` (installs to the user site — no Node required).
 
 | Variable                | Default                          | Meaning                          |
 | ----------------------- | -------------------------------- | -------------------------------- |
-| `DASH_PORT`             | `7860`                           | Dashboard HTTP port              |
+| `DASH_PORT`             | `7860`                           | Dashboard port                   |
 | `DASH_HOST`             | `127.0.0.1`                      | Bind address                     |
+| `DASH_TLS_CERT`         | _(unset)_                        | HTTPS certificate path           |
+| `DASH_TLS_KEY`          | _(unset)_                        | HTTPS private key path           |
 | `DASH_POLL`             | `2`                              | Collector poll interval (seconds)|
 | `DASH_SYNC_INTERVAL`    | `1800`                           | Full session sync interval (seconds) |
 | `DASH_DB`               | `~/.local/state/llamacpp-dashboard/dashboard.db` | SQLite history database |
@@ -198,7 +252,9 @@ once: `make setup` (installs to the user site — no Node required).
 The OpenCode service URL and password are read from the local service
 registration file (`opencode service status` shows the URL); the
 `OPENCODE_*` variables override that when the dashboard runs on another
-machine.
+machine. Set `DASH_TLS_CERT` and `DASH_TLS_KEY` together to enable HTTPS —
+see [HTTPS](#https-opt-in); the TLS listener replaces the HTTP one on the
+same port.
 
 ## Persistence
 
@@ -282,5 +338,8 @@ attaches the local OpenCode credentials to the upstream form requests.
   `nvidia-smi`. Intel GPUs (including Intel Arc) are not currently monitored.
 - Token rates are computed by diffing `/slots` counters between polls
   (smoothed); enabling `--metrics` on `llama-server` is not required.
+- **HTTPS is encryption only.** The optional TLS listener encrypts traffic;
+  it does not authenticate users, so keep the loopback bind unless another
+  layer controls access.
 - Everything stays on localhost; the server binds `127.0.0.1` by
   default.

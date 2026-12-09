@@ -9,6 +9,10 @@ Type=simple
 ExecStart=/usr/bin/python3 @APP_DIR@/server.py
 WorkingDirectory=@APP_DIR@
 Environment=HOME=%h
+# Optional HTTPS: create ~/.config/llamacpp-dashboard/env with
+# DASH_TLS_CERT and DASH_TLS_KEY to serve the dashboard over TLS.
+# The "-" prefix keeps the service working when the file does not exist.
+EnvironmentFile=-%h/.config/llamacpp-dashboard/env
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=10

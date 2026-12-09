@@ -16,7 +16,9 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -2419,6 +2421,7 @@ class TestDashboardServer(unittest.TestCase):
             unit = unit_path.read_text(encoding="utf-8")
             self.assertIn(f"WorkingDirectory={repo}", unit)
             self.assertIn(f"ExecStart=/usr/bin/python3 {repo}/server.py", unit)
+            self.assertIn("EnvironmentFile=-%h/.config/llamacpp-dashboard/env", unit)
             self.assertIn(new_alias, bashrc.read_text(encoding="utf-8"))
 
             run_make(alternate_repo, "install")
@@ -2437,6 +2440,103 @@ class TestDashboardServer(unittest.TestCase):
             self.assertIn("--user disable --now llamacpp-dashboard.service", log_path.read_text())
             self.assertIn(old_alias, bashrc.read_text(encoding="utf-8"))
             self.assertIn("# unrelated setting", bashrc.read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------------
+# Opt-in HTTPS (TLS) tests
+# --------------------------------------------------------------------------
+
+
+class TestHttps(unittest.TestCase):
+    """Opt-in HTTPS: context loading, fail-fast on bad configuration, and a
+    real TLS request against the dashboard server.
+
+    The fixtures are a throwaway self-signed pair (CN=localhost, SANs for
+    localhost/127.0.0.1/::1, valid to 2036) checked into tests/fixtures; the
+    server never checks expiry and the test client does not verify it, so the
+    fixtures keep working indefinitely.
+    """
+
+    FIXTURES = Path(__file__).resolve().parent / "fixtures"
+    CERT = FIXTURES / "tls_cert.pem"
+    KEY = FIXTURES / "tls_key.pem"
+
+    def test_plain_http_when_unset(self):
+        # Neither variable set (or whitespace only) means plain HTTP, the default.
+        self.assertIsNone(server.load_tls_context({}))
+        self.assertIsNone(server.load_tls_context({"DASH_TLS_CERT": ""}))
+        self.assertIsNone(server.load_tls_context({"DASH_TLS_CERT": "   ", "DASH_TLS_KEY": "  "}))
+
+    def test_both_variables_required(self):
+        with self.assertRaises(server.TlsConfigError) as ctx:
+            server.load_tls_context({"DASH_TLS_CERT": str(self.CERT)})
+        self.assertIn("DASH_TLS_KEY", str(ctx.exception))
+        with self.assertRaises(server.TlsConfigError) as ctx:
+            server.load_tls_context({"DASH_TLS_KEY": str(self.KEY)})
+        self.assertIn("DASH_TLS_CERT", str(ctx.exception))
+
+    def test_missing_file_fails_fast(self):
+        with self.assertRaises(server.TlsConfigError) as ctx:
+            server.load_tls_context(
+                {"DASH_TLS_CERT": str(self.FIXTURES / "missing.pem"), "DASH_TLS_KEY": str(self.KEY)}
+            )
+        self.assertIn("does not exist", str(ctx.exception))
+
+    def test_unparsable_key_fails_fast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.pem"
+            bad.write_text("not a PEM file", encoding="utf-8")
+            with self.assertRaises(server.TlsConfigError):
+                server.load_tls_context({"DASH_TLS_CERT": str(bad), "DASH_TLS_KEY": str(bad)})
+
+    def test_main_refuses_to_start_without_falling_back(self):
+        # A broken TLS configuration must abort startup with a clear message
+        # (exit 2) — never silently serve plain HTTP.
+        env = dict(
+            os.environ,
+            DASH_TLS_CERT=str(self.FIXTURES / "missing.pem"),
+            DASH_TLS_KEY=str(self.FIXTURES / "missing-key.pem"),
+        )
+        proc = subprocess.run(  # noqa: S603 — fixed argv: this checkout's server.py
+            [sys.executable, str(Path(server.__file__).resolve())],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("TLS certificate does not exist", proc.stdout + proc.stderr)
+
+    def test_https_end_to_end(self):
+        context = server.load_tls_context(
+            {"DASH_TLS_CERT": str(self.CERT), "DASH_TLS_KEY": str(self.KEY)}
+        )
+        self.assertIsNotNone(context)
+        httpd = server.make_server(
+            "127.0.0.1", 0, server.make_handler(server.State()), tls_context=context
+        )
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Fixture cert is self-signed: verify encryption, not identity.
+            client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            client.check_hostname = False
+            client.verify_mode = ssl.CERT_NONE
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=client))
+            with opener.open(f"https://127.0.0.1:{port}/api/summary", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.loads(resp.read())
+            for key in ("hardware", "llamacpp", "opencode", "notifications", "server"):
+                self.assertIn(key, payload)
+            # The TLS listener replaces the HTTP one: plain HTTP must not work.
+            with self.assertRaises(OSError):
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/summary", timeout=5)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":

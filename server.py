@@ -13,6 +13,8 @@ Run:
 Configuration (environment variables):
     DASH_PORT               dashboard port             (default 7860)
     DASH_HOST               bind address               (default 127.0.0.1)
+    DASH_TLS_CERT           TLS certificate path       (HTTPS when set, with DASH_TLS_KEY)
+    DASH_TLS_KEY            TLS private key path       (HTTPS when set, with DASH_TLS_CERT)
     DASH_POLL               poll interval, seconds     (default 2)
     DASH_SYNC_INTERVAL      full session sync interval (default 1800)
     DASH_DB                 SQLite database path
@@ -33,6 +35,7 @@ import math
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import threading
 import time
@@ -1349,6 +1352,61 @@ def make_handler(state: State, store: DashboardStore = None):
 
 
 # --------------------------------------------------------------------------
+# HTTPS (opt-in)
+# --------------------------------------------------------------------------
+
+
+class TlsConfigError(RuntimeError):
+    """HTTPS was requested but cannot be set up; never serve plain HTTP instead."""
+
+
+def load_tls_context(env=None):
+    """Build an ssl.SSLContext for the dashboard from DASH_TLS_CERT/DASH_TLS_KEY.
+
+    Reads the two variables from env (defaults to os.environ). Empty or
+    whitespace-only values count as unset. Returns None when neither is set —
+    plain HTTP, the default. Raises TlsConfigError when HTTPS is requested but
+    misconfigured, so startup can fail with a clear message instead of quietly
+    serving unencrypted traffic.
+    """
+    if env is None:
+        env = os.environ
+    cert = env.get("DASH_TLS_CERT", "").strip()
+    key = env.get("DASH_TLS_KEY", "").strip()
+    if not cert and not key:
+        return None
+    if not cert or not key:
+        missing = "DASH_TLS_CERT" if not cert else "DASH_TLS_KEY"
+        raise TlsConfigError(f"HTTPS needs both DASH_TLS_CERT and DASH_TLS_KEY; {missing} is unset")
+    cert_path = Path(os.path.expanduser(cert))
+    key_path = Path(os.path.expanduser(key))
+    for label, path in (("certificate", cert_path), ("key", key_path)):
+        if not path.is_file():
+            raise TlsConfigError(f"TLS {label} does not exist: {path}")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        context.load_cert_chain(cert_path, key_path)
+    except (ssl.SSLError, OSError) as exc:
+        raise TlsConfigError(
+            f"cannot load TLS certificate/key ({cert_path}, {key_path}): {exc}"
+        ) from exc
+    return context
+
+
+def make_server(host, port, handler, tls_context=None):
+    """Build the dashboard's ThreadingHTTPServer, TLS-wrapped when a context is given.
+
+    Wrapping the listening socket is the standard-library pattern: accepted
+    connections are TLS server-side sockets, so every endpoint the handler
+    serves — page assets, JSON API, and the OpenCode form proxy — is encrypted.
+    """
+    httpd = ThreadingHTTPServer((host, port), handler)
+    if tls_context is not None:
+        httpd.socket = tls_context.wrap_socket(httpd.socket, server_side=True)
+    return httpd
+
+
+# --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
 
@@ -1366,6 +1424,13 @@ def run_loop(interval: float, fn) -> None:
 
 
 def main() -> None:
+    try:
+        tls_context = load_tls_context()
+    except TlsConfigError as exc:
+        log(f"error: {exc}")
+        raise SystemExit(2) from None
+    scheme = "https" if tls_context is not None else "http"
+
     store = DashboardStore(DB_PATH)
     state = State(store)
     state.notify("system", "Dashboard started", f"llama.cpp: {LLAMA_URL}")
@@ -1387,8 +1452,8 @@ def main() -> None:
     for thread in threads:
         thread.start()
 
-    server = ThreadingHTTPServer((DASH_HOST, DASH_PORT), make_handler(state, store))
-    log(f"serving http://{DASH_HOST}:{DASH_PORT}  (llama.cpp: {LLAMA_URL})")
+    server = make_server(DASH_HOST, DASH_PORT, make_handler(state, store), tls_context=tls_context)
+    log(f"serving {scheme}://{DASH_HOST}:{DASH_PORT}  (llama.cpp: {LLAMA_URL})")
     log(f"history database: {DB_PATH}")
     try:
         server.serve_forever()
