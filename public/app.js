@@ -1673,13 +1673,13 @@ function renderToday(today, month) {
       ${sub ? `<div class="sub" title="${esc(sub)}">${esc(sub)}</div>` : ""}
     </div>`;
   const sessions = today.sessions || 0;
-  const month = today.month;
-  const monthHtml = month
+  const monthToDate = today.month;
+  const monthHtml = monthToDate
     ? `<span class="usage-month" title="${esc(
-        `month to date · ${fmtCost(month.cost)} · ${month.sessions} session` +
-        `${month.sessions === 1 ? "" : "s"} · ${fmtTok(month.tokens_in)} in · ` +
-        `${fmtTok(month.tokens_out)} out · resets on the 1st`,
-      )}">Month · <span class="usage-month-cost">${esc(fmtCost(month.cost))}</span></span>`
+        `month to date · ${fmtCost(monthToDate.cost)} · ${monthToDate.sessions} session` +
+        `${monthToDate.sessions === 1 ? "" : "s"} · ${fmtTok(monthToDate.tokens_in)} in · ` +
+        `${fmtTok(monthToDate.tokens_out)} out · resets on the 1st`,
+      )}">Month · <span class="usage-month-cost">${esc(fmtCost(monthToDate.cost))}</span></span>`
     : "";
   el.innerHTML = `
     <div class="llm-grid">
