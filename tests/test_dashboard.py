@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -330,6 +331,233 @@ OC_AGENTS_SAMPLE = [
 ]
 
 OC_PERMS_SAMPLE = [{"sessionID": "ses_work", "type": "bash"}]
+
+
+class TestOpenLatestNotification(unittest.TestCase):
+    """Model open-latest selection and 'n' key gating; app.js is syntax-checked separately."""
+
+    @staticmethod
+    def completion_key(note):
+        # Mirrors completionNoteKey(): persisted notes keep their database id,
+        # live notes fall back to the attention-tracking composite.
+        if note.get("id"):
+            return f"id:{note['id']}"
+        return "|".join(
+            str(part)
+            for part in (note.get("ts"), note.get("kind"), note.get("text"), note.get("detail"))
+        )
+
+    @classmethod
+    def actionable_question(cls, note):
+        return (
+            note.get("kind") == "question"
+            and note.get("form_status") == "pending"
+            and note.get("session_id")
+            and note.get("form_id")
+        )
+
+    @classmethod
+    def actionable_completion(cls, note, muted_keys=frozenset()):
+        return (
+            note.get("kind") == "ok"
+            and note.get("text") == "Session completed"
+            and note.get("open_url")
+            and note.get("session_id")
+            and not note.get("viewed_ms")
+            and cls.completion_key(note) not in muted_keys
+        )
+
+    @classmethod
+    def latest(cls, notes, muted_keys=frozenset()):
+        # Newest-first across both kinds: whatever actionable note is newest.
+        for note in reversed(notes):
+            if cls.actionable_question(note):
+                return ("question", note)
+            if cls.actionable_completion(note, muted_keys):
+                return ("completion", note)
+        return None
+
+    @staticmethod
+    def shortcut_fires(event, shortcut_enabled=True, dialog_open=False):
+        if not shortcut_enabled:
+            return False
+        if dialog_open:
+            return False
+        if event.get("ctrl") or event.get("alt") or event.get("meta"):
+            return False
+        if event.get("repeat") or event.get("composing"):
+            return False
+        if str(event.get("key", "")).lower() != "n":
+            return False
+        return not (
+            event.get("target_tag") in {"INPUT", "TEXTAREA", "SELECT"}
+            or event.get("content_editable")
+        )
+
+    def test_newest_actionable_wins_across_kinds(self):
+        notes = [
+            {
+                "kind": "question",
+                "form_status": "pending",
+                "session_id": "s1",
+                "form_id": "f1",
+                "ts": 1,
+            },
+            {
+                "kind": "ok",
+                "text": "Session completed",
+                "session_id": "s2",
+                "open_url": "http://x/2",
+                "ts": 2,
+            },
+        ]
+        self.assertEqual(self.latest(notes)[0], "completion")
+
+    def test_newer_pending_question_wins_over_older_completion(self):
+        notes = [
+            {
+                "kind": "ok",
+                "text": "Session completed",
+                "session_id": "s1",
+                "open_url": "http://x/1",
+                "ts": 1,
+            },
+            {
+                "kind": "question",
+                "form_status": "pending",
+                "session_id": "s2",
+                "form_id": "f2",
+                "ts": 2,
+            },
+        ]
+        self.assertEqual(self.latest(notes)[0], "question")
+
+    def test_failures_warnings_and_system_notes_are_never_actionable(self):
+        notes = [
+            {"kind": "warn", "text": "GPU warm", "ts": 1},
+            {
+                "kind": "err",
+                "text": "Session failed",
+                "session_id": "s1",
+                "open_url": "http://x/1",
+                "ts": 2,
+            },
+            {"kind": "gpu", "text": "VRAM high", "ts": 3},
+            {"kind": "system", "text": "Dashboard started", "ts": 4},
+        ]
+        self.assertIsNone(self.latest(notes))
+
+    def test_settled_or_incomplete_questions_are_skipped(self):
+        notes = [
+            {
+                "kind": "question",
+                "form_status": "answered",
+                "session_id": "s1",
+                "form_id": "f1",
+                "ts": 1,
+            },
+            {
+                "kind": "question",
+                "form_status": "cancelled",
+                "session_id": "s2",
+                "form_id": "f2",
+                "ts": 2,
+            },
+            {
+                "kind": "question",
+                "form_status": "closed",
+                "session_id": "s3",
+                "form_id": "f3",
+                "ts": 3,
+            },
+            {
+                "kind": "question",
+                "form_status": "pending",
+                "session_id": "s4",
+                "form_id": "",
+                "ts": 4,
+            },
+        ]
+        self.assertIsNone(self.latest(notes))
+
+    def test_attended_completion_falls_through_to_older_question(self):
+        notes = [
+            {
+                "kind": "question",
+                "form_status": "pending",
+                "session_id": "s1",
+                "form_id": "f1",
+                "ts": 1,
+            },
+            {
+                "kind": "ok",
+                "text": "Session completed",
+                "session_id": "s2",
+                "open_url": "http://x/2",
+                "viewed_ms": 99,
+                "ts": 2,
+            },
+        ]
+        kind, note = self.latest(notes)
+        self.assertEqual(kind, "question")
+        self.assertEqual(note["session_id"], "s1")
+
+    def test_locally_muted_completion_skips_to_older_one(self):
+        older = {
+            "kind": "ok",
+            "text": "Session completed",
+            "session_id": "s1",
+            "open_url": "http://x/1",
+            "id": 6,
+            "ts": 1,
+        }
+        newer = {
+            "kind": "ok",
+            "text": "Session completed",
+            "session_id": "s2",
+            "open_url": "http://x/2",
+            "id": 7,
+            "ts": 2,
+        }
+        kind, note = self.latest([older, newer], muted_keys={"id:7"})
+        self.assertEqual(kind, "completion")
+        self.assertEqual(note["session_id"], "s1")
+
+    def test_completion_without_open_url_is_skipped(self):
+        notes = [{"kind": "ok", "text": "Session completed", "session_id": "s1", "ts": 1}]
+        self.assertIsNone(self.latest(notes))
+
+    def test_empty_feed_has_nothing_actionable(self):
+        self.assertIsNone(self.latest([]))
+
+    def test_plain_and_shifted_n_fire(self):
+        self.assertTrue(self.shortcut_fires({"key": "n", "target_tag": "BODY"}))
+        self.assertTrue(self.shortcut_fires({"key": "N", "target_tag": "BODY"}))
+
+    def test_modifiers_repeat_composing_and_other_keys_do_not_fire(self):
+        base = {"key": "n", "target_tag": "BODY"}
+        self.assertFalse(self.shortcut_fires({**base, "ctrl": True}))
+        self.assertFalse(self.shortcut_fires({**base, "alt": True}))
+        self.assertFalse(self.shortcut_fires({**base, "meta": True}))
+        self.assertFalse(self.shortcut_fires({**base, "repeat": True}))
+        self.assertFalse(self.shortcut_fires({**base, "composing": True}))
+        self.assertFalse(self.shortcut_fires({"key": "Enter", "target_tag": "BODY"}))
+        self.assertFalse(self.shortcut_fires({"key": "a", "target_tag": "BODY"}))
+
+    def test_shortcut_does_not_fire_while_typing(self):
+        for tag in ("INPUT", "TEXTAREA", "SELECT"):
+            self.assertFalse(self.shortcut_fires({"key": "n", "target_tag": tag}))
+        self.assertFalse(
+            self.shortcut_fires({"key": "n", "target_tag": "BODY", "content_editable": True})
+        )
+        # Focused buttons and notification rows are not typing contexts.
+        self.assertTrue(self.shortcut_fires({"key": "n", "target_tag": "BUTTON"}))
+        self.assertTrue(self.shortcut_fires({"key": "n", "target_tag": "LI"}))
+
+    def test_shortcut_does_not_fire_disabled_or_while_dialog_open(self):
+        base = {"key": "n", "target_tag": "BODY"}
+        self.assertFalse(self.shortcut_fires(base, shortcut_enabled=False))
+        self.assertFalse(self.shortcut_fires(base, dialog_open=True))
 
 
 def oc_message(
@@ -2371,6 +2599,61 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.system .icon { color: var(--dim); }", css)
         self.assertIn(".notes li.system.started .icon { color: var(--green); }", css)
 
+    def test_open_latest_notification_shortcut(self):
+        """The Notifications panel offers Open latest (n): the newest
+        actionable notification opens — a pending question in the answer
+        dialog, an unattended completion in the OpenCode web UI — and the
+        single-letter shortcut can be switched off without disabling the
+        button."""
+        _, body, _ = self.get("/")
+        self.assertIn('id="open-latest"', body)
+        self.assertIn('id="open-latest-key"', body)
+        self.assertIn('id="shortcut-toggle"', body)
+        self.assertIn('id="notes-status"', body)
+        self.assertIn('role="status"', body)
+        _, js, _ = self.get("/app.js")
+        # Selection runs over the live feed (up to 50 notes the server keeps),
+        # newest-first — not over the 20 rendered rows.
+        self.assertIn("liveNotifications = summary.notifications", js)
+        self.assertIn("function latestActionableNote", js)
+        self.assertIn('note.form_status === "pending"', js)
+        self.assertIn('note.text === "Session completed"', js)
+        self.assertIn("!note.viewed_ms", js)
+        self.assertIn("!mutedCompletionKeys.has(completionNoteKey(note))", js)
+        # Questions and completions reuse the exact row interactions.
+        self.assertIn("openQuestion(note.session_id, note.form_id)", js)
+        self.assertIn("markCompletionMuted(completionNoteKey(note))", js)
+        self.assertIn("markSessionViewed(note.session_id)", js)
+        self.assertIn('window.open(note.open_url, "_blank", "noopener")', js)
+        # Quiet fallbacks instead of acting on stale or missing data.
+        self.assertIn("No active notifications", js)
+        self.assertIn("Backend offline — notifications may be stale", js)
+        self.assertIn("Connecting to the dashboard backend", js)
+        # The key never fires while typing, holding modifiers, mid-IME, or
+        # while the question dialog is open.
+        self.assertIn("event.ctrlKey || event.altKey || event.metaKey", js)
+        self.assertIn("event.repeat || event.isComposing", js)
+        self.assertIn('"INPUT" || tag === "TEXTAREA" || tag === "SELECT"', js)
+        self.assertIn('event.key.toLowerCase() !== "n"', js)
+        self.assertIn('$("question-dialog").open', js)
+        # Selection is independent of the alert/sound preferences.
+        block = js[
+            js.index("function openLatestActiveNotification") : js.index(
+                "function setQuestionStatus"
+            )
+        ]
+        for preference in ("alertsEnabled", "questionSoundEnabled", "completionSoundEnabled"):
+            self.assertNotIn(preference, block)
+        # The single-letter shortcut is a remembered, toggleable preference.
+        self.assertIn("NOTIFICATION_SHORTCUT_PREFERENCE_KEY", js)
+        self.assertIn("agent-dashboard.notification-shortcut-enabled", js)
+        self.assertIn("initializeNotificationShortcut", js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".open-latest", css)
+        self.assertIn(".key-cap", css)
+        self.assertIn(".notes-status", css)
+        self.assertIn(".notes-status:empty", css)
+
     def test_systemd_make_install_and_remove_targets(self):
         root = Path(server.BASE_DIR)
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -2526,6 +2809,7 @@ class TestDashboardServer(unittest.TestCase):
             unit = unit_path.read_text(encoding="utf-8")
             self.assertIn(f"WorkingDirectory={repo}", unit)
             self.assertIn(f"ExecStart=/usr/bin/python3 {repo}/server.py", unit)
+            self.assertIn("EnvironmentFile=-%h/.config/llamacpp-dashboard/env", unit)
             self.assertIn(new_alias, bashrc.read_text(encoding="utf-8"))
 
             run_make(alternate_repo, "install")
@@ -2544,6 +2828,105 @@ class TestDashboardServer(unittest.TestCase):
             self.assertIn("--user disable --now llamacpp-dashboard.service", log_path.read_text())
             self.assertIn(old_alias, bashrc.read_text(encoding="utf-8"))
             self.assertIn("# unrelated setting", bashrc.read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------------
+# Opt-in HTTPS (TLS) tests
+# --------------------------------------------------------------------------
+
+
+class TestHttps(unittest.TestCase):
+    """Opt-in HTTPS: context loading, fail-fast on bad configuration, and a
+    real TLS request against the dashboard server.
+
+    The fixtures are a throwaway self-signed pair (CN=localhost, SANs for
+    localhost/127.0.0.1/::1, valid to 2036) checked into tests/fixtures; the
+    server never checks expiry and the test client does not verify it, so the
+    fixtures keep working indefinitely.
+    """
+
+    FIXTURES = Path(__file__).resolve().parent / "fixtures"
+    CERT = FIXTURES / "tls_cert.pem"
+    KEY = FIXTURES / "tls_key.pem"
+
+    def test_plain_http_when_unset(self):
+        # Neither variable set (or whitespace only) means plain HTTP, the default.
+        self.assertIsNone(server.load_tls_context({}))
+        self.assertIsNone(server.load_tls_context({"DASH_TLS_CERT": ""}))
+        self.assertIsNone(server.load_tls_context({"DASH_TLS_CERT": "   ", "DASH_TLS_KEY": "  "}))
+
+    def test_both_variables_required(self):
+        with self.assertRaises(server.TlsConfigError) as ctx:
+            server.load_tls_context({"DASH_TLS_CERT": str(self.CERT)})
+        self.assertIn("DASH_TLS_KEY", str(ctx.exception))
+        with self.assertRaises(server.TlsConfigError) as ctx:
+            server.load_tls_context({"DASH_TLS_KEY": str(self.KEY)})
+        self.assertIn("DASH_TLS_CERT", str(ctx.exception))
+
+    def test_missing_file_fails_fast(self):
+        with self.assertRaises(server.TlsConfigError) as ctx:
+            server.load_tls_context(
+                {"DASH_TLS_CERT": str(self.FIXTURES / "missing.pem"), "DASH_TLS_KEY": str(self.KEY)}
+            )
+        self.assertIn("does not exist", str(ctx.exception))
+
+    def test_unparsable_key_fails_fast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.pem"
+            bad.write_text("not a PEM file", encoding="utf-8")
+            with self.assertRaises(server.TlsConfigError):
+                server.load_tls_context({"DASH_TLS_CERT": str(bad), "DASH_TLS_KEY": str(bad)})
+
+    def test_main_refuses_to_start_without_falling_back(self):
+        # A broken TLS configuration must abort startup with a clear message
+        # (exit 2) — never silently serve plain HTTP.
+        env = dict(
+            os.environ,
+            DASH_TLS_CERT=str(self.FIXTURES / "missing.pem"),
+            DASH_TLS_KEY=str(self.FIXTURES / "missing-key.pem"),
+        )
+        proc = subprocess.run(  # noqa: S603 — fixed argv: this checkout's server.py
+            [sys.executable, str(Path(server.__file__).resolve())],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("TLS certificate does not exist", proc.stdout + proc.stderr)
+
+    def test_https_end_to_end(self):
+        context = server.load_tls_context(
+            {"DASH_TLS_CERT": str(self.CERT), "DASH_TLS_KEY": str(self.KEY)}
+        )
+        self.assertIsNotNone(context)
+        httpd = server.make_server(
+            "127.0.0.1", 0, server.make_handler(server.State()), tls_context=context
+        )
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Fixture cert is self-signed: verify encryption, not identity.
+            client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            client.check_hostname = False
+            client.verify_mode = ssl.CERT_NONE
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=client))
+            # The password gate guards /api/summary and friends, so the
+            # end-to-end transport check probes the public status endpoint.
+            with opener.open(f"https://127.0.0.1:{port}/api/auth/status", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.loads(resp.read())
+            for key in ("configured", "authenticated", "locked", "session_seconds"):
+                self.assertIn(key, payload)
+            # The TLS listener replaces the HTTP one: plain HTTP must not work.
+            with self.assertRaises(OSError):
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/auth/status", timeout=5)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
 
 
 # --------------------------------------------------------------------------

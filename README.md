@@ -15,7 +15,8 @@ A local, dependency-free dashboard that shows, in one page:
   once, and a session that runs again reads fresh until opened once more
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
-  alerts, and connect/disconnect events
+  alerts, and connect/disconnect events. Press **n** (or the panel's
+  **Open latest** button) to jump to the newest one that still needs attention
 - **Costs & usage** — a persistent SQLite record of every OpenCode session
   (subagent children and archived sessions included) with cost and token
   totals in dedicated columns, presented one calendar month at a time (the
@@ -83,6 +84,20 @@ applies to every browser that opens the dashboard; pending questions keep
 their attention color. Once a question is answered, cancelled, or closed, its
 notification mutes the same way: the `?` icon, the text, and the status label
 drop to the aged color so the panel no longer looks like something is waiting.
+**Open latest** — the button in the Notifications panel, or the **n** key —
+jumps to the newest notification that still needs attention: a pending
+question opens its answer dialog, and an unattended **Session completed**
+notification opens that conversation in the OpenCode web UI in a new tab,
+marking the session viewed and muting the notification exactly like clicking
+its row. Newer notifications outrank older ones regardless of kind. Failed
+sessions, warnings, settled questions, and completions you already opened are
+skipped, so repeated presses walk through whatever is left. When nothing is
+actionable — or the backend is offline or still connecting — a quiet status
+line under the panel header explains instead of opening anything. The
+**n key** toggle beside the bell controls turns the letter shortcut off
+without disabling the button, and the choice is remembered across reloads.
+Typing into the search box or an answer field never triggers the shortcut,
+and the key stays inert while the question dialog is open.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
@@ -148,6 +163,58 @@ the time remaining and can end the session immediately. Five consecutive
 wrong passwords lock the dashboard until it is restarted (the saved
 password keeps working afterwards).
 
+Plain HTTP is the default; HTTPS is opt-in (next section).
+
+## HTTPS (opt-in)
+
+To serve `https://localhost:7860` instead of plain HTTP, set both
+`DASH_TLS_CERT` and `DASH_TLS_KEY` (paths may start with `~`):
+
+```sh
+export DASH_TLS_CERT=~/.local/share/llamacpp-dashboard/certs/localhost.pem
+export DASH_TLS_KEY=~/.local/share/llamacpp-dashboard/certs/localhost-key.pem
+python3 server.py
+# open https://localhost:7860
+```
+
+The easiest locally trusted certificate comes from
+[mkcert](https://github.com/FiloSottile/mkcert):
+
+```sh
+mkcert -install            # one-time: add the local CA to your trust stores
+mkdir -p ~/.local/share/llamacpp-dashboard/certs
+cd ~/.local/share/llamacpp-dashboard/certs
+mkcert localhost 127.0.0.1 ::1
+# writes localhost+2.pem and localhost+2-key.pem
+```
+
+Both variables must be set together. When only one is set, or the files are
+missing or unreadable, the server refuses to start and prints the reason — it
+never silently falls back to plain HTTP. When neither is set, everything works
+exactly as before: llstart and a plain `python3 server.py` are unaffected, and
+a shell that exports the two variables carries them into llstart too. A TLS
+listener serves the same port the HTTP one would — there is no dual-stack
+listener and no redirect.
+
+For the installed systemd user service (which does not read your shell
+environment), put the variables in `~/.config/llamacpp-dashboard/env` and
+reinstall:
+
+```sh
+mkdir -p ~/.config/llamacpp-dashboard
+cat > ~/.config/llamacpp-dashboard/env <<EOF
+DASH_TLS_CERT=$HOME/.local/share/llamacpp-dashboard/certs/localhost+2.pem
+DASH_TLS_KEY=$HOME/.local/share/llamacpp-dashboard/certs/localhost+2-key.pem
+EOF
+make install
+systemctl --user restart llamacpp-dashboard
+```
+
+The unit reads that file through `EnvironmentFile`; a missing file means plain
+HTTP, as before. Certificates live outside the checkout, like the SQLite
+database, so they are never committed.
+>>>>>>> origin/main
+
 To install and start the dashboard as a user-level systemd service:
 
 ```sh
@@ -191,10 +258,11 @@ The test suite covers parsing helpers, notification and form lifecycle,
 session row building, both collectors and the form proxy against fake
 loopback HTTP services, SQLite persistence and restart survival, the
 paginated session sync, daily usage aggregation and its incremental message
-sync, the history and cost endpoints, the dashboard's
-own HTTP server, and the password gate (first-run setup, sign-in,
-sign-out, session expiry, cross-site refusal, the five-strike lockout, and
-the restart behavior). The JavaScript
+sync, the history and cost endpoints, the dashboard's own HTTP server, the
+password gate (first-run setup, sign-in, sign-out, session expiry,
+cross-site refusal, the five-strike lockout, and the restart behavior),
+and the opt-in HTTPS mode (TLS startup, an end-to-end request, and the
+fail-fast configuration errors). The JavaScript
 syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
 
@@ -202,8 +270,10 @@ once: `make setup` (installs to the user site — no Node required).
 
 | Variable                | Default                          | Meaning                          |
 | ----------------------- | -------------------------------- | -------------------------------- |
-| `DASH_PORT`             | `7860`                           | Dashboard HTTP port              |
+| `DASH_PORT`             | `7860`                           | Dashboard port                   |
 | `DASH_HOST`             | `127.0.0.1`                      | Bind address                     |
+| `DASH_TLS_CERT`         | _(unset)_                        | HTTPS certificate path           |
+| `DASH_TLS_KEY`          | _(unset)_                        | HTTPS private key path           |
 | `DASH_POLL`             | `2`                              | Collector poll interval (seconds)|
 | `DASH_SYNC_INTERVAL`    | `1800`                           | Full session sync interval (seconds) |
 | `DASH_SESSION_SECONDS`  | `28800` (8 hours)                | Sign-in session length           |
@@ -217,7 +287,9 @@ once: `make setup` (installs to the user site — no Node required).
 The OpenCode service URL and password are read from the local service
 registration file (`opencode service status` shows the URL); the
 `OPENCODE_*` variables override that when the dashboard runs on another
-machine.
+machine. Set `DASH_TLS_CERT` and `DASH_TLS_KEY` together to enable HTTPS —
+see [HTTPS](#https-opt-in); the TLS listener replaces the HTTP one on the
+same port.
 
 ## Sign-in & security
 
@@ -357,6 +429,9 @@ require the session cookie.
   `nvidia-smi`. Intel GPUs (including Intel Arc) are not currently monitored.
 - Token rates are computed by diffing `/slots` counters between polls
   (smoothed); enabling `--metrics` on `llama-server` is not required.
+- **HTTPS is encryption only.** The optional TLS listener encrypts traffic;
+  it does not authenticate users, so keep the loopback bind unless another
+  layer controls access.
 - Everything stays on localhost; the server binds `127.0.0.1` by default,
   and a password gate protects the page and every API. Cookies are
   host-scoped, not port-scoped: running two dashboard instances on the

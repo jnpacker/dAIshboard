@@ -141,6 +141,17 @@
         <div class="panel-heading">
           <h2>Notifications</h2>
           <div class="alert-controls">
+            <button class="sound-control open-latest" id="open-latest" type="button"
+                    aria-label="Open the newest active notification">
+              <span>Open latest</span>
+              <kbd class="key-cap" id="open-latest-key">n</kbd>
+            </button>
+            <button class="sound-control" id="shortcut-toggle" type="button" aria-pressed="true"
+                    aria-label="n keyboard shortcut">
+              <kbd class="key-cap" aria-hidden="true">n</kbd>
+              <span>key</span>
+              <span class="sound-state">On</span>
+            </button>
             <button class="sound-control" id="question-sound" type="button" aria-pressed="true">
               <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path>
@@ -159,6 +170,7 @@
             </button>
           </div>
         </div>
+        <p id="notes-status" class="notes-status" role="status" aria-live="polite"></p>
         <ul class="notes" id="notes"></ul>
       </section>
     </div>

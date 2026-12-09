@@ -363,6 +363,20 @@ h1 {
   text-transform: uppercase;
 }
 
+/* "Open latest" jumps to the newest actionable notification; the key-cap
+   toggle beside it switches the single-letter shortcut off, and the hint on
+   the button disappears with it. */
+.open-latest { color: var(--text); }
+
+.key-cap {
+  font: inherit;
+  font-size: 0.7143rem;
+  line-height: 1;
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
 .cols {
   display: grid;
   /* minmax(0, …) lets each column shrink below its content's intrinsic
@@ -808,6 +822,16 @@ li.idle .status { color: var(--dim); }
 }
 
 .notes .empty { color: var(--dim); font-style: italic; font-size: 0.8571rem; }
+
+/* Quiet feedback for the open-latest shortcut (nothing actionable, backend
+   offline): announced to screen readers, invisible and collapsing when empty. */
+.notes-status {
+  margin: 0 0 8px;
+  font-size: 0.7857rem;
+  color: var(--dim);
+}
+
+.notes-status:empty { display: none; }
 
 .notification-title {
   display: flex;
