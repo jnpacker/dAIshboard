@@ -123,6 +123,8 @@ def main() -> int:
             os.environ,
             DASH_HOST="127.0.0.1",
             DASH_PORT=str(port),
+            DASH_TLS_CERT="",  # blanked: smoke always probes the plain-HTTP default
+            DASH_TLS_KEY="",
             DASH_DB=str(tmp_dir / "dashboard.db"),
             LLAMA_URL="http://127.0.0.1:1",  # nothing listens: collectors report disconnected
             OPENCODE_SERVICE_JSON=str(tmp_dir / "service.json"),  # never exists
