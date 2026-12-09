@@ -1,5 +1,5 @@
 .PHONY: setup lint build test smoke check run install uninstall start stop restart status
-.PHONY: systemctl systemctl-remove
+.PHONY: systemctl systemctl-remove reset-password
 
 PYTHON ?= python3
 SYSTEMCTL ?= systemctl
@@ -64,6 +64,9 @@ restart: ## restart the dashboard user service
 
 status: ## show dashboard user service status
 	$(SYSTEMCTL) --user status $(SYSTEMD_SERVICE)
+
+reset-password: ## clear the dashboard password; next visit shows setup again
+	$(PYTHON) scripts/reset_password.py
 
 help: ## show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'

@@ -3,13 +3,15 @@
 
 Stores OpenCode agents and sessions (with cost and token totals in dedicated
 columns so usage can be aggregated with plain SQL), per-message usage
-metadata attributed to local calendar days, and the dashboard's notification
-history, so all of it survives restarts.
+metadata attributed to local calendar days, the dashboard's notification
+history, and the one-way hash of the dashboard's sign-in password, so all
+of it survives restarts.
 
 Standard library only (sqlite3), Python 3.9+.
 """
 
 import datetime
+import json
 import os
 import re
 import sqlite3
@@ -859,6 +861,67 @@ class DashboardStore:
         except sqlite3.Error as exc:
             log(f"query_notifications failed: {exc}")
             return [], 0
+
+    # ------------------------------------------------------------------
+    # Auth credential (dashboard password)
+    # ------------------------------------------------------------------
+
+    AUTH_CREDENTIAL_KEY = "auth_credential"
+
+    def get_auth_credential(self):
+        """The stored password record, or None when no password is set.
+
+        The record is {"hash", "salt", "iterations", "set_ms"}; only the
+        one-way PBKDF2 digest is ever persisted, never the password.
+        """
+        try:
+            with self.lock:
+                row = self._conn.execute(
+                    "SELECT value FROM meta WHERE key = ?", (self.AUTH_CREDENTIAL_KEY,)
+                ).fetchone()
+        except sqlite3.Error as exc:
+            log(f"get_auth_credential failed: {exc}")
+            return None
+        if not row:
+            return None
+        try:
+            record = json.loads(row["value"])
+        except ValueError as exc:
+            log(f"stored auth credential is corrupt: {exc}")
+            return None
+        if (
+            not isinstance(record, dict)
+            or not isinstance(record.get("hash"), str)
+            or not isinstance(record.get("salt"), str)
+            or not isinstance(record.get("iterations"), int)
+        ):
+            log("stored auth credential is invalid; ignoring it")
+            return None
+        return record
+
+    def set_auth_credential(self, record: dict) -> bool:
+        """Persist the password record; True on success."""
+        try:
+            with self.lock, self._conn:
+                self._conn.execute(
+                    "INSERT INTO meta(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (self.AUTH_CREDENTIAL_KEY, json.dumps(record)),
+                )
+            return True
+        except sqlite3.Error as exc:
+            log(f"set_auth_credential failed: {exc}")
+            return False
+
+    def clear_auth_credential(self) -> bool:
+        """Remove the stored password record (password recovery)."""
+        try:
+            with self.lock, self._conn:
+                self._conn.execute("DELETE FROM meta WHERE key = ?", (self.AUTH_CREDENTIAL_KEY,))
+            return True
+        except sqlite3.Error as exc:
+            log(f"clear_auth_credential failed: {exc}")
+            return False
 
 
 def _session_item(row) -> dict:

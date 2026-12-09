@@ -2,8 +2,10 @@
 
 Covers parsing helpers, notification pipeline, session row building, the
 llama.cpp and OpenCode collectors against fake HTTP services, session
-history sync and persistence, the history/cost HTTP endpoints, and the
-dashboard's own HTTP server. Loopback only; no external network.
+history sync and persistence, the history/cost HTTP endpoints, the
+dashboard's own HTTP server, and the password gate (first-run setup,
+8-hour sessions, cross-site refusal, and the five-strike lockout).
+Loopback only; no external network.
 
 Run from the project root:
 
@@ -1240,6 +1242,41 @@ class ServiceTestCase(unittest.TestCase):
         cls.thread.join(timeout=5)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Stop urllib from following 303s so tests can assert them."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
+
+DASH_PASSWORD = "correct horse battery staple"  # 29 chars; the gate needs 8+
+
+
+def make_auth(store=None, **kwargs):
+    """A fast AuthManager (low PBKDF2 work factor) for the HTTP tests."""
+    kwargs.setdefault("pbkdf2_iterations", 1_000)
+    kwargs.setdefault("session_seconds", 3600)
+    return server.AuthManager(store, **kwargs)
+
+
+def http_sign_in(base, password=DASH_PASSWORD, endpoint="/api/auth/login"):
+    """Sign in over HTTP; returns the Cookie header for the new session."""
+    payload = json.dumps({"password": password}).encode()
+    request = urllib.request.Request(
+        base + endpoint,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        set_cookie = response.headers.get("Set-Cookie", "")
+        match = re.search(r"dashboard_session=([^;]+)", set_cookie)
+        assert match, f"no session cookie in {set_cookie!r}"
+        return f"dashboard_session={match.group(1)}"
+
+
 class TestLlamaCollector(ServiceTestCase):
     handler_cls = FakeLlamaHandler
 
@@ -1747,10 +1784,15 @@ class TestHistoryEndpoints(ServiceTestCase):
                 }
             ]
         )
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state, cls.store))
+        cls.auth = make_auth(cls.store)
+        cls.auth.set_password(DASH_PASSWORD)
+        cls.httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(cls.state, cls.store, cls.auth)
+        )
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
+        cls.cookie = http_sign_in(cls.base)
 
     @classmethod
     def tearDownClass(cls):
@@ -1762,11 +1804,14 @@ class TestHistoryEndpoints(ServiceTestCase):
         cls.stop_service()
 
     def get_json(self, path):
-        with urllib.request.urlopen(self.base + path, timeout=5) as response:
+        request = urllib.request.Request(self.base + path, headers={"Cookie": self.cookie})
+        with urllib.request.urlopen(request, timeout=5) as response:
             return response.status, json.loads(response.read())
 
     def post_json(self, path):
-        request = urllib.request.Request(self.base + path, method="POST", data=b"")
+        request = urllib.request.Request(
+            self.base + path, method="POST", data=b"", headers={"Cookie": self.cookie}
+        )
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.status, json.loads(response.read())
 
@@ -1855,6 +1900,7 @@ class TestHistoryEndpoints(ServiceTestCase):
             self.base + "/api/opencode/session/not%20a%20valid%20id/viewed",
             method="POST",
             data=b"",
+            headers={"Cookie": self.cookie},
         )
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(request, timeout=5)
@@ -1887,7 +1933,9 @@ class TestHistoryEndpoints(ServiceTestCase):
     def test_costs_rejects_bad_months(self):
         for month in ("2026-13", "26-1", "December", "2026-1", "2026-00"):
             request = urllib.request.Request(
-                self.base + f"/api/costs?month={urllib.parse.quote(month)}", method="GET"
+                self.base + f"/api/costs?month={urllib.parse.quote(month)}",
+                method="GET",
+                headers={"Cookie": self.cookie},
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(request, timeout=5)
@@ -1925,20 +1973,26 @@ class TestHistoryEndpoints(ServiceTestCase):
             "/api/history/sessions?limit=abc",
             "/api/history/notifications?kind=nope",
         ):
+            request = urllib.request.Request(self.base + path, headers={"Cookie": self.cookie})
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(self.base + path, timeout=5)
+                urllib.request.urlopen(request, timeout=5)
             self.assertEqual(ctx.exception.code, 400)
             ctx.exception.close()
 
     def test_history_endpoints_require_store(self):
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(server.State()))
+        auth = make_auth()
+        auth.set_password(DASH_PASSWORD)
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(server.State(), None, auth)
+        )
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
+        cookie = http_sign_in(base)
         try:
+            request = urllib.request.Request(base + "/api/costs", headers={"Cookie": cookie})
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(
-                    f"http://127.0.0.1:{httpd.server_address[1]}/api/costs", timeout=5
-                )
+                urllib.request.urlopen(request, timeout=5)
             self.assertEqual(ctx.exception.code, 503)
             ctx.exception.close()
         finally:
@@ -1958,12 +2012,17 @@ class TestFormProxy(ServiceTestCase):
         server.OPENCODE_URL = cls.base_url
         server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
         cls.state = server.State()
-        cls.httpd_dashboard = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state))
+        cls.auth = make_auth()  # memory-only credential: no store in this test
+        cls.auth.set_password(DASH_PASSWORD)
+        cls.httpd_dashboard = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(cls.state, None, cls.auth)
+        )
         cls.dashboard_base = f"http://127.0.0.1:{cls.httpd_dashboard.server_address[1]}"
         cls.dashboard_thread = threading.Thread(
             target=cls.httpd_dashboard.serve_forever, daemon=True
         )
         cls.dashboard_thread.start()
+        cls.cookie = http_sign_in(cls.dashboard_base)
 
     @classmethod
     def tearDownClass(cls):
@@ -1975,9 +2034,11 @@ class TestFormProxy(ServiceTestCase):
         cls.stop_service()
 
     def test_get_form_is_proxied_and_unwrapped(self):
-        with urllib.request.urlopen(
-            self.dashboard_base + "/api/opencode/session/ses_form/form/form_123", timeout=5
-        ) as response:
+        request = urllib.request.Request(
+            self.dashboard_base + "/api/opencode/session/ses_form/form/form_123",
+            headers={"Cookie": self.cookie},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
             self.assertEqual(response.status, 200)
             form = json.loads(response.read())
         self.assertEqual(form["id"], "form_123")
@@ -1995,7 +2056,7 @@ class TestFormProxy(ServiceTestCase):
         request = urllib.request.Request(
             self.dashboard_base + "/api/opencode/session/ses_form/form/form_123/reply",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Cookie": self.cookie},
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=5) as response:
@@ -2016,7 +2077,7 @@ class TestFormProxy(ServiceTestCase):
         request = urllib.request.Request(
             self.dashboard_base + "/api/opencode/session/ses_gone/form/frm_gone/reply",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Cookie": self.cookie},
             method="POST",
         )
         with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -2040,7 +2101,7 @@ class TestFormProxy(ServiceTestCase):
         request = urllib.request.Request(
             self.dashboard_base + "/api/opencode/session/ses_form/form/form_123/reply",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Cookie": self.cookie},
             method="POST",
         )
         with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -2050,10 +2111,12 @@ class TestFormProxy(ServiceTestCase):
         self.assertIsNone(FakeOpenCodeHandler.posted_answer)
 
     def test_form_ids_are_restricted_to_single_path_segments(self):
+        request = urllib.request.Request(
+            self.dashboard_base + "/api/opencode/session/../form/form_123",
+            headers={"Cookie": self.cookie},
+        )
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(
-                self.dashboard_base + "/api/opencode/session/../form/form_123", timeout=5
-            )
+            urllib.request.urlopen(request, timeout=5)
         self.assertIn(ctx.exception.code, (400, 404))
         ctx.exception.close()
 
@@ -2069,10 +2132,15 @@ class TestDashboardServer(unittest.TestCase):
         cls.state = server.State()
         cls.state.update("llamacpp", {"connected": True, "alias": "test-model"})
         cls.state.notify("ok", "warm-up note", "fixture")
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(cls.state))
+        cls.auth = make_auth()
+        cls.auth.set_password(DASH_PASSWORD)
+        cls.httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(cls.state, None, cls.auth)
+        )
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
+        cls.cookie = http_sign_in(cls.base)
 
     @classmethod
     def tearDownClass(cls):
@@ -2081,7 +2149,8 @@ class TestDashboardServer(unittest.TestCase):
         cls.thread.join(timeout=5)
 
     def get(self, path):
-        with urllib.request.urlopen(self.base + path, timeout=5) as resp:
+        request = urllib.request.Request(self.base + path, headers={"Cookie": self.cookie})
+        with urllib.request.urlopen(request, timeout=5) as resp:
             return resp.status, resp.read().decode(), resp.headers.get("Content-Type", "")
 
     def test_summary(self):
@@ -2095,6 +2164,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertEqual(data["notifications"][-1]["text"], "warm-up note")
         self.assertIsInstance(data["server"]["started_ms"], int)
         self.assertGreater(data["server"]["started_ms"], 0)
+        # the signed-in summary carries the session's expiry timestamp
+        self.assertIsInstance(data["session"]["expires_ms"], int)
+        self.assertGreater(data["session"]["expires_ms"], 0)
         # The run id is stable within a dashboard run (refresh keeps card state).
         again = json.loads(self.get("/api/summary")[1])
         self.assertEqual(again["server"]["started_ms"], data["server"]["started_ms"])
@@ -2137,6 +2209,37 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('aria-controls="llm-body"', body)
         self.assertIn('class="chevron"', body)
         self.assertIn("collapsible", body)
+
+    def test_auth_gate_page_assets(self):
+        """The served page ships the sign-in gate and its supporting assets."""
+        _, body, _ = self.get("/")
+        # the gate overlays the page until auth.js confirms a session
+        self.assertIn('id="auth-gate"', body)
+        self.assertIn('id="auth-setup-form"', body)
+        self.assertIn('id="auth-login-form"', body)
+        self.assertIn('id="auth-locked"', body)
+        self.assertIn('id="auth-new-password"', body)
+        self.assertIn('id="auth-confirm-password"', body)
+        self.assertIn('id="auth-login-error"', body)
+        self.assertIn("8 hours", body)
+        self.assertIn("auth.js", body)
+        # the header lock control doubles as the session countdown
+        self.assertIn('id="session-lock"', body)
+        self.assertIn('id="session-lock-label"', body)
+        status, js, ctype = self.get("/auth.js")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("text/javascript"))
+        self.assertIn("/api/auth/status", js)
+        self.assertIn("/api/auth/setup", js)
+        self.assertIn("/api/auth/login", js)
+        _, js, _ = self.get("/app.js")
+        self.assertIn("handleAuthLoss", js)
+        self.assertIn("updateSessionLock", js)
+        self.assertIn("session-lock-label", js)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".auth-gate", css)
+        self.assertIn(".auth-card", css)
+        self.assertIn(".session-lock", css)
 
     def test_merged_session_panel_and_month_costs(self):
         """Session history is browsed inside the main sessions panel with day
@@ -2650,7 +2753,10 @@ class TestDashboardServer(unittest.TestCase):
         ctx.exception.close()
 
     def test_no_store_cache_header(self):
-        with urllib.request.urlopen(self.base + "/api/summary", timeout=5) as resp:
+        request = urllib.request.Request(
+            self.base + "/api/summary", headers={"Cookie": self.cookie}
+        )
+        with urllib.request.urlopen(request, timeout=5) as resp:
             self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
 
     def test_systemd_targets_install_at_invocation_directory(self):
@@ -2807,18 +2913,410 @@ class TestHttps(unittest.TestCase):
             client.check_hostname = False
             client.verify_mode = ssl.CERT_NONE
             opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=client))
-            with opener.open(f"https://127.0.0.1:{port}/api/summary", timeout=5) as resp:
+            # The password gate guards /api/summary and friends, so the
+            # end-to-end transport check probes the public status endpoint.
+            with opener.open(f"https://127.0.0.1:{port}/api/auth/status", timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 payload = json.loads(resp.read())
-            for key in ("hardware", "llamacpp", "opencode", "notifications", "server"):
+            for key in ("configured", "authenticated", "locked", "session_seconds"):
                 self.assertIn(key, payload)
             # The TLS listener replaces the HTTP one: plain HTTP must not work.
             with self.assertRaises(OSError):
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/summary", timeout=5)
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/auth/status", timeout=5)
         finally:
             httpd.shutdown()
             httpd.server_close()
             thread.join(timeout=5)
+
+
+# --------------------------------------------------------------------------
+# Password gate tests
+# --------------------------------------------------------------------------
+
+
+class TestAuthGate(unittest.TestCase):
+    """First-run setup, 8-hour sessions, and the five-strike lockout.
+
+    The class server starts with a password already configured (test order
+    then never matters); tests that need virgin state — first-run setup,
+    the lockout, the restart story — spin isolated servers of their own.
+    """
+
+    PASSWORD = DASH_PASSWORD
+
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.directory.cleanup)
+        cls.store = store.DashboardStore(Path(cls.directory.name) / "dashboard.db")
+        cls.addClassCleanup(cls.store.close)
+        cls.state = server.State()
+        cls.auth = server.AuthManager(
+            cls.store,
+            session_seconds=3600,  # 1h: shorter than the 8h default, same mechanics
+            pbkdf2_iterations=1_000,
+        )
+        cls.auth.set_password(cls.PASSWORD)
+        cls.httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(cls.state, cls.store, cls.auth)
+        )
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+
+    # -- helpers ----------------------------------------------------------
+
+    def start_isolated(self, credential_store=None, with_password=False):
+        """A dedicated dashboard server; returns (base, auth)."""
+
+        def shutdown(httpd, thread):
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
+
+        auth = server.AuthManager(
+            credential_store,
+            session_seconds=3600,
+            pbkdf2_iterations=1_000,
+        )
+        if with_password:
+            auth.set_password(self.PASSWORD)
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(server.State(), credential_store, auth)
+        )
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(shutdown, httpd, thread)
+        return base, auth
+
+    @staticmethod
+    def request(base, path, payload=None, cookie=None, origin=None, method=None):
+        """(status, json body, Set-Cookie) for a GET or a JSON POST."""
+        headers = {}
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        if cookie:
+            headers["Cookie"] = cookie
+        if origin:
+            headers["Origin"] = origin
+        if method is None:
+            method = "POST" if data is not None else "GET"
+        request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                status = response.status
+                raw = response.read()
+                set_cookie = response.headers.get("Set-Cookie", "")
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            raw = exc.read() or b""
+            set_cookie = exc.headers.get("Set-Cookie", "")
+            exc.close()
+        try:
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            body = {"raw": raw.decode("utf-8", "replace")}
+        return status, body, set_cookie
+
+    @staticmethod
+    def redirect_target(base, path):
+        """(status, Location) for a request whose 303 must not be followed."""
+        try:
+            NO_REDIRECT_OPENER.open(base + path, timeout=5)
+            return None, None
+        except urllib.error.HTTPError as exc:
+            target = exc.headers.get("Location", "") if exc.code // 100 == 3 else None
+            exc.close()
+            return exc.code, target
+
+    @staticmethod
+    def cookie_from(set_cookie):
+        match = re.search(r"dashboard_session=([^;]+)", set_cookie)
+        assert match, f"no session cookie in {set_cookie!r}"
+        return f"dashboard_session={match.group(1)}"
+
+    # -- gate coverage ----------------------------------------------------
+
+    def test_unauthenticated_requests_stay_outside(self):
+        """Everything but the gate page and its assets needs a session."""
+        status, body, _ = self.request(self.base, "/api/auth/status")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["configured"])
+        self.assertFalse(body["authenticated"])
+        self.assertFalse(body["locked"])
+        # the data APIs answer 401 without a session cookie
+        for path in ("/api/summary", "/api/history/sessions", "/api/costs"):
+            status, _, _ = self.request(self.base, path)
+            self.assertEqual(status, 401, path)
+        # so does the form proxy, GET or POST
+        status, _, _ = self.request(
+            self.base, "/api/opencode/session/ses_x/form/frm_x/reply", payload={}
+        )
+        self.assertEqual(status, 401)
+        # the dashboard script bounces back to the sign-in page
+        status, target = self.redirect_target(self.base, "/app.js")
+        self.assertEqual(status, 303)
+        self.assertEqual(target, "/")
+        # while the gate itself stays reachable so it can render
+        for path, fragment in (
+            ("/", "auth-gate"),
+            ("/style.css", ".auth-gate"),
+            ("/auth.js", "/api/auth/status"),
+            ("/favicon.svg", "svg"),
+        ):
+            request = urllib.request.Request(self.base + path)
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 200, path)
+                self.assertIn(fragment.encode(), response.read())
+
+    def test_first_run_setup_flow(self):
+        """Fresh install: setup screen state, weak refusal, hash-only storage."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fresh_store = store.DashboardStore(Path(temp_dir) / "dashboard.db")
+            self.addCleanup(fresh_store.close)
+            base, _ = self.start_isolated(credential_store=fresh_store)
+            # status reports the first-run state the setup screen keys on
+            status, body, _ = self.request(base, "/api/auth/status")
+            self.assertEqual(status, 200)
+            self.assertFalse(body["configured"])
+            self.assertFalse(body["authenticated"])
+            # sign-in before setup is a 409, not a password check
+            status, _, _ = self.request(base, "/api/auth/login", {"password": self.PASSWORD})
+            self.assertEqual(status, 409)
+            # a too-short password is refused
+            status, body, _ = self.request(base, "/api/auth/setup", {"password": "short"})
+            self.assertEqual(status, 400)
+            # the real setup signs the browser straight in
+            status, body, set_cookie = self.request(
+                base, "/api/auth/setup", {"password": self.PASSWORD}
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(body["ok"])
+            self.assertTrue(body["configured"])
+            self.assertGreater(body["expires_in_s"], 0)
+            self.assertLessEqual(body["expires_in_s"], 3600)
+            cookie = self.cookie_from(set_cookie)
+            status, body, _ = self.request(base, "/api/auth/status", cookie=cookie)
+            self.assertTrue(body["authenticated"])
+            # the stored credential is a salted one-way hash, never the password
+            record = fresh_store.get_auth_credential()
+            self.assertEqual(set(record), {"hash", "salt", "iterations", "set_ms"})
+            self.assertNotIn(self.PASSWORD, json.dumps(record))
+            # setup is first-run only: a second attempt is refused
+            status, _, _ = self.request(
+                base, "/api/auth/setup", {"password": "another-password-123"}, cookie=cookie
+            )
+            self.assertEqual(status, 409)
+
+    def test_logout_and_login_cycle(self):
+        cookie = http_sign_in(self.base, self.PASSWORD)
+        status, body, _ = self.request(self.base, "/api/auth/logout", payload={}, cookie=cookie)
+        self.assertEqual(status, 200)
+        # the ended session no longer opens the APIs
+        status, _, _ = self.request(self.base, "/api/summary", cookie=cookie)
+        self.assertEqual(status, 401)
+        # a wrong password is refused with the remaining-attempts warning
+        self.auth.reset_failures()
+        status, body, _ = self.request(
+            self.base, "/api/auth/login", {"password": "totally-wrong-pass"}
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(body["attempts_left"], 4)
+        # the right password signs in again and clears the failure count
+        status, body, set_cookie = self.request(
+            self.base, "/api/auth/login", {"password": self.PASSWORD}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertLessEqual(body["expires_in_s"], 3600)
+        cookie = self.cookie_from(set_cookie)
+        status, _, _ = self.request(self.base, "/api/summary", cookie=cookie)
+        self.assertEqual(status, 200)
+        # a wrong attempt after success reads four left again
+        status, body, _ = self.request(
+            self.base, "/api/auth/login", {"password": "totally-wrong-pass"}
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(body["attempts_left"], 4)
+        # restore a clean signed-in state for the tests that follow
+        http_sign_in(self.base, self.PASSWORD)
+        self.auth.reset_failures()
+
+    def test_malformed_login_attempts_do_not_count(self):
+        self.auth.reset_failures()
+        # a non-string password and a non-JSON body are refused as 400s
+        status, _, _ = self.request(self.base, "/api/auth/login", {"password": 12345678})
+        self.assertEqual(status, 400)
+        request = urllib.request.Request(
+            self.base + "/api/auth/login",
+            data=b"this is not json",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 400)
+        ctx.exception.close()
+        # neither spent one of the five strikes
+        status, body, _ = self.request(
+            self.base, "/api/auth/login", {"password": "totally-wrong-pass"}
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(body["attempts_left"], 4)
+        self.auth.reset_failures()
+
+    def test_cross_site_posts_are_refused(self):
+        # a foreign Origin is rejected outright, even with the right password
+        status, _, _ = self.request(
+            self.base,
+            "/api/auth/login",
+            {"password": self.PASSWORD},
+            origin="http://attacker.example",
+        )
+        self.assertEqual(status, 403)
+        # the session-gated OpenCode proxy routes refuse it as well
+        cookie = http_sign_in(self.base, self.PASSWORD)
+        status, _, _ = self.request(
+            self.base,
+            "/api/opencode/session/ses_x/viewed",
+            payload={},
+            cookie=cookie,
+            origin="http://attacker.example",
+        )
+        self.assertEqual(status, 403)
+        self.auth.reset_failures()
+
+    def test_five_failures_lock_everything_until_restart(self):
+        base, _ = self.start_isolated(with_password=True)
+        cookie = http_sign_in(base, self.PASSWORD)
+        status, _, _ = self.request(base, "/api/summary", cookie=cookie)
+        self.assertEqual(status, 200)
+        # four wrong passwords warn; the fifth locks
+        for expected_left in (4, 3, 2, 1):
+            status, body, _ = self.request(
+                base, "/api/auth/login", {"password": "wrong-password-x"}
+            )
+            self.assertEqual(status, 401)
+            self.assertEqual(body["attempts_left"], expected_left)
+        status, body, _ = self.request(base, "/api/auth/login", {"password": "wrong-password-x"})
+        self.assertEqual(status, 423)
+        self.assertTrue(body["locked"])
+        # even the right password cannot unlock it, and live sessions died
+        status, _, _ = self.request(base, "/api/auth/login", {"password": self.PASSWORD})
+        self.assertEqual(status, 423)
+        status, _, _ = self.request(base, "/api/summary", cookie=cookie)
+        self.assertEqual(status, 423)
+        # the status endpoint reports the lock to the sign-in page
+        status, body, _ = self.request(base, "/api/auth/status")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["locked"])
+        self.assertFalse(body["authenticated"])
+        # the gate page itself keeps serving so the locked message renders
+        status, _, _ = self.request(base, "/style.css")
+        self.assertEqual(status, 200)
+        status, _ = self.redirect_target(base, "/app.js")
+        self.assertEqual(status, 303)
+
+    def test_restart_clears_lockout_keeps_password_ends_sessions(self):
+        """A fresh AuthManager over the same store is a software restart."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            shared_store = store.DashboardStore(Path(temp_dir) / "dashboard.db")
+            self.addCleanup(shared_store.close)
+            # instance 1 gets locked out through five wrong passwords
+            base1, _ = self.start_isolated(credential_store=shared_store, with_password=True)
+            for _ in range(5):
+                self.request(base1, "/api/auth/login", {"password": "wrong-password-x"})
+            # instance 2 boots on the same database: the lock died with the
+            # restart, but the stored password hash survived it
+            auth2 = server.AuthManager(shared_store, session_seconds=3600, pbkdf2_iterations=1_000)
+            self.assertFalse(auth2.locked)
+            self.assertTrue(auth2.is_configured())
+            base2, _ = self.start_isolated(credential_store=shared_store)
+            cookie2 = http_sign_in(base2, self.PASSWORD)
+            status, body, _ = self.request(base2, "/api/summary", cookie=cookie2)
+            self.assertEqual(status, 200)
+            self.assertGreater(body["session"]["expires_ms"], 0)
+            # the restarted registry starts empty: instance 3 does not know
+            # instance 2's session, so a restart also ends open sessions
+            base3, _ = self.start_isolated(credential_store=shared_store)
+            status, _, _ = self.request(base3, "/api/summary", cookie=cookie2)
+            self.assertEqual(status, 401)
+
+    def test_forget_password_recovery(self):
+        """Deleting the stored hash returns the dashboard to first-run setup."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fresh = store.DashboardStore(Path(temp_dir) / "dashboard.db")
+            self.addCleanup(fresh.close)
+            self.assertTrue(fresh.set_auth_credential({"hash": "x", "salt": "y", "iterations": 5}))
+            recovered = server.AuthManager(fresh, pbkdf2_iterations=1_000)
+            self.assertTrue(recovered.is_configured())
+            self.assertTrue(fresh.clear_auth_credential())
+            recovered = server.AuthManager(fresh, pbkdf2_iterations=1_000)
+            self.assertFalse(recovered.is_configured())  # back to first-run setup
+
+    def test_cli_reset_clears_stored_password(self):
+        """`make reset-password` clears the hash from the command line."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "dashboard.db"
+            fresh = store.DashboardStore(db_path)
+            fresh.set_auth_credential({"hash": "x", "salt": "y", "iterations": 5})
+            fresh.close()
+            script = Path(server.BASE_DIR) / "scripts" / "reset_password.py"
+            result = subprocess.run(  # noqa: S603 — fixed argv: this checkout's reset script
+                [sys.executable, str(script), "--db", str(db_path), "--yes"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Password cleared", result.stdout)
+            self.assertIn("Restart the dashboard", result.stdout)
+            # the stored row is gone: a restart returns the dashboard to setup
+            reopened = store.DashboardStore(db_path)
+            self.addCleanup(reopened.close)
+            self.assertIsNone(reopened.get_auth_credential())
+            # idempotent: nothing stored reads as already-reset
+            result = subprocess.run(  # noqa: S603 — fixed argv: this checkout's reset script
+                [sys.executable, str(script), "--db", str(db_path), "--yes"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("No password is stored", result.stdout)
+
+    def test_cli_reset_refuses_without_confirmation(self):
+        """Without --yes, a non-tty run must refuse and change nothing."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "dashboard.db"
+            fresh = store.DashboardStore(db_path)
+            fresh.set_auth_credential({"hash": "x", "salt": "y", "iterations": 5})
+            fresh.close()
+            script = Path(server.BASE_DIR) / "scripts" / "reset_password.py"
+            result = subprocess.run(  # noqa: S603 — fixed argv: this checkout's reset script
+                [sys.executable, str(script), "--db", str(db_path)],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("pass --yes", result.stdout)
+            reopened = store.DashboardStore(db_path)
+            self.addCleanup(reopened.close)
+            self.assertIsNotNone(reopened.get_auth_credential())
 
 
 if __name__ == "__main__":

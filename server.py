@@ -17,6 +17,8 @@ Configuration (environment variables):
     DASH_TLS_KEY            TLS private key path       (HTTPS when set, with DASH_TLS_CERT)
     DASH_POLL               poll interval, seconds     (default 2)
     DASH_SYNC_INTERVAL      full session sync interval (default 1800)
+    DASH_SESSION_SECONDS    sign-in session length     (default 28800 = 8h)
+    DASH_PBKDF2_ITERATIONS  password hash work factor  (default 600000)
     DASH_DB                 SQLite database path
                             (default ~/.local/state/llamacpp-dashboard/dashboard.db)
     LLAMA_URL               llama.cpp server base URL  (default http://127.0.0.1:8080)
@@ -24,16 +26,24 @@ Configuration (environment variables):
     OPENCODE_URL            explicit OpenCode server URL (overrides service.json)
     OPENCODE_PASSWORD       explicit OpenCode password   (overrides service.json)
 
+Sign-in: the dashboard asks for a password on first run (setup screen) and
+gates every page and API behind a session that lasts DASH_SESSION_SECONDS,
+defaulting to 8 hours. Only a salted one-way hash is stored, in DASH_DB.
+Five consecutive wrong passwords lock the dashboard until it restarts.
+
 Python 3.9+, standard library only.
 """
 
 import base64
 import csv
+import hashlib
+import hmac
 import io
 import json
 import math
 import os
 import re
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -73,6 +83,21 @@ SYNC_INTERVAL_SECONDS = float(os.environ.get("DASH_SYNC_INTERVAL", "1800"))
 SYNC_PAGE_LIMIT = 100  # sessions per page during a full sync
 MAX_SYNC_PAGES = 100  # safety cap: 100 pages x 100 sessions
 
+# Sign-in: 8-hour sessions; five wrong passwords lock until a restart.
+SESSION_SECONDS = int(os.environ.get("DASH_SESSION_SECONDS", str(8 * 3600)))
+PBKDF2_ITERATIONS = max(1_000, int(os.environ.get("DASH_PBKDF2_ITERATIONS", "600000")))
+MIN_PASSWORD_CHARS = 8
+MAX_PASSWORD_CHARS = 256
+MAX_LOGIN_FAILURES = 5
+AUTH_COOKIE = "dashboard_session"
+MAX_AUTH_BODY_BYTES = 4096
+LOCKED_MESSAGE = (
+    "Too many failed sign-in attempts. The dashboard stays locked until it is restarted."
+)
+PASSWORD_RULES_MESSAGE = (
+    f"The password must be a text field of {MIN_PASSWORD_CHARS}-{MAX_PASSWORD_CHARS} characters."
+)
+
 GPU_VRAM_ALERT_PCT = 90.0
 GPU_ALERT_COOLDOWN_S = 600.0
 MAX_NOTIFICATIONS = 50
@@ -86,12 +111,21 @@ NOTE_KINDS = ("warn", "question", "err", "ok", "gpu", "system")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/auth.js": ("auth.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/notification-beaver.svg": ("notification-beaver.svg", "image/svg+xml"),
     "/notification-moose.svg": ("notification-moose.svg", "image/svg+xml"),
 }
+
+# Served without a session: the page shell, its stylesheet, the sign-in
+# gate itself, icons, and the sign-in API. Everything else — app.js, the
+# data APIs, the form proxy — needs a valid session.
+PUBLIC_PATHS = frozenset(
+    {"/", "/index.html", "/style.css", "/auth.js", "/favicon.ico", "/favicon.svg"}
+)
+PUBLIC_API_PATHS = frozenset({"/api/auth/status", "/api/auth/setup", "/api/auth/login"})
 
 
 def now_ms() -> int:
@@ -1144,27 +1178,304 @@ def handle_event(state: State, event: dict, opencode_url: str = "") -> None:
 
 
 # --------------------------------------------------------------------------
+# Authentication
+# --------------------------------------------------------------------------
+
+
+def hash_password(password: str, salt_hex: str, iterations: int) -> str:
+    """One-way PBKDF2-HMAC-SHA256 digest of the password, hex-encoded."""
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), iterations
+    ).hex()
+
+
+class AuthManager:
+    """The password gate: one stored hash, timed sessions, hard lockout.
+
+    The salted one-way password hash lives in the SQLite store (falling back
+    to memory when no store is available), so setup survives restarts while
+    the password itself is never stored. Sessions and the consecutive-failure
+    counter live in memory only: restarting the dashboard expires every open
+    session, clears a lockout, and keeps the configured password.
+    """
+
+    def __init__(
+        self,
+        store: DashboardStore = None,
+        session_seconds=None,
+        max_failures=None,
+        pbkdf2_iterations=None,
+    ) -> None:
+        self.lock = threading.Lock()
+        self.store = store
+        self.session_seconds = session_seconds if session_seconds is not None else SESSION_SECONDS
+        self.max_failures = max_failures if max_failures is not None else MAX_LOGIN_FAILURES
+        self.iterations = pbkdf2_iterations if pbkdf2_iterations is not None else PBKDF2_ITERATIONS
+        self._credential = store.get_auth_credential() if store is not None else None
+        self._sessions = {}  # token -> expires_ms
+        self._failures = 0
+        self.locked = False  # five strikes; only a restart clears this
+
+    def is_configured(self) -> bool:
+        return self._credential is not None
+
+    def set_password(self, password: str) -> bool:
+        """Store a fresh salted hash for the password; True when persisted."""
+        salt_hex = secrets.token_hex(16)
+        record = {
+            "hash": hash_password(password, salt_hex, self.iterations),
+            "salt": salt_hex,
+            "iterations": self.iterations,
+            "set_ms": now_ms(),
+        }
+        if self.store is not None and not self.store.set_auth_credential(record):
+            return False
+        with self.lock:
+            self._credential = record
+        return True
+
+    def verify_password(self, password: str) -> bool:
+        record = self._credential
+        if record is None:
+            return False
+        iterations = int(record.get("iterations") or self.iterations)
+        digest = hash_password(password, record["salt"], iterations)
+        return hmac.compare_digest(digest, record["hash"])
+
+    def create_session(self):
+        """(token, expires_ms) — a session lives session_seconds from now."""
+        token = secrets.token_urlsafe(32)
+        now = now_ms()
+        expires = now + self.session_seconds * 1000
+        with self.lock:
+            self._prune_expired(now)
+            self._sessions[token] = expires
+        return token, expires
+
+    def validate_session(self, token: str):
+        """expires_ms while the token is live, None once it expired."""
+        if not token:
+            return None
+        now = now_ms()
+        with self.lock:
+            self._prune_expired(now)
+            expires = self._sessions.get(token)
+        return expires if expires is not None and expires > now else None
+
+    def end_session(self, token: str) -> None:
+        with self.lock:
+            self._sessions.pop(token, None)
+
+    def _prune_expired(self, now: int) -> None:
+        expired = [token for token, expires in self._sessions.items() if expires <= now]
+        for token in expired:
+            del self._sessions[token]
+
+    def record_failure(self):
+        """Count a wrong password; returns (locked, failures_so_far)."""
+        with self.lock:
+            self._failures += 1
+            if self._failures >= self.max_failures:
+                self.locked = True
+                self._sessions.clear()  # a lockout ends every open session
+            return self.locked, self._failures
+
+    def reset_failures(self) -> None:
+        with self.lock:
+            self._failures = 0
+
+
+# --------------------------------------------------------------------------
 # HTTP server
 # --------------------------------------------------------------------------
 
 
-def make_handler(state: State, store: DashboardStore = None):
+def make_handler(state: State, store: DashboardStore = None, auth: AuthManager = None):
+    auth = auth or AuthManager(store)
+
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "AgentDashboard/1.0"
 
         def log_message(self, *args):
             pass
 
-        def _send(self, code: int, body: bytes, ctype: str) -> None:
+        def _send(self, code: int, body: bytes, ctype: str, extra_headers=None) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in extra_headers or []:
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_json(self, code: int, payload: dict) -> None:
-            self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
+        def _send_json(self, code: int, payload: dict, extra_headers=None) -> None:
+            self._send(
+                code,
+                json.dumps(payload).encode(),
+                "application/json; charset=utf-8",
+                extra_headers,
+            )
+
+        def _cookie_token(self):
+            """The dashboard session cookie's token, when the browser sent one."""
+            for part in self.headers.get("Cookie", "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == AUTH_COOKIE:
+                    return value.strip()
+            return None
+
+        def _session_cookie(self, token: str, max_age: int):
+            return (
+                "Set-Cookie",
+                f"{AUTH_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}",
+            )
+
+        def _cleared_cookie(self):
+            return (
+                "Set-Cookie",
+                f"{AUTH_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+            )
+
+        def _same_origin(self) -> bool:
+            """True unless the request carries a foreign Origin header.
+
+            Browsers attach Origin to cross-site POSTs; a mismatch means the
+            request did not originate from the dashboard page, so it is
+            refused outright. SameSite=Strict already keeps the session
+            cookie home; this check is defense in depth.
+            """
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            return urllib.parse.urlsplit(origin).netloc == self.headers.get("Host", "")
+
+        def _redirect_to_root(self) -> None:
+            """Bounce unauthenticated asset requests back to the sign-in page."""
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _allowed(self, path: str, api: bool) -> bool:
+            """The password gate; refuses (and answers) by itself."""
+            if path in PUBLIC_PATHS or path in PUBLIC_API_PATHS:
+                return True
+            if auth.locked:
+                if api:
+                    self._send_json(423, {"error": LOCKED_MESSAGE, "locked": True})
+                else:
+                    self._redirect_to_root()
+                return False
+            if auth.validate_session(self._cookie_token()) is None:
+                if api:
+                    self._send_json(401, {"error": "Sign in to use the dashboard."})
+                else:
+                    self._redirect_to_root()
+                return False
+            return True
+
+        def _read_auth_password(self):
+            """A {password: str} JSON body of 8-256 characters, else None."""
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return None
+            if length <= 0 or length > MAX_AUTH_BODY_BYTES:
+                return None
+            try:
+                payload = json.loads(self.rfile.read(length))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return None
+            if not isinstance(payload, dict):
+                return None
+            password = payload.get("password")
+            if not isinstance(password, str):
+                return None
+            if not MIN_PASSWORD_CHARS <= len(password) <= MAX_PASSWORD_CHARS:
+                return None
+            return password
+
+        def _grant_session(self, payload: dict) -> None:
+            """Sign the browser in and answer 200 with the session cookie."""
+            token, expires = auth.create_session()
+            remaining = max(1, (expires - now_ms()) // 1000)
+            self._send_json(
+                200,
+                {**payload, "ok": True, "expires_in_s": remaining},
+                [self._session_cookie(token, remaining)],
+            )
+
+        def _auth_status(self) -> None:
+            expiry = auth.validate_session(self._cookie_token())
+            self._send_json(
+                200,
+                {
+                    "configured": auth.is_configured(),
+                    "authenticated": expiry is not None,
+                    "locked": auth.locked,
+                    "session_seconds": auth.session_seconds,
+                    "expires_in_s": (expiry - now_ms()) // 1000 if expiry is not None else None,
+                },
+            )
+
+        def _auth_setup(self) -> None:
+            if auth.locked:
+                self._send_json(423, {"error": LOCKED_MESSAGE, "locked": True})
+                return
+            if auth.is_configured():
+                self._send_json(409, {"error": "A password is already set. Sign in instead."})
+                return
+            password = self._read_auth_password()
+            if password is None:
+                self._send_json(400, {"error": PASSWORD_RULES_MESSAGE})
+                return
+            if not auth.set_password(password):
+                self._send_json(500, {"error": "The password could not be saved."})
+                return
+            auth.reset_failures()
+            self._grant_session({"configured": True})
+
+        def _auth_login(self) -> None:
+            if auth.locked:
+                self._send_json(423, {"error": LOCKED_MESSAGE, "locked": True})
+                return
+            if not auth.is_configured():
+                self._send_json(409, {"error": "No password is set up yet.", "configured": False})
+                return
+            password = self._read_auth_password()
+            if password is None:
+                # A malformed body is not a password attempt: refuse it
+                # without spending one of the five strikes, so a broken
+                # client cannot lock the dashboard on its own.
+                self._send_json(400, {"error": PASSWORD_RULES_MESSAGE})
+                return
+            if auth.verify_password(password):
+                auth.reset_failures()
+                self._grant_session({})
+                return
+            locked, failures = auth.record_failure()
+            if locked:
+                self._send_json(423, {"error": LOCKED_MESSAGE, "locked": True})
+                return
+            remaining = auth.max_failures - failures
+            plural = "" if remaining == 1 else "s"
+            self._send_json(
+                401,
+                {
+                    "error": f"Wrong password. {remaining} attempt{plural} left before "
+                    "the dashboard locks.",
+                    "attempts_left": remaining,
+                },
+            )
+
+        def _auth_logout(self) -> None:
+            token = self._cookie_token()
+            if auth.validate_session(token) is None:
+                self._send_json(401, {"error": "Sign in to use the dashboard."})
+                return
+            auth.end_session(token)
+            self._send_json(200, {"ok": True}, [self._cleared_cookie()])
 
         def _form_route(self):
             match = re.fullmatch(
@@ -1306,6 +1617,11 @@ def make_handler(state: State, store: DashboardStore = None):
         def do_GET(self):
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
+            if path == "/api/auth/status":
+                self._auth_status()
+                return
+            if not self._allowed(path, path.startswith("/api/")):
+                return
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("GET")
                 return
@@ -1313,6 +1629,10 @@ def make_handler(state: State, store: DashboardStore = None):
                 summary = state.snapshot()
                 oc_url, _ = opencode_auth()
                 attach_note_links(summary, oc_url)
+                expiry = auth.validate_session(self._cookie_token())
+                if expiry is not None:
+                    # Timestamps are ms; the header shows the remaining time.
+                    summary["session"] = {"expires_ms": expiry}
                 body = json.dumps(summary).encode()
                 self._send(200, body, "application/json; charset=utf-8")
                 return
@@ -1334,6 +1654,20 @@ def make_handler(state: State, store: DashboardStore = None):
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
+            if not self._same_origin():
+                self._send_json(403, {"error": "Cross-site requests are not allowed."})
+                return
+            if path == "/api/auth/setup":
+                self._auth_setup()
+                return
+            if path == "/api/auth/login":
+                self._auth_login()
+                return
+            if path == "/api/auth/logout":
+                self._auth_logout()
+                return
+            if not self._allowed(path, True):
+                return
             viewed = re.fullmatch(r"/api/opencode/session/([^/]+)/viewed", path)
             if viewed:
                 session_id = viewed.group(1)
@@ -1433,6 +1767,7 @@ def main() -> None:
 
     store = DashboardStore(DB_PATH)
     state = State(store)
+    auth_manager = AuthManager(store)
     state.notify("system", "Dashboard started", f"llama.cpp: {LLAMA_URL}")
 
     hardware = HardwareCollector(state)
@@ -1452,9 +1787,18 @@ def main() -> None:
     for thread in threads:
         thread.start()
 
-    server = make_server(DASH_HOST, DASH_PORT, make_handler(state, store), tls_context=tls_context)
+    server = make_server(
+        DASH_HOST, DASH_PORT, make_handler(state, store, auth_manager), tls_context=tls_context
+    )
     log(f"serving {scheme}://{DASH_HOST}:{DASH_PORT}  (llama.cpp: {LLAMA_URL})")
     log(f"history database: {DB_PATH}")
+    if auth_manager.is_configured():
+        log(
+            f"sign-in: password set  (sessions last "
+            f"{auth_manager.session_seconds // 3600}h from sign-in)"
+        )
+    else:
+        log("sign-in: first run — create a password on first visit")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
