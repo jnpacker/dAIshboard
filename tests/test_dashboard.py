@@ -1572,6 +1572,25 @@ class TestHistoryEndpoints(ServiceTestCase):
         self.assertEqual(payload["items"][0]["form_id"], "form_123")
         self.assertEqual(payload["items"][0]["form_status"], "pending")
 
+    def test_notification_history_pagination(self):
+        """The shared pager's backend pages stored notifications newest
+        first and echoes the requested window."""
+        # seed an isolated kind so nothing else in this shared-state class
+        # can shift the window under this test
+        for i in range(3):
+            self.state.notify("gpu", f"pager note {i}", "pagination probe")
+        _, payload = self.get_json("/api/history/notifications?kind=gpu&limit=2&offset=0")
+        self.assertEqual(payload["total"], 3)
+        self.assertEqual(payload["limit"], 2)
+        self.assertEqual(payload["offset"], 0)
+        self.assertEqual(len(payload["items"]), 2)
+        self.assertEqual(payload["items"][0]["text"], "pager note 2")  # newest first
+        self.assertEqual(payload["items"][1]["text"], "pager note 1")
+        _, payload = self.get_json("/api/history/notifications?kind=gpu&limit=2&offset=2")
+        self.assertEqual(payload["offset"], 2)
+        self.assertEqual(len(payload["items"]), 1)
+        self.assertEqual(payload["items"][0]["text"], "pager note 0")  # oldest last
+
     def test_summary_rebuilds_completion_links(self):
         # a note restored from the store keeps its session id but no URL;
         # /api/summary must rebuild the OpenCode web UI link before serving it
@@ -1958,6 +1977,53 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".sessions li.month-rule", css)
         self.assertIn(".costs-heading", css)
         self.assertIn(".costs-heading h3", css)
+
+    def test_shared_history_pager_layout(self):
+        """The standalone Notification History panel is gone; notifications
+        page in place, and one shared pager — Older on the sessions side,
+        Newer on the notifications side — reads in the direction it steps."""
+        _, body, _ = self.get("/")
+        # the standalone Notification History panel and its own pager are gone
+        self.assertNotIn("Notification History", body)
+        self.assertNotIn('id="history-notes"', body)
+        self.assertNotIn('id="notes-prev"', body)
+        self.assertNotIn('id="notes-next"', body)
+        # no reversed pager labels anywhere on the page
+        self.assertNotIn("\u2039 Newer", body)
+        self.assertNotIn("Older \u203a", body)
+        # the Older button lives at the bottom of the sessions panel, with
+        # sessions range beside it
+        sessions_at = body.index('id="sessions"')
+        older_at = body.index('id="history-prev">\u2039 Older</button>')
+        range_at = body.index('id="history-range"')
+        self.assertLess(sessions_at, older_at)
+        self.assertLess(older_at, range_at)
+        # the Newer button lives at the bottom of the notifications panel,
+        # notifications range beside it
+        notes_at = body.index('id="notes"')
+        notes_range_at = body.index('id="notes-range"')
+        newer_at = body.index('id="history-next">Newer \u203a</button>')
+        self.assertLess(range_at, notes_at)
+        self.assertLess(notes_at, notes_range_at)
+        self.assertLess(notes_range_at, newer_at)
+        _, js, _ = self.get("/app.js")
+        # both lists step together from the shared pair of buttons
+        self.assertIn("renderNotesPanel", js)
+        self.assertIn("sessionsCanGoOlder", js)
+        self.assertIn("sessionsCanGoNewer", js)
+        self.assertIn("notesCanGoOlder", js)
+        self.assertIn("notesCanGoNewer", js)
+        self.assertIn("resetNotesToLivePage", js)
+        # the live page holds exactly one shared page, so stepping back
+        # never skips recorded events
+        self.assertIn("liveNotes.slice(-HISTORY_PAGE_SIZE)", js)
+        # a list that runs out holds its empty state while the other pages on
+        self.assertIn("No notifications on this page.", js)
+        self.assertIn("No sessions on this page", js)
+        # the pager never clamps mid-travel; each list stops at its own end
+        self.assertNotIn("clampToLastPage", js)
+        self.assertNotIn('"notes-prev"', js)
+        self.assertNotIn('"notes-next"', js)
 
     def test_cost_table_scroll_cap_and_collapsed_month(self):
         """Breakdown tables cap at eight rows inside a slim scrollbar region

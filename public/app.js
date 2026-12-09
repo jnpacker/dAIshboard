@@ -42,9 +42,10 @@ const mutedCompletionKeys = new Set();
 let activeQuestion = null;
 let questionRequest = 0;
 const sessionHistory = { items: [], total: 0, offset: 0, status: "", query: "", available: false };
-const noteHistory = { items: [], total: 0, offset: 0 };
+const noteHistory = { items: [], total: 0, offset: 0, available: false, remote: false };
 const costs = { month: "" }; // "" = the current month
 let liveOpencode = null; // latest /api/summary opencode section, for the overlay
+let liveNotes = []; // latest /api/summary notifications, for the live page
 let historySearchTimer = null;
 
 /* ---------- helpers ---------- */
@@ -477,20 +478,26 @@ function renderMergedSessions() {
     } else {
       el.innerHTML = liveRows.map(sessionCardHtml).join("");
     }
-    updateHistoryPager("history-prev", "history-next", "history-range", 0, 0, 0);
+    updateHistoryPager();
     return;
   }
 
   if (!items.length) {
-    // Fresh store: fall back to live rows until the history catches up.
     const filtered = sessionHistory.status || sessionHistory.query;
-    if (!filtered && liveRows.length) {
+    if (offset > 0) {
+      // A page past the end of the recorded list — the notifications list
+      // can page deeper than sessions. Wait here instead of falling back
+      // to live rows, so the shared pager keeps both lists in step.
+      const emptyText = filtered ? "No matching sessions on this page" : "No sessions on this page";
+      el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
+    } else if (!filtered && liveRows.length) {
+      // Fresh store: fall back to live rows until the history catches up.
       el.innerHTML = liveRows.map(sessionCardHtml).join("");
     } else {
       const emptyText = filtered ? "No sessions match" : "No sessions recorded";
       el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
     }
-    updateHistoryPager("history-prev", "history-next", "history-range", offset, items.length, total);
+    updateHistoryPager();
     return;
   }
 
@@ -519,7 +526,7 @@ function renderMergedSessions() {
     html += sessionCardHtml(s);
   });
   el.innerHTML = html;
-  updateHistoryPager("history-prev", "history-next", "history-range", offset, items.length, total);
+  updateHistoryPager();
 }
 
 const NOTE_ICONS = {
@@ -577,14 +584,39 @@ function noteRowHtml(n, interactive) {
 }
 
 function renderNotifications(notes) {
+  liveNotes = Array.isArray(notes) ? notes : [];
+  renderNotesPanel();
+  syncActiveQuestionStatus(liveNotes);
+}
+
+/* The notifications area doubles as the front page of recorded history:
+ * live rows while on the newest page, stored pages from
+ * /api/history/notifications when paging back. Stored rows are read-only —
+ * only the live page carries question answering, session links, and
+ * viewed marking. */
+function renderNotesPanel() {
   const el = $("notes");
-  const items = (notes || []).slice(-20).reverse();
-  if (!items.length) {
-    el.innerHTML = `<li class="empty">Nothing yet — events will appear here.</li>`;
+  if (!noteHistory.remote || !noteHistory.available) {
+    const items = liveNotes.slice(-HISTORY_PAGE_SIZE).reverse();
+    if (!items.length) {
+      el.innerHTML = `<li class="empty">Nothing yet — events will appear here.</li>`;
+    } else {
+      el.innerHTML = items.map((n) => noteRowHtml(n, true)).join("");
+    }
+  } else if (!noteHistory.items.length) {
+    const emptyText = noteHistory.total ? "No notifications on this page." : "No notifications recorded.";
+    el.innerHTML = `<li class="empty">${emptyText}</li>`;
   } else {
-    el.innerHTML = items.map((n) => noteRowHtml(n, true)).join("");
+    el.innerHTML = noteHistory.items.map((n) => noteRowHtml(n, false)).join("");
   }
-  syncActiveQuestionStatus(notes || []);
+  updateHistoryPager();
+}
+
+/* Filter changes return the notifications area to the live front page. */
+function resetNotesToLivePage() {
+  noteHistory.remote = false;
+  noteHistory.offset = 0;
+  renderNotesPanel();
 }
 
 function isAttentionNote(note) {
@@ -1516,14 +1548,52 @@ function initializeCollapsibleCards() {
 
 /* ---------- history & costs (persistent) ---------- */
 
-function updateHistoryPager(prevId, nextId, rangeId, offset, shown, total) {
-  $(prevId).disabled = offset <= 0;
-  $(nextId).disabled = offset + shown >= total;
-  $(rangeId).textContent = total ? `${offset + 1}–${offset + shown} of ${total}` : "0 recorded";
+/* One shared pager with one button on each panel: ‹ Older on the
+ * bottom-left of the sessions panel, Newer › on the bottom-right of the
+ * notifications panel. Both buttons step both lists one page per click;
+ * a button disables only when neither list can move in that direction,
+ * so one list can keep paging while the other waits on its empty state. */
+function pagerRangeText(offset, shown, total) {
+  if (!total) return "0 recorded";
+  if (!shown) return `${total} recorded`;
+  return `${offset + 1}–${offset + shown} of ${total}`;
 }
 
-function clampToLastPage(offset, total) {
-  return Math.floor((total - 1) / HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE;
+function sessionsCanGoOlder() {
+  return sessionHistory.available && sessionHistory.offset + sessionHistory.items.length < sessionHistory.total;
+}
+
+function sessionsCanGoNewer() {
+  return sessionHistory.available && sessionHistory.offset > 0;
+}
+
+function liveNoteCount() {
+  return Math.min(liveNotes.length, HISTORY_PAGE_SIZE);
+}
+
+function notesCanGoOlder() {
+  if (!noteHistory.available) return false;
+  if (noteHistory.remote) {
+    return noteHistory.offset + noteHistory.items.length < noteHistory.total;
+  }
+  return noteHistory.total > liveNoteCount();
+}
+
+function notesCanGoNewer() {
+  return noteHistory.available && noteHistory.remote;
+}
+
+function updateHistoryPager() {
+  $("history-prev").disabled = !sessionsCanGoOlder() && !notesCanGoOlder();
+  $("history-next").disabled = !sessionsCanGoNewer() && !notesCanGoNewer();
+  $("history-range").textContent = sessionHistory.available
+    ? pagerRangeText(sessionHistory.offset, sessionHistory.items.length, sessionHistory.total)
+    : "unavailable";
+  $("notes-range").textContent = !noteHistory.available
+    ? "unavailable"
+    : noteHistory.remote
+      ? pagerRangeText(noteHistory.offset, noteHistory.items.length, noteHistory.total)
+      : "live";
 }
 
 async function fetchSessionHistory(offset = sessionHistory.offset) {
@@ -1537,9 +1607,6 @@ async function fetchSessionHistory(offset = sessionHistory.offset) {
     const response = await fetch(`/api/history/sessions?${params}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
-    if (!payload.items.length && payload.total > 0 && offset > 0) {
-      return fetchSessionHistory(clampToLastPage(offset, payload.total));
-    }
     sessionHistory.items = payload.items || [];
     sessionHistory.total = payload.total || 0;
     sessionHistory.offset = typeof payload.offset === "number" ? payload.offset : offset;
@@ -1563,28 +1630,16 @@ async function fetchNoteHistory(offset = noteHistory.offset) {
     const response = await fetch(`/api/history/notifications?${params}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
-    if (!payload.items.length && payload.total > 0 && offset > 0) {
-      return fetchNoteHistory(clampToLastPage(offset, payload.total));
-    }
     noteHistory.items = payload.items || [];
     noteHistory.total = payload.total || 0;
     noteHistory.offset = typeof payload.offset === "number" ? payload.offset : offset;
-    renderNoteHistory();
+    noteHistory.available = true;
+    renderNotesPanel();
   } catch (err) {
-    $("history-notes").innerHTML = `<li class="empty">History unavailable.</li>`;
-    updateHistoryPager("notes-prev", "notes-next", "notes-range", 0, 0, 0);
+    // The area falls back to the live feed until history returns.
+    noteHistory.available = false;
+    renderNotesPanel();
   }
-}
-
-function renderNoteHistory() {
-  const el = $("history-notes");
-  const items = noteHistory.items;
-  if (!items.length) {
-    el.innerHTML = `<li class="empty">No notifications recorded.</li>`;
-  } else {
-    el.innerHTML = items.map((n) => noteRowHtml(n, false)).join("");
-  }
-  updateHistoryPager("notes-prev", "notes-next", "notes-range", noteHistory.offset, items.length, noteHistory.total);
 }
 
 function costBreakdown(title, rows) {
@@ -1860,6 +1915,7 @@ $("completion-sound").addEventListener("click", () => toggleSoundPreference("com
 $("history-status").addEventListener("change", () => {
   sessionHistory.status = $("history-status").value;
   fetchSessionHistory(0);
+  resetNotesToLivePage();
 });
 $("history-search").addEventListener("input", () => {
   window.clearTimeout(historySearchTimer);
@@ -1868,13 +1924,30 @@ $("history-search").addEventListener("input", () => {
     if (value === sessionHistory.query) return;
     sessionHistory.query = value;
     fetchSessionHistory(0);
+    resetNotesToLivePage();
   }, HISTORY_SEARCH_DEBOUNCE_MS);
 });
+/* The shared pager buttons step both lists together: ‹ Older pages back
+ * through recorded history, Newer › pages forward, and each list stops at
+ * its own boundary. */
 $("history-prev").addEventListener("click", () => {
-  fetchSessionHistory(Math.max(0, sessionHistory.offset - HISTORY_PAGE_SIZE));
+  if (sessionsCanGoOlder()) fetchSessionHistory(sessionHistory.offset + HISTORY_PAGE_SIZE);
+  if (notesCanGoOlder()) {
+    const target = noteHistory.remote ? noteHistory.offset + HISTORY_PAGE_SIZE : 0;
+    noteHistory.remote = true;
+    fetchNoteHistory(target);
+  }
 });
 $("history-next").addEventListener("click", () => {
-  fetchSessionHistory(sessionHistory.offset + HISTORY_PAGE_SIZE);
+  if (sessionsCanGoNewer()) fetchSessionHistory(sessionHistory.offset - HISTORY_PAGE_SIZE);
+  if (notesCanGoNewer()) {
+    if (noteHistory.offset > 0) {
+      fetchNoteHistory(noteHistory.offset - HISTORY_PAGE_SIZE);
+    } else {
+      // One step forward from the newest stored page is the live view.
+      resetNotesToLivePage();
+    }
+  }
 });
 $("cost-prev").addEventListener("click", () => {
   if (!costs.month) return;
@@ -1885,12 +1958,6 @@ $("cost-next").addEventListener("click", () => {
   if (!costs.month) return;
   costs.month = shiftMonth(costs.month, 1);
   fetchCosts();
-});
-$("notes-prev").addEventListener("click", () => {
-  fetchNoteHistory(Math.max(0, noteHistory.offset - HISTORY_PAGE_SIZE));
-});
-$("notes-next").addEventListener("click", () => {
-  fetchNoteHistory(noteHistory.offset + HISTORY_PAGE_SIZE);
 });
 loadMutedCompletionKeys();
 initializeSoundPreferences();

@@ -15,7 +15,9 @@ A local, dependency-free dashboard that shows, in one page:
   once, and a session that runs again reads fresh until opened once more
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
-  alerts, and connect/disconnect events
+  alerts, and connect/disconnect events. The same area carries the recorded
+  notification history: the newest page shows the live interactive feed,
+  and ‹ Older steps back through read-only stored pages of the shared pager
 - **Costs & usage** — a persistent SQLite record of every OpenCode session
   (subagent children and archived sessions included) with cost and token
   totals in dedicated columns, presented one calendar month at a time (the
@@ -31,10 +33,15 @@ A local, dependency-free dashboard that shows, in one page:
   per-message usage metadata, so a session spanning month boundaries lands
   in the month its usage actually happened
 - **Session history** — the Agents & Sessions panel is the one session
-  table: it pages through recorded history with the same Older/Newer pager
-  as the notification history, plus the status filter and title search
-  (subagent children stay out of the list, like the live view, while the
-  store keeps them for cost aggregation). Horizontal day rulers separate
+  table: it pages through recorded history with the status filter and
+  title search (subagent children stay out of the list, like the live view,
+  while the store keeps them for cost aggregation). One shared pager steps
+  the sessions list and the Notifications history together: ‹ Older sits at
+  the bottom-left of the sessions panel and Newer › at the bottom-right of
+  the notifications panel, and each click moves both one page; a list that
+  runs out holds its empty state while the other keeps paging, a button
+  disables only when neither list can move that way, and the filter or
+  search returns both lists to their newest page. Horizontal day rulers separate
   each day's sessions, with stronger month rulers while paging back;
   timestamps stay relative ("2h ago") for the last day and switch to
   absolute dates for older items, and live rows overlay the stored ones so
