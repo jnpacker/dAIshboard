@@ -247,14 +247,21 @@ against the stored hash server-side).
   header are refused outright, and the `SameSite=Strict` cookie never
   leaves the dashboard's own origin, so another page cannot drive the
   dashboard's endpoints from a signed-in browser.
-- **Forgot the password?** Delete the stored hash and complete first-run
-  setup again:
+- **Forgot the password?** Reset it locally from the CLI on the machine
+  where the dashboard runs:
 
   ```sh
-  sqlite3 ~/.local/state/llamacpp-dashboard/dashboard.db \
-    "DELETE FROM meta WHERE key='auth_credential';"
-  make restart   # or: systemctl --user restart llamacpp-dashboard.service
+  make reset-password   # or: python3 scripts/reset_password.py
+  make restart          # or: systemctl --user restart llamacpp-dashboard.service
   ```
+
+  The command clears the stored hash from the dashboard database
+  (`DASH_DB`; point `DASH_DB=<path> make reset-password` or
+  `--db <path>` at a non-default database) and asks for confirmation —
+  pass `--yes` to skip it when scripting. It also clears a lockout after
+  five wrong attempts. Restart afterwards: a running dashboard keeps its
+  in-memory copy of the password until it restarts, and the next visit
+  shows the first-run setup screen again.
 
 This is an access barrier for a localhost service, not a hardened login
 system: someone who controls the machine, the browser profile, or the

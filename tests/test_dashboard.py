@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -2878,6 +2879,61 @@ class TestAuthGate(unittest.TestCase):
             self.assertTrue(fresh.clear_auth_credential())
             recovered = server.AuthManager(fresh, pbkdf2_iterations=1_000)
             self.assertFalse(recovered.is_configured())  # back to first-run setup
+
+    def test_cli_reset_clears_stored_password(self):
+        """`make reset-password` clears the hash from the command line."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "dashboard.db"
+            fresh = store.DashboardStore(db_path)
+            fresh.set_auth_credential({"hash": "x", "salt": "y", "iterations": 5})
+            fresh.close()
+            script = Path(server.BASE_DIR) / "scripts" / "reset_password.py"
+            result = subprocess.run(  # noqa: S603 — fixed argv: this checkout's reset script
+                [sys.executable, str(script), "--db", str(db_path), "--yes"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Password cleared", result.stdout)
+            self.assertIn("Restart the dashboard", result.stdout)
+            # the stored row is gone: a restart returns the dashboard to setup
+            reopened = store.DashboardStore(db_path)
+            self.addCleanup(reopened.close)
+            self.assertIsNone(reopened.get_auth_credential())
+            # idempotent: nothing stored reads as already-reset
+            result = subprocess.run(  # noqa: S603 — fixed argv: this checkout's reset script
+                [sys.executable, str(script), "--db", str(db_path), "--yes"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("No password is stored", result.stdout)
+
+    def test_cli_reset_refuses_without_confirmation(self):
+        """Without --yes, a non-tty run must refuse and change nothing."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "dashboard.db"
+            fresh = store.DashboardStore(db_path)
+            fresh.set_auth_credential({"hash": "x", "salt": "y", "iterations": 5})
+            fresh.close()
+            script = Path(server.BASE_DIR) / "scripts" / "reset_password.py"
+            result = subprocess.run(  # noqa: S603 — fixed argv: this checkout's reset script
+                [sys.executable, str(script), "--db", str(db_path)],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("pass --yes", result.stdout)
+            reopened = store.DashboardStore(db_path)
+            self.addCleanup(reopened.close)
+            self.assertIsNotNone(reopened.get_auth_credential())
 
 
 if __name__ == "__main__":
