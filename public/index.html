@@ -8,10 +8,48 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div class="auth-gate" id="auth-gate">
+    <form class="auth-card" id="auth-setup-form" hidden>
+      <h2>Set the dashboard password</h2>
+      <p class="auth-hint">Choose the password that guards this dashboard. Only a one-way
+        hash of it is stored, and each sign-in grants access for 8 hours. Minimum 8
+        characters.</p>
+      <label for="auth-new-password">Password</label>
+      <input id="auth-new-password" type="password" autocomplete="new-password" minlength="8" required>
+      <label for="auth-confirm-password">Confirm password</label>
+      <input id="auth-confirm-password" type="password" autocomplete="new-password" minlength="8" required>
+      <p class="auth-error" id="auth-setup-error" role="alert"></p>
+      <button class="auth-submit" id="auth-setup-submit" type="submit">Save password &amp; open dashboard</button>
+    </form>
+    <form class="auth-card" id="auth-login-form" hidden>
+      <h2>Dashboard locked</h2>
+      <p class="auth-hint">Enter the dashboard password to continue. Access lasts 8 hours
+        from sign-in, then this screen returns.</p>
+      <label for="auth-password">Password</label>
+      <input id="auth-password" type="password" autocomplete="current-password" required>
+      <p class="auth-error" id="auth-login-error" role="alert"></p>
+      <button class="auth-submit" id="auth-login-submit" type="submit">Unlock dashboard</button>
+    </form>
+    <div class="auth-card" id="auth-locked" hidden>
+      <h2>Too many failed attempts</h2>
+      <p class="auth-hint">Five wrong passwords lock the dashboard. Restart the dashboard
+        software — for example <code>make restart</code> or
+        <code>systemctl --user restart llamacpp-dashboard.service</code> — to unlock it.
+        The saved password keeps working afterwards.</p>
+    </div>
+  </div>
   <div class="wrap">
     <header>
       <h1>Agent &amp; Inference Dashboard</h1>
       <div class="header-actions">
+        <button class="session-lock" id="session-lock" type="button"
+                title="End this dashboard session now" aria-label="Lock the dashboard now">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M7 10V7a5 5 0 0 1 10 0v3"></path>
+            <rect x="5" y="10" width="14" height="10" rx="2"></rect>
+          </svg>
+          <span id="session-lock-label">8h</span>
+        </button>
         <div class="font-controls" role="group" aria-label="Dashboard text size">
           <button id="font-decrease" type="button" aria-label="Decrease dashboard text size">A−</button>
           <button id="font-reset" type="button" aria-label="Reset dashboard text size to default" aria-live="polite">100%</button>
@@ -167,6 +205,7 @@
       <span>local dashboard · no data leaves this machine</span>
     </footer>
   </div>
+  <script src="auth.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

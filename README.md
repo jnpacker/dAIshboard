@@ -66,6 +66,11 @@ expanded the first time the page loads after a dashboard restart, and each
 card's choice is remembered across page refreshes for as long as the
 dashboard keeps running.
 
+The whole dashboard sits behind a **password gate**: a first-run setup
+screen creates the password (stored only as a one-way hash), each sign-in
+lasts 8 hours, and five consecutive wrong passwords lock the dashboard
+until it restarts. See [Sign-in & security](#sign-in--security).
+
 Notifications do not expose session commands; the whole pending-question card is
 clickable and opens the answer form. **Session failed** and **Session completed**
 notifications link to that session in the OpenCode web UI without submitting a
@@ -96,7 +101,8 @@ The header’s **A−** and **A+** controls adjust dashboard text from 80% to 15
 in 10% steps. The percentage button resets text to the 100% default, and the
 selected size is remembered across reloads. The question dialog is exempt: it
 always renders at its original text size, so the popup stays compact and
-matches the core dashboard page.
+matches the core dashboard page. Next to them, the **lock button** shows the
+time left in the current sign-in session and locks the dashboard on click.
 
 The **Theme** selector at the bottom of the dashboard offers Green, Amber,
 Black, Dark Grey, and the pastel Lavender, Mint, Rose, and Sky palettes. Green
@@ -135,6 +141,13 @@ python3 server.py
 # open http://127.0.0.1:7860
 ```
 
+The first visit shows a **setup screen**: choose the dashboard password
+(8+ characters, typed twice). Every later visit asks for it, and each
+sign-in grants access for **8 hours** — the lock button in the header shows
+the time remaining and can end the session immediately. Five consecutive
+wrong passwords lock the dashboard until it is restarted (the saved
+password keeps working afterwards).
+
 To install and start the dashboard as a user-level systemd service:
 
 ```sh
@@ -169,15 +182,19 @@ GitHub Actions runs all of these on every push to `main` and on pull
 requests (`.github/workflows/ci.yml`): a lint job, a test job, and a
 build-and-run job that byte-compiles the sources and smoke-tests the
 running server. The smoke test needs no llama.cpp or OpenCode services —
-it starts `server.py` on a free loopback port with a temporary `DASH_DB`
-and probes the static assets and JSON endpoints.
+it starts `server.py` on a free loopback port with a temporary `DASH_DB`,
+walks the whole sign-in flow (first-run setup, the 8-hour session, the
+five-strike lockout, and a restart that unlocks while keeping the
+password), and probes the static assets and JSON endpoints.
 
 The test suite covers parsing helpers, notification and form lifecycle,
 session row building, both collectors and the form proxy against fake
 loopback HTTP services, SQLite persistence and restart survival, the
 paginated session sync, daily usage aggregation and its incremental message
-sync, the history and cost endpoints, and the dashboard's
-own HTTP server. The JavaScript
+sync, the history and cost endpoints, the dashboard's
+own HTTP server, and the password gate (first-run setup, sign-in,
+sign-out, session expiry, cross-site refusal, the five-strike lockout, and
+the restart behavior). The JavaScript
 syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
 
@@ -189,6 +206,8 @@ once: `make setup` (installs to the user site — no Node required).
 | `DASH_HOST`             | `127.0.0.1`                      | Bind address                     |
 | `DASH_POLL`             | `2`                              | Collector poll interval (seconds)|
 | `DASH_SYNC_INTERVAL`    | `1800`                           | Full session sync interval (seconds) |
+| `DASH_SESSION_SECONDS`  | `28800` (8 hours)                | Sign-in session length           |
+| `DASH_PBKDF2_ITERATIONS`| `600000`                         | Password hash work factor (min 1000) |
 | `DASH_DB`               | `~/.local/state/llamacpp-dashboard/dashboard.db` | SQLite history database |
 | `LLAMA_URL`             | `http://127.0.0.1:8080`          | llama.cpp server base URL        |
 | `OPENCODE_SERVICE_JSON` | `~/.local/state/opencode/service.json` | OpenCode service registration |
@@ -199,6 +218,47 @@ The OpenCode service URL and password are read from the local service
 registration file (`opencode service status` shows the URL); the
 `OPENCODE_*` variables override that when the dashboard runs on another
 machine.
+
+## Sign-in & security
+
+The dashboard requires a password. On first run the page shows a setup
+screen instead of the dashboard; it stores only a **one-way salted hash**
+(PBKDF2-HMAC-SHA256) in the SQLite database — the password itself is never
+written anywhere and is never sent to the browser (sign-in POSTs compare
+against the stored hash server-side).
+
+- **Sessions.** A successful sign-in sets an HTTP-only `SameSite=Strict`
+  session cookie that is valid for 8 hours (`DASH_SESSION_SECONDS`) from
+  the moment of sign-in, then the sign-in screen returns. Restarting the
+  dashboard ends all open sessions — sessions live in memory, only the
+  password hash is persisted. The header's lock button shows the time left
+  and ends the session on click.
+- **What the gate covers.** Every API endpoint (`/api/summary`, history,
+  costs, and the OpenCode form proxy — including answer replies) and
+  `app.js` require a session. Only the page shell, its stylesheet, the
+  sign-in script (`auth.js`), icons, and the sign-in endpoints are served
+  without one.
+- **Lockout.** Five consecutive wrong passwords lock the whole dashboard —
+  including already-open sessions — until the software restarts
+  (`make restart` or `systemctl --user restart llamacpp-dashboard.service`).
+  A successful sign-in resets the count; a restart clears the lock while
+  keeping the saved password.
+- **Cross-site protection.** `POST` requests carrying a foreign `Origin`
+  header are refused outright, and the `SameSite=Strict` cookie never
+  leaves the dashboard's own origin, so another page cannot drive the
+  dashboard's endpoints from a signed-in browser.
+- **Forgot the password?** Delete the stored hash and complete first-run
+  setup again:
+
+  ```sh
+  sqlite3 ~/.local/state/llamacpp-dashboard/dashboard.db \
+    "DELETE FROM meta WHERE key='auth_credential';"
+  make restart   # or: systemctl --user restart llamacpp-dashboard.service
+  ```
+
+This is an access barrier for a localhost service, not a hardened login
+system: someone who controls the machine, the browser profile, or the
+database file can bypass it.
 
 ## Persistence
 
@@ -236,7 +296,9 @@ so switching between worktrees keeps one shared history.
   calendar month. Sessions deleted upstream are excluded from daily and
   monthly totals alike.
 - **Privacy** — only metadata is stored (titles, agents, models, tokens,
-  costs); message and reasoning content never enters the database.
+  costs); message and reasoning content never enters the database. The
+  dashboard's own password is stored as a salted one-way hash in the same
+  database, never in readable form.
 
 ## Data sources
 
@@ -258,6 +320,12 @@ views over the persistent history:
 current month, with `earliest_month` and `current_month` for the pager —
 plus a `today` section for the daily card). The server
 attaches the local OpenCode credentials to the upstream form requests.
+
+The sign-in API is the only part served without a session:
+`GET /api/auth/status` (what the gate should show), `POST /api/auth/setup`
+(first-run password creation), and `POST /api/auth/login`; `POST
+/api/auth/logout` ends the current session. All the other endpoints above
+require the session cookie.
 
 ## Notes & limitations
 
@@ -282,5 +350,8 @@ attaches the local OpenCode credentials to the upstream form requests.
   `nvidia-smi`. Intel GPUs (including Intel Arc) are not currently monitored.
 - Token rates are computed by diffing `/slots` counters between polls
   (smoothed); enabling `--metrics` on `llama-server` is not required.
-- Everything stays on localhost; the server binds `127.0.0.1` by
-  default.
+- Everything stays on localhost; the server binds `127.0.0.1` by default,
+  and a password gate protects the page and every API. Cookies are
+  host-scoped, not port-scoped: running two dashboard instances on the
+  same host at once means each sign-in replaces the other's browser
+  session.

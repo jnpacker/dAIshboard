@@ -21,6 +21,7 @@ select = [
 ]
 "scripts/smoke_test.py" = [
     "S310", # probes loopback URLs this script builds itself, never user input
+    "S105", # throwaway password for the temporary smoke-server database
 ]
 "tests/*" = [
     "S101", # assert is the point of unittest

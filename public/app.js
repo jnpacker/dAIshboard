@@ -1134,6 +1134,7 @@ async function openQuestion(sessionId, formId) {
     const response = await fetch(questionEndpoint(sessionId, formId), { cache: "no-store" });
     const payload = await response.json();
     if (request !== questionRequest) return;
+    if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(payload.error || "Could not load this question.");
     let form = payload;
     while (form && form.data && typeof form.data === "object") form = form.data;
@@ -1219,6 +1220,7 @@ async function submitCurrentQuestion() {
       body: JSON.stringify({ answer }),
     });
     const payload = await response.json();
+    if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(payload.error || "OpenCode could not accept this answer.");
     setQuestionStatus("Answer submitted. OpenCode confirmed the reply.");
     $("question-title").textContent = "Question answered";
@@ -1535,6 +1537,7 @@ async function fetchSessionHistory(offset = sessionHistory.offset) {
     if (sessionHistory.status) params.set("status", sessionHistory.status);
     if (sessionHistory.query) params.set("q", sessionHistory.query);
     const response = await fetch(`/api/history/sessions?${params}`, { cache: "no-store" });
+    if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
     if (!payload.items.length && payload.total > 0 && offset > 0) {
@@ -1561,6 +1564,7 @@ async function fetchNoteHistory(offset = noteHistory.offset) {
       offset: String(offset),
     });
     const response = await fetch(`/api/history/notifications?${params}`, { cache: "no-store" });
+    if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
     if (!payload.items.length && payload.total > 0 && offset > 0) {
@@ -1783,6 +1787,7 @@ async function fetchCosts() {
     if (costs.month) params.set("month", costs.month);
     const suffix = params.toString() ? `?${params}` : "";
     const response = await fetch(`/api/costs${suffix}`, { cache: "no-store" });
+    if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     renderCosts(await response.json());
   } catch (err) {
@@ -1803,11 +1808,53 @@ function refreshHistory() {
 
 /* ---------- main loop ---------- */
 
+/* ---------- session (8-hour sign-in) ---------- */
+
+/* A session lasts 8 hours from sign-in. When any request comes back 401
+ * (session expired) or 423 (dashboard locked), reload: auth.js then shows
+ * the sign-in screen again. */
+function handleAuthLoss(response) {
+  if (response && (response.status === 401 || response.status === 423)) {
+    window.location.reload();
+    return true;
+  }
+  return false;
+}
+
+function remainingSessionText(ms) {
+  const minutes = Math.max(1, Math.round(ms / 60000));
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/* The header lock button doubles as a countdown: it shows the time left
+ * until this session ends and locks the dashboard when clicked. */
+function updateSessionLock(expiresMs) {
+  const button = $("session-lock");
+  if (!button || !expiresMs) return;
+  const remaining = expiresMs - Date.now();
+  if (remaining <= 0) return;
+  $("session-lock-label").textContent = remainingSessionText(remaining);
+  button.title = `Click to lock now — access ends at ${new Date(expiresMs).toLocaleTimeString()}`;
+}
+
+async function lockDashboard() {
+  try {
+    await fetch("/api/auth/logout", { method: "POST" });
+  } catch (err) {
+    // The reload below brings the sign-in screen back either way.
+  }
+  window.location.reload();
+}
+
 function render(summary) {
   const hw = summary.hardware || {};
   const llm = summary.llamacpp || {};
   const oc = summary.opencode || {};
 
+  if (summary.session && summary.session.expires_ms) {
+    updateSessionLock(summary.session.expires_ms);
+  }
   syncCardRun(summary);
   setPill("pill-opencode", !!oc.connected, "OpenCode");
   setPill("pill-llama", !!llm.connected, "llama.cpp");
@@ -1822,6 +1869,7 @@ function render(summary) {
 async function tick() {
   try {
     const resp = await fetch("/api/summary", { cache: "no-store" });
+    if (handleAuthLoss(resp)) return;
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     render(await resp.json());
     lastFetchOk = Date.now();
@@ -1853,6 +1901,7 @@ setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
 initializeFontControls();
 initializeThemeControls();
+$("session-lock").addEventListener("click", lockDashboard);
 refreshHistory();
 setInterval(refreshHistory, HISTORY_POLL_MS);
 $("question-sound").addEventListener("click", () => toggleSoundPreference("question"));

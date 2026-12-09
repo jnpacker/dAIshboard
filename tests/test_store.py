@@ -796,5 +796,36 @@ class TestDefaultDbPath(unittest.TestCase):
         self.assertIn("llamacpp-dashboard", str(path))
 
 
+class TestAuthCredential(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = store.DashboardStore(Path(directory.name) / "dashboard.db")
+        self.addCleanup(self.store.close)
+
+    def test_roundtrip_and_clear(self):
+        record = {"hash": "deadbeef", "salt": "cafe", "iterations": 1000, "set_ms": 5}
+        self.assertTrue(self.store.set_auth_credential(record))
+        self.assertEqual(self.store.get_auth_credential(), record)
+        # a fresh store over the same database sees it too (restart)
+        reopened = store.DashboardStore(self.store.path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.get_auth_credential(), record)
+        self.assertTrue(self.store.clear_auth_credential())
+        self.assertIsNone(self.store.get_auth_credential())
+        self.assertTrue(reopened.clear_auth_credential())  # idempotent
+
+    def test_missing_and_corrupt_records_read_as_unset(self):
+        self.assertIsNone(self.store.get_auth_credential())
+        for value in ("not json at all", "[1, 2]", '{"hash": 5}', '{"salt": "x"}'):
+            with self.store.lock, self.store._conn:
+                self.store._conn.execute(
+                    "INSERT INTO meta(key, value) VALUES('auth_credential', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (value,),
+                )
+            self.assertIsNone(self.store.get_auth_credential(), value)
+
+
 if __name__ == "__main__":
     unittest.main()
