@@ -2242,9 +2242,11 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="auth-login-error"', body)
         self.assertIn("8 hours", body)
         self.assertIn("auth.js", body)
-        # the header lock control doubles as the session countdown
+        # the header logoff control keeps the session countdown visible
         self.assertIn('id="session-lock"', body)
+        self.assertIn(">Log off</span>", body)
         self.assertIn('id="session-lock-label"', body)
+        self.assertIn('id="session-logout-error"', body)
         status, js, ctype = self.get("/auth.js")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/javascript"))
@@ -2255,10 +2257,13 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("handleAuthLoss", js)
         self.assertIn("updateSessionLock", js)
         self.assertIn("session-lock-label", js)
+        self.assertIn("response.ok || response.status === 401 || response.status === 423", js)
+        self.assertIn("Could not log off. Please try again.", js)
         _, css, _ = self.get("/style.css")
         self.assertIn(".auth-gate", css)
         self.assertIn(".auth-card", css)
         self.assertIn(".session-lock", css)
+        self.assertIn(".session-logout-error", css)
 
     def test_merged_session_panel_and_month_costs(self):
         """Session history is browsed inside the main sessions panel with day

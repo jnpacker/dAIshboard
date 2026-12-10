@@ -124,8 +124,10 @@ The header’s **A−** and **A+** controls adjust dashboard text from 80% to 15
 in 10% steps. The percentage button resets text to the 100% default, and the
 selected size is remembered across reloads. The question dialog is exempt: it
 always renders at its original text size, so the popup stays compact and
-matches the core dashboard page. Next to them, the **lock button** shows the
-time left in the current sign-in session and locks the dashboard on click.
+matches the core dashboard page. Next to them, the **Log off** button shows
+the time left in the current sign-in session and ends that session when
+clicked. If the logout request fails, the dashboard stays open and shows an
+error so you can retry.
 
 The **Theme** selector at the bottom of the dashboard offers Green, Amber,
 Black, Dark Grey, and the pastel Lavender, Mint, Rose, and Sky palettes. Green

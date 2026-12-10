@@ -1469,10 +1469,16 @@ footer {
 .auth-submit:disabled { opacity: 0.6; cursor: wait; }
 .auth-submit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ---------- header session lock ---------- */
+/* ---------- header session logoff ---------- */
 
-/* A pill-like control beside the status pills: shows the time left in the
-   8-hour session and locks the dashboard when clicked. */
+/* A pill-like control beside the status pills: makes logoff discoverable
+   while keeping the remaining session time visible. */
+.session-control {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
 .session-lock {
   display: inline-flex;
   align-items: center;
@@ -1489,12 +1495,19 @@ footer {
 }
 
 .session-lock svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
   stroke-linecap: round;
+}
+
+.session-logout-error {
+  max-width: 18rem;
+  margin: 0;
+  color: var(--red);
+  font-size: 0.7857rem;
 }
 
 .session-lock:hover { background: var(--hover); border-color: var(--hover-border); color: var(--text); }

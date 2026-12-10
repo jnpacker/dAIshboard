@@ -2030,24 +2030,36 @@ function remainingSessionText(ms) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-/* The header lock button doubles as a countdown: it shows the time left
- * until this session ends and locks the dashboard when clicked. */
+/* The header logoff button keeps the remaining session time visible. */
 function updateSessionLock(expiresMs) {
   const button = $("session-lock");
   if (!button || !expiresMs) return;
   const remaining = expiresMs - Date.now();
   if (remaining <= 0) return;
   $("session-lock-label").textContent = remainingSessionText(remaining);
-  button.title = `Click to lock now — access ends at ${new Date(expiresMs).toLocaleTimeString()}`;
+  button.title = `Log off now — access ends at ${new Date(expiresMs).toLocaleTimeString()}`;
 }
 
 async function lockDashboard() {
+  const button = $("session-lock");
+  const error = $("session-logout-error");
+  error.hidden = true;
+  error.textContent = "";
+  button.disabled = true;
+
   try {
-    await fetch("/api/auth/logout", { method: "POST" });
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    if (response.ok || response.status === 401 || response.status === 423) {
+      window.location.reload();
+      return;
+    }
   } catch (err) {
-    // The reload below brings the sign-in screen back either way.
+    // Keep the dashboard available so the user can retry.
   }
-  window.location.reload();
+
+  error.textContent = "Could not log off. Please try again.";
+  error.hidden = false;
+  button.disabled = false;
 }
 
 function render(summary) {
