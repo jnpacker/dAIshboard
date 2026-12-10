@@ -13,7 +13,6 @@ const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
 const MUTED_COMPLETIONS_PREFERENCE_KEY = "agent-dashboard.muted-completions";
-const NOTIFICATION_SHORTCUT_PREFERENCE_KEY = "agent-dashboard.notification-shortcut-enabled";
 const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
@@ -48,8 +47,7 @@ const noteHistory = { items: [], total: 0, offset: 0, available: false, remote: 
 const costs = { month: "" }; // "" = the current month
 let liveOpencode = null; // latest /api/summary opencode section, for the overlay
 let liveNotes = []; // latest /api/summary notifications, for the live page
-let liveNotifications = []; // latest /api/summary notifications, for the open-latest shortcut
-let notificationShortcutEnabled = true; // the 'n' key; the Open latest button always works
+let liveNotifications = []; // latest /api/summary notifications, for the 'n' shortcut
 let notesStatusTimer = null;
 let historySearchTimer = null;
 
@@ -894,7 +892,6 @@ function isTypingTarget(target) {
 }
 
 function notificationShortcutShouldFire(event) {
-  if (!notificationShortcutEnabled) return false;
   if ($("question-dialog").open) return false; // never steal keys mid-answer
   if (event.ctrlKey || event.altKey || event.metaKey) return false;
   if (event.repeat || event.isComposing) return false;
@@ -902,44 +899,12 @@ function notificationShortcutShouldFire(event) {
   return !isTypingTarget(event.target);
 }
 
-function updateNotificationShortcutControls() {
-  const button = $("shortcut-toggle");
-  button.classList.toggle("is-muted", !notificationShortcutEnabled);
-  button.setAttribute("aria-pressed", String(notificationShortcutEnabled));
-  button.querySelector(".sound-state").textContent = notificationShortcutEnabled ? "On" : "Off";
-  button.title = notificationShortcutEnabled
-    ? "Disable the n keyboard shortcut. The Open latest button keeps working."
-    : "Enable the n keyboard shortcut";
-  const hint = $("open-latest-key");
-  if (hint) hint.hidden = !notificationShortcutEnabled;
-}
-
-function toggleNotificationShortcut() {
-  notificationShortcutEnabled = !notificationShortcutEnabled;
-  try {
-    window.localStorage.setItem(
-      NOTIFICATION_SHORTCUT_PREFERENCE_KEY,
-      String(notificationShortcutEnabled)
-    );
-  } catch (err) {
-    // The choice lasts for this page when browser storage is unavailable.
-  }
-  updateNotificationShortcutControls();
-}
-
 function initializeNotificationShortcut() {
-  try {
-    notificationShortcutEnabled =
-      window.localStorage.getItem(NOTIFICATION_SHORTCUT_PREFERENCE_KEY) !== "false";
-  } catch (err) {
-    // The shortcut defaults to enabled when browser storage is unavailable.
-  }
   document.addEventListener("keydown", (event) => {
     if (!notificationShortcutShouldFire(event)) return;
     event.preventDefault();
     openLatestActiveNotification();
   });
-  updateNotificationShortcutControls();
 }
 
 function setQuestionStatus(message, error = false) {
@@ -2184,8 +2149,6 @@ $("notes").addEventListener("keydown", (event) => {
   event.preventDefault();
   openQuestion(item.dataset.sessionId, item.dataset.formId);
 });
-$("open-latest").addEventListener("click", openLatestActiveNotification);
-$("shortcut-toggle").addEventListener("click", toggleNotificationShortcut);
 $("question-fields").addEventListener("keydown", (event) => {
   const card = event.target.closest(".answer-card");
   if (!card || card.disabled) return;

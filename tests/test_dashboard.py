@@ -335,7 +335,7 @@ OC_PERMS_SAMPLE = [{"sessionID": "ses_work", "type": "bash"}]
 
 
 class TestOpenLatestNotification(unittest.TestCase):
-    """Model open-latest selection and 'n' key gating; app.js is syntax-checked separately."""
+    """Model latest-note selection and 'n' key gating; app.js is syntax-checked separately."""
 
     @staticmethod
     def completion_key(note):
@@ -379,9 +379,7 @@ class TestOpenLatestNotification(unittest.TestCase):
         return None
 
     @staticmethod
-    def shortcut_fires(event, shortcut_enabled=True, dialog_open=False):
-        if not shortcut_enabled:
-            return False
+    def shortcut_fires(event, dialog_open=False):
         if dialog_open:
             return False
         if event.get("ctrl") or event.get("alt") or event.get("meta"):
@@ -555,9 +553,8 @@ class TestOpenLatestNotification(unittest.TestCase):
         self.assertTrue(self.shortcut_fires({"key": "n", "target_tag": "BUTTON"}))
         self.assertTrue(self.shortcut_fires({"key": "n", "target_tag": "LI"}))
 
-    def test_shortcut_does_not_fire_disabled_or_while_dialog_open(self):
+    def test_shortcut_does_not_fire_while_dialog_open(self):
         base = {"key": "n", "target_tag": "BODY"}
-        self.assertFalse(self.shortcut_fires(base, shortcut_enabled=False))
         self.assertFalse(self.shortcut_fires(base, dialog_open=True))
 
 
@@ -2697,15 +2694,26 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.system.started .icon { color: var(--green); }", css)
 
     def test_open_latest_notification_shortcut(self):
-        """The Notifications panel offers Open latest (n): the newest
-        actionable notification opens — a pending question in the answer
-        dialog, an unattended completion in the OpenCode web UI — and the
-        single-letter shortcut can be switched off without disabling the
-        button."""
+        """The n shortcut opens the newest actionable notification, and the
+        Notifications panel explains keyboard navigation without redundant
+        Open latest or shortcut-toggle controls."""
         _, body, _ = self.get("/")
-        self.assertIn('id="open-latest"', body)
-        self.assertIn('id="open-latest-key"', body)
-        self.assertIn('id="shortcut-toggle"', body)
+        self.assertNotIn('id="open-latest"', body)
+        self.assertNotIn('id="open-latest-key"', body)
+        self.assertNotIn('id="shortcut-toggle"', body)
+        self.assertIn('<details class="shortcut-help">', body)
+        self.assertIn(
+            '<summary class="sound-control shortcut-help-trigger">Shortcuts</summary>',
+            body,
+        )
+        self.assertIn("<kbd>n</kbd>", body)
+        self.assertIn("<kbd>↑</kbd> <kbd>↓</kbd><br><kbd>←</kbd> <kbd>→</kbd>", body)
+        self.assertIn("<kbd>Enter</kbd>", body)
+        self.assertIn("<kbd>Space</kbd>", body)
+        self.assertIn("Move between choices in the current question.", body)
+        self.assertIn("Select a single choice or submit an answer.", body)
+        self.assertIn('id="completion-sound"', body)
+        self.assertIn("<span>Completion</span>", body)
         self.assertIn('id="notes-status"', body)
         self.assertIn('role="status"', body)
         _, js, _ = self.get("/app.js")
@@ -2741,13 +2749,13 @@ class TestDashboardServer(unittest.TestCase):
         ]
         for preference in ("alertsEnabled", "questionSoundEnabled", "completionSoundEnabled"):
             self.assertNotIn(preference, block)
-        # The single-letter shortcut is a remembered, toggleable preference.
-        self.assertIn("NOTIFICATION_SHORTCUT_PREFERENCE_KEY", js)
-        self.assertIn("agent-dashboard.notification-shortcut-enabled", js)
+        # The shortcut remains enabled without an on/off preference or UI.
+        self.assertNotIn("notificationShortcutEnabled", js)
+        self.assertNotIn("notification-shortcut-enabled", js)
         self.assertIn("initializeNotificationShortcut", js)
         _, css, _ = self.get("/style.css")
-        self.assertIn(".open-latest", css)
-        self.assertIn(".key-cap", css)
+        self.assertIn(".shortcut-help-popover", css)
+        self.assertIn(".shortcut-help-trigger", css)
         self.assertIn(".notes-status", css)
         self.assertIn(".notes-status:empty", css)
 
