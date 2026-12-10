@@ -55,14 +55,19 @@
     <header>
       <h1>Agent &amp; Inference Dashboard</h1>
       <div class="header-actions">
-        <button class="session-lock" id="session-lock" type="button"
-                title="End this dashboard session now" aria-label="Lock the dashboard now">
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M7 10V7a5 5 0 0 1 10 0v3"></path>
-            <rect x="5" y="10" width="14" height="10" rx="2"></rect>
-          </svg>
-          <span id="session-lock-label">8h</span>
-        </button>
+        <div class="session-control">
+          <button class="session-lock" id="session-lock" type="button"
+                  title="End this dashboard session now">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M10 17l5-5-5-5"></path>
+              <path d="M15 12H3"></path>
+              <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"></path>
+            </svg>
+            <span>Log off</span>
+            <span id="session-lock-label">8h</span>
+          </button>
+          <p class="session-logout-error" id="session-logout-error" role="alert" hidden></p>
+        </div>
         <div class="font-controls" role="group" aria-label="Dashboard text size">
           <button id="font-decrease" type="button" aria-label="Decrease dashboard text size">A−</button>
           <button id="font-reset" type="button" aria-label="Reset dashboard text size to default" aria-live="polite">100%</button>
