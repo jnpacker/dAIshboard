@@ -13,6 +13,7 @@ Run from the project root:
 """
 
 import base64
+import concurrent.futures
 import copy
 import json
 import os
@@ -2240,6 +2241,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="auth-new-password"', body)
         self.assertIn('id="auth-confirm-password"', body)
         self.assertIn('id="auth-login-error"', body)
+        self.assertIn('id="auth-theme-select" aria-label="Dashboard color theme"', body)
         self.assertIn("8 hours", body)
         self.assertIn("auth.js", body)
         # the header lock control doubles as the session countdown
@@ -2251,6 +2253,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("/api/auth/status", js)
         self.assertIn("/api/auth/setup", js)
         self.assertIn("/api/auth/login", js)
+        self.assertIn("persistThemePreference", js)
+        self.assertIn("initializeGateTheme", js)
         _, js, _ = self.get("/app.js")
         self.assertIn("handleAuthLoss", js)
         self.assertIn("updateSessionLock", js)
@@ -2258,6 +2262,8 @@ class TestDashboardServer(unittest.TestCase):
         _, css, _ = self.get("/style.css")
         self.assertIn(".auth-gate", css)
         self.assertIn(".auth-card", css)
+        self.assertIn(".auth-card[hidden] { display: none; }", css)
+        self.assertIn(".auth-theme-controls", css)
         self.assertIn(".session-lock", css)
 
     def test_merged_session_panel_and_month_costs(self):
@@ -2482,9 +2488,22 @@ class TestDashboardServer(unittest.TestCase):
         self.assertNotIn("760px", body)
 
     def test_theme_selector_and_persistent_palettes(self):
-        """The bottom-of-page theme selector offers all palettes and restores
-        valid selections while safely falling back when storage is unavailable."""
+        """Both auth and dashboard theme selectors offer every palette."""
         _, page, _ = self.get("/")
+        auth_gate = page[page.index('id="auth-gate"') : page.index('<div class="wrap">')]
+        self.assertIn('id="auth-theme-select" aria-label="Dashboard color theme"', auth_gate)
+        for theme in (
+            "green",
+            "amber",
+            "black",
+            "dark-grey",
+            "lavender",
+            "mint",
+            "rose",
+            "sky",
+        ):
+            self.assertIn(f'<option value="{theme}">', auth_gate)
+
         footer = page[page.index('<footer class="dashboard-footer">') :]
         self.assertIn('id="theme-select" aria-label="Dashboard color theme"', footer)
         for theme in (
@@ -2511,7 +2530,19 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("document.documentElement.dataset.theme = selectedTheme", js)
         self.assertIn("window.localStorage.getItem(THEME_PREFERENCE_KEY)", js)
         self.assertIn("window.localStorage.setItem(THEME_PREFERENCE_KEY, selectedTheme)", js)
+        self.assertIn("if (!authGate || authGate.hidden)", js)
         self.assertIn('select.addEventListener("change"', js)
+
+        _, auth_js, _ = self.get("/auth.js")
+        self.assertIn('themeSelect.addEventListener("change"', auth_js)
+        self.assertIn("window.localStorage.setItem(THEME_PREFERENCE_KEY, pendingTheme)", auth_js)
+        submit_handler = auth_js[
+            auth_js.index("async function submitForm") : auth_js.index(
+                "submitForm(setupForm, SETUP_ENDPOINT"
+            )
+        ]
+        self.assertIn("if (response.ok) {\n          persistThemePreference();", submit_handler)
+        self.assertEqual(submit_handler.count("persistThemePreference();"), 1)
 
         _, css, _ = self.get("/style.css")
         for theme in ("amber", "black", "dark-grey", "lavender", "mint", "rose", "sky"):
@@ -3182,6 +3213,72 @@ class TestAuthGate(unittest.TestCase):
                 base, "/api/auth/setup", {"password": "another-password-123"}, cookie=cookie
             )
             self.assertEqual(status, 409)
+            self.assertEqual(fresh_store.get_auth_credential(), record)
+
+    def test_concurrent_first_run_setup_only_accepts_one_password(self):
+        """Separate handlers sharing a database cannot replace a setup winner."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            shared_store = store.DashboardStore(Path(temp_dir) / "dashboard.db")
+            self.addCleanup(shared_store.close)
+            auth_managers = [
+                server.AuthManager(shared_store, pbkdf2_iterations=1_000) for _ in range(2)
+            ]
+            servers = []
+
+            def shutdown(httpd, thread):
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=5)
+
+            for auth in auth_managers:
+                httpd = ThreadingHTTPServer(
+                    ("127.0.0.1", 0), server.make_handler(server.State(), shared_store, auth)
+                )
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                self.addCleanup(shutdown, httpd, thread)
+                servers.append(f"http://127.0.0.1:{httpd.server_address[1]}")
+
+            barrier = threading.Barrier(2)
+
+            def setup(base, password):
+                barrier.wait(timeout=5)
+                return self.request(base, "/api/auth/setup", {"password": password})
+
+            passwords = ("first-password-123", "second-password-456")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(setup, base, password)
+                    for base, password in zip(servers, passwords, strict=True)
+                ]
+                results = [future.result(timeout=10) for future in futures]
+
+            self.assertEqual(sorted(result[0] for result in results), [200, 409])
+            self.assertIsNotNone(shared_store.get_auth_credential())
+            verifier = server.AuthManager(shared_store, pbkdf2_iterations=1_000)
+            self.assertEqual(sum(verifier.verify_password(password) for password in passwords), 1)
+
+    def test_setup_does_not_replace_corrupt_stored_credential(self):
+        """A corrupt credential row fails closed instead of being overwritten."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            corrupt_store = store.DashboardStore(Path(temp_dir) / "dashboard.db")
+            self.addCleanup(corrupt_store.close)
+            with corrupt_store.lock, corrupt_store._conn:
+                corrupt_store._conn.execute(
+                    "INSERT INTO meta(key, value) VALUES(?, ?)",
+                    (corrupt_store.AUTH_CREDENTIAL_KEY, "not valid json"),
+                )
+            base, _ = self.start_isolated(credential_store=corrupt_store)
+            status, _, _ = self.request(
+                base, "/api/auth/setup", {"password": "attempted-password-123"}
+            )
+            self.assertEqual(status, 500)
+            with corrupt_store.lock:
+                row = corrupt_store._conn.execute(
+                    "SELECT value FROM meta WHERE key = ?",
+                    (corrupt_store.AUTH_CREDENTIAL_KEY,),
+                ).fetchone()
+            self.assertEqual(row["value"], "not valid json")
 
     def test_logout_and_login_cycle(self):
         cookie = http_sign_in(self.base, self.PASSWORD)

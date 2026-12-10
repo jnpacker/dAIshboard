@@ -1217,10 +1217,11 @@ class AuthManager:
         self.locked = False  # five strikes; only a restart clears this
 
     def is_configured(self) -> bool:
-        return self._credential is not None
+        with self.lock:
+            return self._credential is not None
 
     def set_password(self, password: str) -> bool:
-        """Store a fresh salted hash for the password; True when persisted."""
+        """Set the first password only; never replace an existing credential."""
         salt_hex = secrets.token_hex(16)
         record = {
             "hash": hash_password(password, salt_hex, self.iterations),
@@ -1228,9 +1229,14 @@ class AuthManager:
             "iterations": self.iterations,
             "set_ms": now_ms(),
         }
-        if self.store is not None and not self.store.set_auth_credential(record):
-            return False
         with self.lock:
+            if self._credential is not None:
+                return False
+            if self.store is not None and not self.store.set_auth_credential_if_absent(record):
+                # Another handler may have won setup. Refresh the local view
+                # so the HTTP layer can report "already configured."
+                self._credential = self.store.get_auth_credential()
+                return False
             self._credential = record
         return True
 
@@ -1431,6 +1437,9 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 self._send_json(400, {"error": PASSWORD_RULES_MESSAGE})
                 return
             if not auth.set_password(password):
+                if auth.is_configured():
+                    self._send_json(409, {"error": "A password is already set. Sign in instead."})
+                    return
                 self._send_json(500, {"error": "The password could not be saved."})
                 return
             auth.reset_failures()

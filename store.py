@@ -913,6 +913,24 @@ class DashboardStore:
             log(f"set_auth_credential failed: {exc}")
             return False
 
+    def set_auth_credential_if_absent(self, record: dict) -> bool:
+        """Persist a password only when no credential row exists.
+
+        Unlike set_auth_credential(), this does not replace an existing row,
+        including one whose contents are corrupt. SQLite arbitrates concurrent
+        setup attempts from separate handlers or processes.
+        """
+        try:
+            with self.lock, self._conn:
+                cursor = self._conn.execute(
+                    "INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)",
+                    (self.AUTH_CREDENTIAL_KEY, json.dumps(record)),
+                )
+            return cursor.rowcount == 1
+        except sqlite3.Error as exc:
+            log(f"set_auth_credential_if_absent failed: {exc}")
+            return False
+
     def clear_auth_credential(self) -> bool:
         """Remove the stored password record (password recovery)."""
         try:

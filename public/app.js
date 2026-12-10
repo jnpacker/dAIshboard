@@ -76,10 +76,13 @@ function initializeThemeControls() {
   select.addEventListener("change", () => {
     const selectedTheme = applyTheme(select.value);
     select.value = selectedTheme;
-    try {
-      window.localStorage.setItem(THEME_PREFERENCE_KEY, selectedTheme);
-    } catch (err) {
-      // Keep the selected theme for this page when browser storage is unavailable.
+    const authGate = $("auth-gate");
+    if (!authGate || authGate.hidden) {
+      try {
+        window.localStorage.setItem(THEME_PREFERENCE_KEY, selectedTheme);
+      } catch (err) {
+        // Keep the selected theme for this page when browser storage is unavailable.
+      }
     }
   });
 }
