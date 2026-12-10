@@ -127,10 +127,13 @@ always renders at its original text size, so the popup stays compact and
 matches the core dashboard page. Next to them, the **lock button** shows the
 time left in the current sign-in session and locks the dashboard on click.
 
-The **Theme** selector at the bottom of the dashboard offers Green, Amber,
-Black, Dark Grey, and the pastel Lavender, Mint, Rose, and Sky palettes. Green
-is the default; the selected theme is remembered across reloads. Status colors
-remain distinct from each theme’s accent colors.
+The **Theme** selector on the sign-in screen and at the bottom of the dashboard
+offers Green, Amber, Black, Dark Grey, and the pastel Lavender, Mint, Rose, and
+Sky palettes. Changing it previews the theme immediately; on the sign-in
+screen, the choice is saved only after successful login or password setup. On
+the dashboard, changes are saved immediately. Green is the default; saved
+themes are remembered across reloads. Status colors remain distinct from each
+theme’s accent colors.
 
 Click anywhere on a pending question card in the dashboard (or its desktop
 notification) to open the matching OpenCode form. The dialog grows to show
@@ -164,12 +167,13 @@ python3 server.py
 # open http://127.0.0.1:7860
 ```
 
-The first visit shows a **setup screen**: choose the dashboard password
-(8+ characters, typed twice). Every later visit asks for it, and each
-sign-in grants access for **8 hours** — the lock button in the header shows
-the time remaining and can end the session immediately. Five consecutive
-wrong passwords lock the dashboard until it is restarted (the saved
-password keeps working afterwards).
+When the database has no saved password, the first visit shows a **setup
+screen**: choose the dashboard password (8+ characters, typed twice). Setup
+only succeeds once; it cannot replace a password that is already stored.
+Every later visit asks for the password, and each sign-in grants access for
+**8 hours** — the lock button in the header shows the time remaining and can
+end the session immediately. Five consecutive wrong passwords lock the
+dashboard until it is restarted (the saved password keeps working afterwards).
 
 Plain HTTP is the default; HTTPS is opt-in (next section).
 
@@ -267,8 +271,9 @@ session row building, both collectors and the form proxy against fake
 loopback HTTP services, SQLite persistence and restart survival, the
 paginated session sync, daily usage aggregation and its incremental message
 sync, the history and cost endpoints, the dashboard's own HTTP server, the
-password gate (first-run setup, sign-in, sign-out, session expiry,
-cross-site refusal, the five-strike lockout, and the restart behavior),
+password gate (first-run setup, concurrent setup protection, sign-in,
+sign-out, session expiry, cross-site refusal, the five-strike lockout,
+corrupt credential preservation, and restart behavior),
 and the opt-in HTTPS mode (TLS startup, an end-to-end request, and the
 fail-fast configuration errors). The JavaScript
 syntax check needs esprima
@@ -301,8 +306,10 @@ same port.
 
 ## Sign-in & security
 
-The dashboard requires a password. On first run the page shows a setup
-screen instead of the dashboard; it stores only a **one-way salted hash**
+The dashboard requires a password. When no password credential is stored,
+the page shows a setup screen instead of the dashboard. Setup is first-run
+only and uses an atomic insert so concurrent requests cannot replace a
+configured password. It stores only a **one-way salted hash**
 (PBKDF2-HMAC-SHA256) in the SQLite database — the password itself is never
 written anywhere and is never sent to the browser (sign-in POSTs compare
 against the stored hash server-side).

@@ -815,6 +815,27 @@ class TestAuthCredential(unittest.TestCase):
         self.assertIsNone(self.store.get_auth_credential())
         self.assertTrue(reopened.clear_auth_credential())  # idempotent
 
+    def test_set_auth_credential_if_absent_never_replaces_existing_row(self):
+        original = {"hash": "original", "salt": "salt", "iterations": 1000}
+        replacement = {"hash": "replacement", "salt": "salt", "iterations": 1000}
+        self.assertTrue(self.store.set_auth_credential_if_absent(original))
+        self.assertFalse(self.store.set_auth_credential_if_absent(replacement))
+        self.assertEqual(self.store.get_auth_credential(), original)
+
+    def test_set_auth_credential_if_absent_preserves_corrupt_existing_row(self):
+        with self.store.lock, self.store._conn:
+            self.store._conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?)",
+                (self.store.AUTH_CREDENTIAL_KEY, "not valid json"),
+            )
+        replacement = {"hash": "replacement", "salt": "salt", "iterations": 1000}
+        self.assertFalse(self.store.set_auth_credential_if_absent(replacement))
+        with self.store.lock:
+            row = self.store._conn.execute(
+                "SELECT value FROM meta WHERE key = ?", (self.store.AUTH_CREDENTIAL_KEY,)
+            ).fetchone()
+        self.assertEqual(row["value"], "not valid json")
+
     def test_missing_and_corrupt_records_read_as_unset(self):
         self.assertIsNone(self.store.get_auth_credential())
         for value in ("not json at all", "[1, 2]", '{"hash": 5}', '{"salt": "x"}'):

@@ -1388,8 +1388,10 @@ footer {
   inset: 0;
   z-index: 200;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 12px;
   padding: 16px;
   background: var(--bg);
 }
@@ -1405,6 +1407,31 @@ footer {
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 12px 32px var(--dialog-shadow);
+}
+
+.auth-card[hidden] { display: none; }
+
+.auth-theme-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-soft);
+  font-size: 0.8571rem;
+}
+
+.auth-theme-controls select {
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--track);
+  color: var(--text);
+  font: inherit;
+}
+
+.auth-theme-controls select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .auth-card h2 {

@@ -16,6 +16,10 @@
   const STATUS_ENDPOINT = "/api/auth/status";
   const SETUP_ENDPOINT = "/api/auth/setup";
   const LOGIN_ENDPOINT = "/api/auth/login";
+  const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
+  const THEMES = new Set([
+    "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
+  ]);
 
   const $ = (id) => document.getElementById(id);
 
@@ -23,6 +27,36 @@
   const setupForm = $("auth-setup-form");
   const loginForm = $("auth-login-form");
   const lockedPanel = $("auth-locked");
+  const themeSelect = $("auth-theme-select");
+  let pendingTheme = "green";
+
+  function applyTheme(theme) {
+    const selectedTheme = THEMES.has(theme) ? theme : "green";
+    document.documentElement.dataset.theme = selectedTheme;
+    return selectedTheme;
+  }
+
+  function initializeGateTheme() {
+    try {
+      const savedTheme = window.localStorage.getItem(THEME_PREFERENCE_KEY);
+      if (THEMES.has(savedTheme)) pendingTheme = savedTheme;
+    } catch (err) {
+      // Keep the default theme when browser storage is unavailable.
+    }
+    themeSelect.value = applyTheme(pendingTheme);
+    themeSelect.addEventListener("change", () => {
+      pendingTheme = applyTheme(themeSelect.value);
+      themeSelect.value = pendingTheme;
+    });
+  }
+
+  function persistThemePreference() {
+    try {
+      window.localStorage.setItem(THEME_PREFERENCE_KEY, pendingTheme);
+    } catch (err) {
+      // The selected theme still applies to this page when storage is unavailable.
+    }
+  }
 
   function showPanel(which) {
     gate.hidden = false;
@@ -70,6 +104,7 @@
       try {
         const { response, data } = await postJson(endpoint, payload);
         if (response.ok) {
+          persistThemePreference();
           window.location.reload(); // signed in: the dashboard takes over
           return;
         }
@@ -97,6 +132,8 @@
   submitForm(loginForm, LOGIN_ENDPOINT, "auth-login-error", () => ({
     password: $("auth-password").value,
   }));
+
+  initializeGateTheme();
 
   (async function init() {
     try {
