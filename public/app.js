@@ -13,6 +13,7 @@ const ALERT_PREFERENCE_KEY = "agent-dashboard.alerts-enabled";
 const QUESTION_SOUND_PREFERENCE_KEY = "agent-dashboard.question-sound-enabled";
 const COMPLETION_SOUND_PREFERENCE_KEY = "agent-dashboard.completion-sound-enabled";
 const MUTED_COMPLETIONS_PREFERENCE_KEY = "agent-dashboard.muted-completions";
+const NOTIFICATION_SHORTCUT_PREFERENCE_KEY = "agent-dashboard.notification-shortcut-enabled";
 const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
@@ -25,6 +26,7 @@ const FONT_SIZE_STEP = 0.1;
 const BASE_FONT_SIZE_PX = 14;
 const QUESTION_SOUND_COOLDOWN_MS = 60 * 1000;
 const NOTIFICATION_DISPLAY_MS = 30 * 1000;
+const NOTES_STATUS_CLEAR_MS = 5000;
 const SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000;
 
 let lastFetchOk = 0;
@@ -46,6 +48,9 @@ const noteHistory = { items: [], total: 0, offset: 0, available: false, remote: 
 const costs = { month: "" }; // "" = the current month
 let liveOpencode = null; // latest /api/summary opencode section, for the overlay
 let liveNotes = []; // latest /api/summary notifications, for the live page
+let liveNotifications = []; // latest /api/summary notifications, for the open-latest shortcut
+let notificationShortcutEnabled = true; // the 'n' key; the Open latest button always works
+let notesStatusTimer = null;
 let historySearchTimer = null;
 
 /* ---------- helpers ---------- */
@@ -789,6 +794,149 @@ function markSessionViewed(sessionId) {
     .catch(() => {
       // The next poll picks the change up once the server is reachable.
     });
+}
+
+/* ---------- open the latest active notification ('n' / Open latest) ---------- */
+
+function isActionableQuestion(note) {
+  // Pending questions keep a usable form; the dialog itself reports questions
+  // that another OpenCode client settles between polls.
+  return Boolean(
+    note.kind === "question"
+      && note.form_status === "pending"
+      && note.session_id
+      && note.form_id
+  );
+}
+
+function isActionableCompletion(note) {
+  // Linked completions stay actionable until they are opened; viewed or
+  // locally muted ones are skipped, so repeated presses walk down the list.
+  return Boolean(
+    note.kind === "ok"
+      && note.text === "Session completed"
+      && note.open_url
+      && note.session_id
+      && !note.viewed_ms
+      && !mutedCompletionKeys.has(completionNoteKey(note))
+  );
+}
+
+function latestActionableNote(notes) {
+  // The feed arrives oldest-first; walk it newest-first so the newest action
+  // item wins whatever kind it is — a fresh completion outranks an older
+  // pending question. Warnings, failures, and settled or attended rows are
+  // never picked up on the way.
+  const list = notes || [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const note = list[i];
+    if (isActionableQuestion(note)) return { type: "question", note };
+    if (isActionableCompletion(note)) return { type: "completion", note };
+  }
+  return null;
+}
+
+function setNotesStatus(message) {
+  // Quiet, screen-reader-announced feedback where the shortcut does something
+  // other than opening a dialog or a tab.
+  const status = $("notes-status");
+  status.textContent = message;
+  if (notesStatusTimer) {
+    window.clearTimeout(notesStatusTimer);
+    notesStatusTimer = null;
+  }
+  if (message) {
+    notesStatusTimer = window.setTimeout(() => {
+      status.textContent = "";
+      notesStatusTimer = null;
+    }, NOTES_STATUS_CLEAR_MS);
+  }
+}
+
+function openLatestActiveNotification() {
+  // Refuse to act on stale data: backendOnline drops as soon as a poll fails
+  // and lastFetchOk stays 0 until the first poll succeeds.
+  if (!backendOnline || !lastFetchOk) {
+    setNotesStatus(
+      backendOnline
+        ? "Connecting to the dashboard backend…"
+        : "Backend offline — notifications may be stale."
+    );
+    return;
+  }
+  const latest = latestActionableNote(liveNotifications);
+  if (!latest) {
+    setNotesStatus("No active notifications.");
+    return;
+  }
+  setNotesStatus("");
+  const note = latest.note;
+  if (latest.type === "question") {
+    openQuestion(note.session_id, note.form_id);
+    return;
+  }
+  // Same semantics as clicking the completion row (or its pop-up): open the
+  // conversation, then age the card and dim its rows.
+  markCompletionMuted(completionNoteKey(note));
+  window.open(note.open_url, "_blank", "noopener");
+  markSessionViewed(note.session_id);
+}
+
+function isTypingTarget(target) {
+  // Text-entry controls keep their keystrokes; a focused button, link, or
+  // notification row is not typing, and 'n' still works from there.
+  if (!target || target === document || target === window) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable === true;
+}
+
+function notificationShortcutShouldFire(event) {
+  if (!notificationShortcutEnabled) return false;
+  if ($("question-dialog").open) return false; // never steal keys mid-answer
+  if (event.ctrlKey || event.altKey || event.metaKey) return false;
+  if (event.repeat || event.isComposing) return false;
+  if (typeof event.key !== "string" || event.key.toLowerCase() !== "n") return false;
+  return !isTypingTarget(event.target);
+}
+
+function updateNotificationShortcutControls() {
+  const button = $("shortcut-toggle");
+  button.classList.toggle("is-muted", !notificationShortcutEnabled);
+  button.setAttribute("aria-pressed", String(notificationShortcutEnabled));
+  button.querySelector(".sound-state").textContent = notificationShortcutEnabled ? "On" : "Off";
+  button.title = notificationShortcutEnabled
+    ? "Disable the n keyboard shortcut. The Open latest button keeps working."
+    : "Enable the n keyboard shortcut";
+  const hint = $("open-latest-key");
+  if (hint) hint.hidden = !notificationShortcutEnabled;
+}
+
+function toggleNotificationShortcut() {
+  notificationShortcutEnabled = !notificationShortcutEnabled;
+  try {
+    window.localStorage.setItem(
+      NOTIFICATION_SHORTCUT_PREFERENCE_KEY,
+      String(notificationShortcutEnabled)
+    );
+  } catch (err) {
+    // The choice lasts for this page when browser storage is unavailable.
+  }
+  updateNotificationShortcutControls();
+}
+
+function initializeNotificationShortcut() {
+  try {
+    notificationShortcutEnabled =
+      window.localStorage.getItem(NOTIFICATION_SHORTCUT_PREFERENCE_KEY) !== "false";
+  } catch (err) {
+    // The shortcut defaults to enabled when browser storage is unavailable.
+  }
+  document.addEventListener("keydown", (event) => {
+    if (!notificationShortcutShouldFire(event)) return;
+    event.preventDefault();
+    openLatestActiveNotification();
+  });
+  updateNotificationShortcutControls();
 }
 
 function setQuestionStatus(message, error = false) {
@@ -1870,6 +2018,7 @@ function render(summary) {
   renderHardware(hw);
   renderLlama(llm);
   renderSessions(oc);
+  liveNotifications = summary.notifications || [];
   renderNotifications(summary.notifications);
   processAttentionAlerts(summary.notifications);
 }
@@ -1961,6 +2110,7 @@ $("cost-next").addEventListener("click", () => {
 });
 loadMutedCompletionKeys();
 initializeSoundPreferences();
+initializeNotificationShortcut();
 initializeSavedAlerts();
 initializeCollapsibleCards();
 $("sessions").addEventListener("click", (event) => {
@@ -1982,6 +2132,8 @@ $("notes").addEventListener("keydown", (event) => {
   event.preventDefault();
   openQuestion(item.dataset.sessionId, item.dataset.formId);
 });
+$("open-latest").addEventListener("click", openLatestActiveNotification);
+$("shortcut-toggle").addEventListener("click", toggleNotificationShortcut);
 $("question-fields").addEventListener("keydown", (event) => {
   const card = event.target.closest(".answer-card");
   if (!card || card.disabled) return;

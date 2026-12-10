@@ -17,7 +17,9 @@ A local, dependency-free dashboard that shows, in one page:
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events. The same area carries the recorded
   notification history: the newest page shows the live interactive feed,
-  and ‹ Older steps back through read-only stored pages of the shared pager
+  and ‹ Older steps back through read-only stored pages of the shared pager.
+  Press **n** (or the panel's **Open latest** button) to jump to the newest
+  one that still needs attention
 - **Costs & usage** — a persistent SQLite record of every OpenCode session
   (subagent children and archived sessions included) with cost and token
   totals in dedicated columns, presented one calendar month at a time (the
@@ -85,6 +87,20 @@ applies to every browser that opens the dashboard; pending questions keep
 their attention color. Once a question is answered, cancelled, or closed, its
 notification mutes the same way: the `?` icon, the text, and the status label
 drop to the aged color so the panel no longer looks like something is waiting.
+**Open latest** — the button in the Notifications panel, or the **n** key —
+jumps to the newest notification that still needs attention: a pending
+question opens its answer dialog, and an unattended **Session completed**
+notification opens that conversation in the OpenCode web UI in a new tab,
+marking the session viewed and muting the notification exactly like clicking
+its row. Newer notifications outrank older ones regardless of kind. Failed
+sessions, warnings, settled questions, and completions you already opened are
+skipped, so repeated presses walk through whatever is left. When nothing is
+actionable — or the backend is offline or still connecting — a quiet status
+line under the panel header explains instead of opening anything. The
+**n key** toggle beside the bell controls turns the letter shortcut off
+without disabling the button, and the choice is remembered across reloads.
+Typing into the search box or an answer field never triggers the shortcut,
+and the key stays inert while the question dialog is open.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
