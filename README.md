@@ -64,10 +64,15 @@ A local, dependency-free dashboard that shows, in one page:
 - **Compact view** — a second layout for short, wide touch displays (the
   little monitor that sits under a main one). A floating button at the
   bottom-right toggles between the main dashboard and a three-card strip:
-  two horizontal lines on the button while the main view shows, one while
+  one horizontal line on the button while the main view shows, two while
   the compact view shows, and the choice persists across reloads. The left
-  card shows the selected session's details under a "Selected session"
-  heading; selecting a row in the right-hand **Agents & Sessions** list
+  title line carries a color-coded graph of the fifteen most recent session
+  states (green active, blue fresh completion, grey viewed or aged completion,
+  orange pending question, red failure). The left card shows the selected
+  session's details under a "Selected session" heading; tapping a graph
+  square selects its session, opens pending questions inline, and marks
+  completed sessions viewed. Selecting a row in the right-hand
+  **Agents & Sessions** list
   shows its details in the left card without launching OpenCode, and
   right-hand rows carry no launch indicator since tapping them only
   selects. The left card wraps long titles, agent and model names, and

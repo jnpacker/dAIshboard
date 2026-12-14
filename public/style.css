@@ -1747,8 +1747,8 @@ footer {
 /* ---------- compact view (short, wide touch displays) ---------- */
 
 /* The floating toggle sits at the bottom-right in both views. Its icon
-   mirrors the active view: two horizontal lines while the main view shows,
-   one while the compact view shows. */
+   mirrors the active view: one horizontal line in the main view and two in
+   the compact view. */
 .view-toggle {
   position: fixed;
   right: 16px;
@@ -1775,8 +1775,10 @@ footer {
 
 .view-toggle .toggle-line { stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 
-.view-toggle[aria-pressed="true"] .toggle-line-2 { visibility: hidden; }
-.view-toggle[aria-pressed="true"] .toggle-line-1 { transform: translateY(3px); }
+.view-toggle .toggle-line-2 { visibility: hidden; }
+.view-toggle .toggle-line-1 { transform: translateY(3px); }
+.view-toggle[aria-pressed="true"] .toggle-line-2 { visibility: visible; }
+.view-toggle[aria-pressed="true"] .toggle-line-1 { transform: none; }
 
 #compact-view { display: none; }
 
@@ -1796,15 +1798,35 @@ body.compact-view .wrap {
 }
 
 body.compact-view header {
+  flex-wrap: nowrap;
   flex: none;
+  gap: 8px;
   margin-bottom: 0;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--border-soft);
 }
 
-body.compact-view header h1 { display: none; }
+body.compact-view header h1 {
+  display: block;
+  flex: none;
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
 body.compact-view .font-controls { display: none; }
 body.compact-view .dashboard-footer { display: none; }
+
+body.compact-view header .status-blocks {
+  display: grid;
+  flex: 1 1 180px;
+  max-width: 300px;
+  margin: 0 auto;
+}
+
+body.compact-view header .status-block { height: 22px; }
+
+body.compact-view header .header-actions { flex: none; gap: 6px; }
+body.compact-view header .pills { gap: 5px; }
 
 #compact-view { flex: 1 1 auto; min-height: 0; }
 
@@ -1825,6 +1847,43 @@ body.compact-view .dashboard-footer { display: none; }
 }
 
 .compact-grid .panel h2 { flex: none; }
+
+/* Fifteen color-coded session blocks sit alongside the title in compact mode. */
+.status-blocks {
+  display: none;
+  grid-template-columns: repeat(15, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.status-block {
+  height: 26px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.status-block.selected {
+  border-color: var(--text);
+  box-shadow: inset 0 0 0 2px var(--text);
+  opacity: 1;
+}
+
+.status-block:hover { filter: brightness(1.2); }
+.status-block:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.status-block.working { background: var(--green); --pulse: 74, 222, 128; animation: pulse 1.6s ease infinite; }
+.status-block.completed { background: var(--blue); }
+.status-block.viewed { background: var(--aged); }
+.status-block.question { background: var(--amber); --pulse: 251, 191, 36; animation: pulse 1.6s ease infinite; }
+.status-block.failed { background: var(--red); }
+.status-block.idle { background: var(--dim); opacity: 0.45; }
+.status-block.empty { background: transparent; border: 1px dashed var(--border); }
+
+@media (prefers-reduced-motion: reduce) {
+  .status-block { animation: none; }
+}
 
 /* The compact sessions heading row matches the full dashboard's: the title
    keeps the panel's underline across the whole row, button right-aligned. */

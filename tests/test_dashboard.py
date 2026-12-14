@@ -3038,9 +3038,14 @@ class TestDashboardServer(unittest.TestCase):
         # The main sections are grouped so compact mode can swap them out.
         self.assertIn('id="main-view"', body)
         self.assertIn('id="compact-view"', body)
-        # The left card goes straight to the selected session's details and
-        # exposes question navigation; the block strip is gone.
-        self.assertNotIn("status-block", body)
+        # The compact title line carries the status graph; the left card
+        # exposes selected-session details and question navigation.
+        self.assertIn('id="status-blocks"', body)
+        self.assertIn('aria-label="Fifteen recent session statuses:', body)
+        header_start = body.index("<header>")
+        header_end = body.index("</header>", header_start)
+        self.assertLess(header_start, body.index('id="status-blocks"'))
+        self.assertLess(body.index('id="status-blocks"'), header_end)
         self.assertIn('id="status-detail"', body)
         self.assertIn('id="status-detail-heading"', body)
         self.assertIn('id="compact-session-detail"', body)
@@ -3066,12 +3071,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('document.body.classList.toggle("compact-view", compactView)', js)
         self.assertIn("function initializeViewToggle", js)
         self.assertIn('button.setAttribute("aria-pressed", String(compactView))', js)
-        # The former block strip is gone, along with its helpers.
-        self.assertNotIn("STATUS_BLOCK_COUNT", js)
-        self.assertNotIn("statusBlockClass", js)
-        self.assertNotIn("statusBlocksHtml", js)
-        self.assertNotIn("renderCompactBlocks", js)
-        self.assertNotIn("handleStatusBlockClick", js)
+        # The status graph is bounded to fifteen sessions and prioritizes
+        # pending questions over the underlying session state.
+        self.assertIn("STATUS_BLOCK_COUNT = 15", js)
+        self.assertIn("function statusBlockClass", js)
+        self.assertIn('return "question"', js)
+        self.assertIn("function statusBlocksHtml", js)
+        self.assertIn("function renderCompactBlocks", js)
+        self.assertIn("function handleStatusBlockClick", js)
+        self.assertIn('$("status-blocks").addEventListener("click", handleStatusBlockClick)', js)
+        self.assertIn("openQuestion(note.session_id, note.form_id, true)", js)
+        self.assertIn("markSessionViewed(sessionId)", js)
         # The recent-session limit still bounds auto-advance candidates.
         self.assertIn("RECENT_SESSION_LIMIT = 15", js)
         self.assertIn(".slice(0, RECENT_SESSION_LIMIT)", js)
@@ -3112,7 +3122,15 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("body.compact-view #main-view { display: none; }", css)
         self.assertIn("body.compact-view #compact-view { display: block; }", css)
         self.assertIn("body.compact-view { overflow: hidden; }", css)
-        self.assertNotIn("status-block", css)
+        self.assertIn("grid-template-columns: repeat(15, minmax(0, 1fr));", css)
+        self.assertIn(".status-block.working { background: var(--green);", css)
+        self.assertIn(".status-block.completed { background: var(--blue);", css)
+        self.assertIn(".status-block.viewed { background: var(--aged);", css)
+        self.assertIn(".status-block.question { background: var(--amber);", css)
+        self.assertIn(".status-block.failed { background: var(--red);", css)
+        self.assertIn(".status-block.empty { background: transparent;", css)
+        self.assertIn(".status-blocks {\n  display: none;", css)
+        self.assertIn("body.compact-view header .status-blocks {\n  display: grid;", css)
         # The compact sessions heading keeps the panel underline across the
         # row with the button right-aligned, like the full dashboard.
         self.assertIn(".compact-grid .sessions-panel-heading h2", css)
@@ -3140,7 +3158,15 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);", css)
         self.assertIn("body.compact-question-active .compact-system-panel { display: none; }", css)
         self.assertIn(".question-field.question-page-inactive { display: none; }", css)
-        self.assertIn('.view-toggle[aria-pressed="true"] .toggle-line-2', css)
+        self.assertIn(".view-toggle .toggle-line-2 { visibility: hidden; }", css)
+        self.assertIn(
+            '.view-toggle[aria-pressed="true"] .toggle-line-2 { visibility: visible; }',
+            css,
+        )
+        self.assertIn(
+            '.view-toggle[aria-pressed="true"] .toggle-line-1 { transform: none; }',
+            css,
+        )
 
     def test_compact_session_selection_and_inline_question_flow(self):
         """The right list selects; left details launch, and compact questions

@@ -18,6 +18,7 @@ const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
 const VIEW_MODE_PREFERENCE_KEY = "agent-dashboard.view-mode";
 const LAST_ACTIONED_PREFERENCE_KEY = "agent-dashboard.last-actioned";
+const STATUS_BLOCK_COUNT = 15;
 // How many of the newest sessions advanceLastActioned() considers when it
 // moves the compact detail to the next session worth acting on.
 const RECENT_SESSION_LIMIT = 15;
@@ -437,6 +438,33 @@ function updatePendingQuestionMap(notes) {
   updateCompactQuestionNavigation();
 }
 
+function statusBlockClass(row) {
+  // A pending question takes precedence over the session's underlying state.
+  if (pendingQuestionBySession.has(row.id)) return "question";
+  const status = row.deleted ? "deleted" : row.status || "idle";
+  if (status === "working") return "working";
+  if (status === "failed") return "failed";
+  if (status === "completed") return isAgedCompleted(row) ? "viewed" : "completed";
+  return "idle";
+}
+
+function statusBlocksHtml(rows) {
+  const blocks = rows.slice(0, STATUS_BLOCK_COUNT).map((row) => {
+    const status = row.deleted ? "deleted" : row.status || "idle";
+    const state = pendingQuestionBySession.has(row.id) ? "Question" : status;
+    const label = `${row.title || "(untitled)"} · ${state}${row.agent ? ` · ${row.agent}` : ""}`;
+    const selected = lastActioned && lastActioned.id === row.id ? " selected" : "";
+    return (
+      `<button type="button" class="status-block ${statusBlockClass(row)}${selected}"` +
+      ` data-session-id="${esc(row.id)}" title="${esc(label)}" aria-label="${esc(label)}"></button>`
+    );
+  });
+  while (blocks.length < STATUS_BLOCK_COUNT) {
+    blocks.push('<span class="status-block empty" aria-hidden="true"></span>');
+  }
+  return blocks.join("");
+}
+
 function findSessionRow(sessionId) {
   for (const row of compactSessionRows) {
     if (row.id === sessionId) return row;
@@ -536,10 +564,15 @@ function statusDetailHtml() {
 function renderCompactStatus() {
   const questionActive = Boolean(activeQuestion && activeQuestion.inline);
   $("status-detail-heading").textContent = questionActive ? "Pending question" : "Selected session";
+  renderCompactBlocks();
   $("compact-session-detail").hidden = questionActive;
   if (!questionActive) $("compact-session-detail").innerHTML = statusDetailHtml();
   $("compact-question-host").hidden = !questionActive;
   updateCompactQuestionNavigation();
+}
+
+function renderCompactBlocks() {
+  $("status-blocks").innerHTML = statusBlocksHtml(compactSessionRows);
 }
 
 function renderCompactSystem(hw, llm) {
@@ -651,6 +684,24 @@ function handleCompactDetailClick(event) {
   // Opening the selected detail is the compact view's explicit OpenCode
   // action; keep the selection in place rather than replacing the detail.
   markSessionViewed(card.dataset.sessionId);
+}
+
+/* A status-block tap selects its session; pending questions open inline, and
+ * completed sessions are marked viewed so their block changes to grey. */
+function handleStatusBlockClick(event) {
+  const block = event.target.closest(".status-block[data-session-id]");
+  if (!block) return;
+  const sessionId = block.dataset.sessionId;
+  const note = pendingQuestionBySession.get(sessionId);
+  if (note) {
+    openQuestion(note.session_id, note.form_id, true);
+    return;
+  }
+  selectLastActioned(sessionId);
+  const row = findSessionRow(sessionId);
+  if (row && !row.deleted && row.status === "completed") {
+    markSessionViewed(sessionId);
+  }
 }
 
 /* One session card, shared by the merged panel. Stored history rows carry
@@ -2798,8 +2849,8 @@ function updateClock() {
 /* ---------- view toggle (main <-> compact) ---------- */
 
 /* The floating button switches between the main dashboard and the compact
- * strip. Its icon mirrors the active view: two horizontal lines while the
- * main view shows, one while the compact view shows; the choice persists
+ * strip. Its icon mirrors the active view: one horizontal line while the
+ * main view shows, two while the compact view shows; the choice persists
  * across reloads. */
 function applyViewMode(compact) {
   compactView = Boolean(compact);
@@ -2902,6 +2953,7 @@ initializeViewToggle();
 loadLastActioned();
 $("compact-sessions").addEventListener("click", handleCompactSessionSelectClick);
 $("compact-session-detail").addEventListener("click", handleCompactDetailClick);
+$("status-blocks").addEventListener("click", handleStatusBlockClick);
 $("compact-question-prev").addEventListener("click", () => navigateCompactQuestion(-1));
 $("compact-question-next").addEventListener("click", () => navigateCompactQuestion(1));
 initializeNewSession();
