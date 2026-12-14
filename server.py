@@ -109,6 +109,15 @@ MAX_FORM_REPLY_BYTES = 1024 * 1024
 MAX_PROJECT_REQUEST_BYTES = 4096
 FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 
+# Read-only transcript proxy: one page of OpenCode session messages at a time.
+# Messages pass through to the browser and are never written to the store.
+# The cursor is opaque and only ever echoed back to OpenCode fully URL-encoded
+# as a query value, so a generous charset just avoids rejecting valid tokens.
+TRANSCRIPT_ROUTE_RE = re.compile(r"^/api/opencode/session/([^/]+)/messages$")
+TRANSCRIPT_CURSOR_RE = re.compile(r"^[A-Za-z0-9_+=/:.-]{0,2000}$")
+TRANSCRIPT_PAGE_DEFAULT = 20
+TRANSCRIPT_PAGE_MAX = 50
+
 SESSION_STATUSES = ("working", "completed", "failed", "idle", "deleted")
 NOTE_KINDS = ("warn", "question", "err", "ok", "gpu", "system")
 
@@ -1682,6 +1691,65 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 },
             )
 
+        def _serve_transcript(self, query: dict) -> None:
+            """Proxy one page of a session's OpenCode message history.
+
+            Read-only: the page flows straight to the browser; nothing is
+            persisted. `cursor` is OpenCode's opaque pagination token and
+            carries the direction, so `order` is only sent on the first
+            (cursor-less) request — same contract as the usage sync.
+            """
+            match = TRANSCRIPT_ROUTE_RE.fullmatch(urllib.parse.urlsplit(self.path).path)
+            session_id = match.group(1) if match else ""
+            if not FORM_ID_RE.fullmatch(session_id):
+                self._send_json(404, {"error": "Session not found."})
+                return
+            try:
+                limit = int((query.get("limit") or [str(TRANSCRIPT_PAGE_DEFAULT)])[0])
+            except ValueError:
+                self._send_json(400, {"error": "limit must be an integer."})
+                return
+            limit = max(1, min(TRANSCRIPT_PAGE_MAX, limit))
+            cursor = (query.get("cursor") or [""])[0]
+            if cursor and not TRANSCRIPT_CURSOR_RE.fullmatch(cursor):
+                self._send_json(400, {"error": "Invalid cursor."})
+                return
+
+            url, password = opencode_auth()
+            if not url:
+                self._send_json(503, {"error": "OpenCode is not available."})
+                return
+            endpoint = (
+                f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}/message?limit={limit}"
+            )
+            if cursor:
+                endpoint += "&cursor=" + urllib.parse.quote(cursor, safe="")
+            else:
+                endpoint += "&order=desc"
+            try:
+                result = opencode_api_request(endpoint, password, "GET")
+            except urllib.error.HTTPError as exc:
+                status_code = exc.code
+                exc.close()
+                if status_code in (404, 410):
+                    self._send_json(404, {"error": "Session not found."})
+                elif status_code in (400, 422):
+                    self._send_json(400, {"error": "OpenCode rejected this request."})
+                else:
+                    self._send_json(502, {"error": "OpenCode could not load the conversation."})
+                return
+            except NETWORK_ERRORS:
+                self._send_json(502, {"error": "Could not reach OpenCode."})
+                return
+            items, next_cursor = unwrap_page(result)
+            self._send_json(
+                200,
+                {
+                    "items": items if isinstance(items, list) else [],
+                    "cursor": next_cursor if isinstance(next_cursor, str) else None,
+                },
+            )
+
         def _proxy_form(self, method: str) -> None:
             route = self._form_route()
             if not route:
@@ -1799,6 +1867,9 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 self._auth_status()
                 return
             if not self._allowed(path, path.startswith("/api/")):
+                return
+            if TRANSCRIPT_ROUTE_RE.fullmatch(path):
+                self._serve_transcript(urllib.parse.parse_qs(parsed.query))
                 return
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("GET")

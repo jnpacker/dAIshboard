@@ -2004,6 +2004,17 @@ body.compact-view header .pills { gap: 5px; }
 .sessions li.has-question .status,
 .compact-session-detail.has-question .status { color: var(--amber); }
 
+/* The whole left detail is one tap target: the card plus its action hint. */
+.compact-session-detail .session-card { cursor: pointer; }
+.compact-session-detail.deleted .session-card { cursor: default; }
+
+.compact-detail-hint {
+  padding: 2px 2px 8px;
+  color: var(--dim);
+  font-size: 0.7857rem;
+  font-style: italic;
+}
+
 /* The left detail is the compact view's reading surface: titles, agents,
    models, and metadata wrap to use the card's width instead of truncating,
    and the pane scrolls when the content is taller than the card. */
@@ -2051,6 +2062,244 @@ body.compact-question-active .compact-grid {
 }
 
 body.compact-question-active .compact-system-panel { display: none; }
+
+/* The read-only transcript uses the same two-thirds layout: Agents &
+   Sessions stays on the right, System hides while reading. */
+body.compact-transcript-active .compact-grid {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+body.compact-transcript-active .compact-system-panel { display: none; }
+
+.compact-transcript-navigation {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding-bottom: 4px;
+}
+
+.compact-transcript-navigation[hidden] { display: none; }
+
+/* display:grid on the arrow pill would defeat the hidden attribute. */
+.compact-transcript-navigation [hidden] { display: none !important; }
+
+#compact-transcript-host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.transcript-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 6px 8px 2px;
+  font-size: 0.95rem;
+}
+
+.transcript-older {
+  display: block;
+  width: 100%;
+  margin: 0 0 8px;
+}
+
+/* ---------- transcript messages ---------- */
+
+.tmsg { margin: 0 0 10px; }
+
+.tmsg-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 3px;
+  min-width: 0;
+}
+
+.tmsg-role {
+  flex: none;
+  font-size: 0.7857rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.tmsg-user .tmsg-role { color: var(--accent); }
+
+.tmsg-time {
+  margin-left: auto;
+  flex: none;
+  color: var(--dim);
+  font-size: 0.7857rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tmsg-user .tmsg-content {
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--hover);
+}
+
+.tmsg-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.tmsg-assistant .tmsg-content {
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.tmsg-system {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--dim);
+  font-size: 0.7857rem;
+  font-style: italic;
+}
+
+/* Markdown output inside assistant turns. */
+.tmsg-content p { margin: 0 0 8px; }
+.tmsg-content > :last-child { margin-bottom: 0; }
+.tmsg-content .tmd-h { margin: 8px 0 4px; font-size: 1rem; }
+.tmd-list { margin: 0 0 8px; padding-left: 20px; }
+.tmd-list li { margin: 0 0 2px; }
+
+.tmd-quote {
+  margin: 0 0 8px;
+  padding: 4px 10px;
+  border-left: 3px solid var(--border);
+  color: var(--text-soft);
+}
+
+.tmd-hr { border: none; border-top: 1px solid var(--border-soft); margin: 8px 0; }
+
+.tcode {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow-x: auto;
+}
+
+.tcode code { white-space: pre; }
+
+.tinline {
+  padding: 0 4px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  background: var(--bg);
+  font-size: 0.9em;
+}
+
+/* Tool calls read as one collapsed row that expands in place. */
+.ttool-group {
+  margin: 4px 0 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.ttool-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+.ttool-group > summary::-webkit-details-marker { display: none; }
+.ttool-group[open] > summary { border-bottom: 1px solid var(--border-soft); }
+.ttool-group-chevron { display: inline-block; transition: transform 120ms ease; }
+.ttool-group[open] .ttool-group-chevron { transform: rotate(90deg); }
+
+.ttool-count {
+  min-width: 1.4em;
+  padding: 1px 5px;
+  border-radius: 10px;
+  background: var(--hover);
+  color: var(--dim);
+  font-size: 0.8em;
+  text-align: center;
+}
+
+.ttool-group-body { padding: 5px 8px 1px; }
+.ttool-group-body .ttool { margin: 0 0 5px; }
+
+.ttool {
+  margin: 4px 0 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.ttool summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ttool summary::-webkit-details-marker { display: none; }
+
+.ttool-icon { flex: none; color: var(--dim); }
+.ttool.error .ttool-icon { color: var(--red); }
+.ttool.running .ttool-icon { color: var(--amber); }
+.ttool-name { flex: none; font-weight: 600; }
+
+.ttool-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+
+.ttool-body { padding: 0 10px 8px; }
+
+.ttool-input,
+.ttool-output {
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ttool-output { max-height: 40vh; overflow: auto; }
+
+/* Reasoning collapses behind a dim toggle. */
+.treasoning { margin: 0 0 8px; }
+
+.treasoning summary {
+  cursor: pointer;
+  color: var(--dim);
+  font-size: 0.857rem;
+  list-style: none;
+}
+
+.treasoning summary::-webkit-details-marker { display: none; }
+.treasoning summary::before { content: "▸ "; }
+.treasoning[open] summary::before { content: "▾ "; }
+
+.treasoning-body {
+  margin-top: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-soft);
+  color: var(--text-soft);
+}
 
 /* System summary: one compact line per source, llama.cpp last. */
 .compact-system-panel { overflow-y: auto; }
@@ -2100,7 +2349,9 @@ body.compact-question-active .compact-system-panel { display: none; }
 @media (max-width: 980px) {
   .compact-grid { grid-template-columns: 1fr; height: auto; }
   body.compact-question-active .compact-grid { grid-template-columns: 1fr; }
+  body.compact-transcript-active .compact-grid { grid-template-columns: 1fr; }
   body.compact-view { overflow: auto; }
   body.compact-view .wrap { height: auto; min-height: 100vh; }
   .compact-sessions-list, #status-detail { max-height: 45vh; }
+  .transcript-body { max-height: 45vh; }
 }
