@@ -16,6 +16,9 @@ const MUTED_COMPLETIONS_PREFERENCE_KEY = "agent-dashboard.muted-completions";
 const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
+const VIEW_MODE_PREFERENCE_KEY = "agent-dashboard.view-mode";
+const LAST_ACTIONED_PREFERENCE_KEY = "agent-dashboard.last-actioned";
+const STATUS_BLOCK_COUNT = 15;
 const THEMES = new Set([
   "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
 ]);
@@ -51,6 +54,11 @@ let liveNotes = []; // latest /api/summary notifications, for the live page
 let liveNotifications = []; // latest /api/summary notifications, for the 'n' shortcut
 let notesStatusTimer = null;
 let historySearchTimer = null;
+let compactView = false; // true while the compact touch-display view shows
+let compactSessionRows = []; // merged rows currently listed, newest first
+let pendingQuestionBySession = new Map(); // session id -> pending question note
+let lastActioned = null; // { id, row } — session the user last acted on
+let lastTodayData = null; // { today, month } for the compact usage line
 
 /* ---------- helpers ---------- */
 
@@ -212,13 +220,13 @@ const dayRuleLabel = (key) => {
   return `${DAYS[d.getDay()]} ${fmtDate(d.getTime())}`;
 };
 
-/* Completed sessions read as fresh (blue) for this long after their last
- * update, then age to a muted treatment so recent work stays distinct.
- * Opening a session — card, notification, or pop-up — ages it at once.
- * Sessions with no timestamp are treated as aged. */
-const isAgedCompleted = (s) =>
-  s.status === "completed" &&
-  (Boolean(s.viewed_ms) || Date.now() - (s.updated || 0) >= SESSION_COMPLETED_FRESH_MS);
+/* A completed session reads as fresh (blue) until the user views it or ten
+ * minutes pass after its last update. A new run resets viewed state server-side. */
+const isAgedCompleted = (s) => {
+  if (s.status !== "completed") return false;
+  const updated = s.updated_ms || s.updated || 0;
+  return Boolean(s.viewed_ms) || Date.now() - updated >= SESSION_COMPLETED_FRESH_MS;
+};
 
 const levelClass = (pct) => (pct == null ? "" : pct >= 90 ? "hot" : pct >= 75 ? "warn" : "");
 
@@ -399,6 +407,213 @@ function renderLlama(llm) {
     </div>`;
 }
 
+/* ---------- compact view (short, wide touch displays) ---------- */
+
+/* The compact view is a three-card strip for a secondary touch display:
+ * a Status Action card (fifteen session status blocks plus the last session
+ * the user acted on), a system summary (Hardware, Today's Usage, then
+ * llama.cpp, which is omitted entirely while unreachable), and the same
+ * Agents & Sessions list rendered above. Blocks and cards stay actionable:
+ * a pending question presents the answer dialog, anything else opens the
+ * session in the OpenCode web UI. */
+
+function updatePendingQuestionMap(notes) {
+  pendingQuestionBySession = new Map();
+  for (const note of notes || []) {
+    if (
+      note.kind !== "question"
+      || note.form_status !== "pending"
+      || !note.session_id
+      || !note.form_id
+    ) continue;
+    if (!pendingQuestionBySession.has(note.session_id)) {
+      pendingQuestionBySession.set(note.session_id, note);
+    }
+  }
+}
+
+function statusBlockClass(row) {
+  // The question color leads: an orange block outranks the session's own state.
+  if (pendingQuestionBySession.has(row.id)) return "question";
+  const status = row.deleted ? "deleted" : row.status || "idle";
+  if (status === "working") return "working";
+  if (status === "failed") return "failed";
+  if (status === "completed") return isAgedCompleted(row) ? "viewed" : "completed";
+  return "idle"; // idle, deleted, and unknown statuses read as grey
+}
+
+function statusBlocksHtml(rows) {
+  const blocks = rows.slice(0, STATUS_BLOCK_COUNT).map((row) => {
+    const status = row.deleted ? "deleted" : row.status || "idle";
+    const label = `${row.title || "(untitled)"} · ${status}${row.agent ? ` · ${row.agent}` : ""}`;
+    // The block behind the Last action card wears a ring so the pairing
+    // reads at a glance on a touch display.
+    const selected = lastActioned && lastActioned.id === row.id ? " selected" : "";
+    return (
+      `<button type="button" class="status-block ${statusBlockClass(row)}${selected}"` +
+      ` data-session-id="${esc(row.id)}" title="${esc(label)}" aria-label="${esc(label)}"></button>`
+    );
+  });
+  while (blocks.length < STATUS_BLOCK_COUNT) {
+    blocks.push('<span class="status-block empty" aria-hidden="true"></span>');
+  }
+  return blocks.join("");
+}
+
+function findSessionRow(sessionId) {
+  for (const row of compactSessionRows) {
+    if (row.id === sessionId) return row;
+  }
+  const liveRows = (liveOpencode && liveOpencode.sessions) || [];
+  for (const row of liveRows) {
+    if (row.id === sessionId) return row;
+  }
+  return null;
+}
+
+function statusDetailHtml() {
+  if (!lastActioned) {
+    return (
+      `<li class="idle compact-hint"><div class="ntext" style="margin-left:16px">` +
+      `Tap a status block or a session card to act on it.</div></li>`
+    );
+  }
+  const row = findSessionRow(lastActioned.id) || lastActioned.row;
+  if (!row) {
+    return (
+      `<li class="idle compact-hint"><div class="ntext" style="margin-left:16px">` +
+      `Waiting for this session to appear…</div></li>`
+    );
+  }
+  return sessionCardHtml(row);
+}
+
+function renderCompactStatus() {
+  renderCompactBlocks();
+  $("status-detail").innerHTML = statusDetailHtml();
+}
+
+function renderCompactBlocks() {
+  $("status-blocks").innerHTML = statusBlocksHtml(compactSessionRows);
+}
+
+function renderCompactSystem(hw, llm) {
+  $("compact-hw").innerHTML = hardwareSummaryHtml(hw);
+  const today = lastTodayData || {};
+  $("compact-today").innerHTML = todaySummaryHtml(today.today, today.month);
+  // llama.cpp earns space only while it is reachable; the whole section
+  // drops out (no blank gap) when it is not.
+  const connected = Boolean(llm && llm.connected);
+  $("compact-llm-section").hidden = !connected;
+  if (connected) $("compact-llm").innerHTML = llamaSummaryHtml(llm);
+}
+
+/* The Status Action card always shows the session the user last acted on —
+ * a block tap, a card tap, or an answered question — and remembers it
+ * across reloads. */
+function loadLastActioned() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(LAST_ACTIONED_PREFERENCE_KEY));
+    if (saved && typeof saved.id === "string") lastActioned = saved;
+  } catch (err) {
+    // Storage may be unavailable; the card starts empty.
+  }
+}
+
+function saveLastActioned() {
+  try {
+    window.localStorage.setItem(LAST_ACTIONED_PREFERENCE_KEY, JSON.stringify(lastActioned));
+  } catch (err) {
+    // Keep the selection for this page load only.
+  }
+}
+
+function selectLastActioned(sessionId) {
+  if (!sessionId) return;
+  const row = findSessionRow(sessionId);
+  if (row) {
+    lastActioned = { id: sessionId, row };
+  } else if (!lastActioned || lastActioned.id !== sessionId) {
+    lastActioned = { id: sessionId };
+  }
+  saveLastActioned();
+  renderCompactStatus();
+}
+
+/* Acting on a session — answering its question or launching its web UI —
+ * hands the Status Action card to the next block that needs attention:
+ * pending questions first, then unviewed completions, then already-viewed
+ * ones, oldest first within each group. */
+function advanceLastActioned(fromSessionId) {
+  if (!fromSessionId) return;
+  const candidates = compactSessionRows
+    .slice(0, STATUS_BLOCK_COUNT)
+    .filter((row) => row.id !== fromSessionId && !row.deleted);
+  const byUpdatedAge = (a, b) => (a.updated_ms || a.updated || 0) - (b.updated_ms || b.updated || 0);
+  const byQuestionAge = (a, b) => {
+    const noteA = pendingQuestionBySession.get(a.id);
+    const noteB = pendingQuestionBySession.get(b.id);
+    return (noteA && noteA.ts ? noteA.ts : 0) - (noteB && noteB.ts ? noteB.ts : 0);
+  };
+  const questions = candidates
+    .filter((row) => pendingQuestionBySession.has(row.id))
+    .sort(byQuestionAge);
+  if (questions.length) {
+    selectLastActioned(questions[0].id);
+    return;
+  }
+  const unviewed = candidates
+    .filter((row) => row.status === "completed" && !isAgedCompleted(row))
+    .sort(byUpdatedAge);
+  if (unviewed.length) {
+    selectLastActioned(unviewed[0].id);
+    return;
+  }
+  const done = candidates
+    .filter((row) => isAgedCompleted(row))
+    .sort(byUpdatedAge);
+  if (done.length) selectLastActioned(done[0].id);
+  // Nothing else to act on: keep the current selection.
+}
+
+/* A session card tap in a compact container acts at once: pending
+ * questions present the answer dialog instead of the web UI, and
+ * everything else opens the session (the link's default) as viewed —
+ * then the card moves on to the next session that needs attention. */
+function handleCompactCardClick(event) {
+  const card = event.target.closest(".session-card[data-session-id]");
+  if (!card) return;
+  const sessionId = card.dataset.sessionId;
+  selectLastActioned(sessionId);
+  const note = pendingQuestionBySession.get(sessionId);
+  if (note) {
+    event.preventDefault();
+    openQuestion(note.session_id, note.form_id);
+    return;
+  }
+  markSessionViewed(sessionId);
+  advanceLastActioned(sessionId);
+}
+
+/* A block tap selects the session (shown as the Last action card); a
+ * pending question also presents its prompt immediately. Clicking a
+ * completed block marks it viewed, so the block greys at once. */
+function handleStatusBlockClick(event) {
+  const block = event.target.closest(".status-block[data-session-id]");
+  if (!block) return;
+  const sessionId = block.dataset.sessionId;
+  selectLastActioned(sessionId);
+  const note = pendingQuestionBySession.get(sessionId);
+  if (note) {
+    openQuestion(note.session_id, note.form_id);
+    return;
+  }
+  const row = findSessionRow(sessionId);
+  if (row && !row.deleted && row.status === "completed") {
+    markSessionViewed(sessionId);
+  }
+}
+
 /* One session card, shared by the merged panel. Stored history rows carry
  * created_ms/updated_ms/viewed_ms; live rows carry updated/viewed_ms. The
  * live overlay refreshes status, tokens, and cost in place. */
@@ -430,7 +645,8 @@ function sessionCardHtml(s) {
   const card = s.open_url
     ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
     : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
-  return `<li class="${status}${aged ? " aged" : ""}">${card}</li>`;
+  const hasQuestion = pendingQuestionBySession.has(s.id);
+  return `<li class="${status}${aged ? " aged" : ""}${hasQuestion ? " has-question" : ""}">${card}</li>`;
 }
 
 /* The main Agents & Sessions table pages through stored history, newest
@@ -467,73 +683,78 @@ function mergeLiveRow(row, live) {
 
 function renderMergedSessions() {
   const el = $("sessions");
+  const compactEl = $("compact-sessions");
   const live = liveOpencode;
   const pending = (live && live.pending_permissions) || 0;
   const headerBits = [];
   if (pending) headerBits.push(`· ${pending} permission${pending > 1 ? "s" : ""} pending`);
   if (sessionHistory.total) headerBits.push(`· ${sessionHistory.total} recorded`);
-  $("agent-count").textContent = headerBits.join(" ");
+  const countText = headerBits.join(" ");
+  $("agent-count").textContent = countText;
+  $("compact-agent-count").textContent = countText;
 
-  const { items, total, offset } = sessionHistory;
+  const { items, offset } = sessionHistory;
   const liveRows = (live && live.sessions) || [];
+  let html = "";
+  const rows = [];
 
   if (!sessionHistory.available) {
     // History store unreachable: show the live rows alone.
+    rows.push(...liveRows);
     if (!liveRows.length) {
       const reason = live && live.error ? ` — ${live.error}` : "";
-      el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions${esc(reason)}</div></li>`;
+      html = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions${esc(reason)}</div></li>`;
     } else {
-      el.innerHTML = liveRows.map(sessionCardHtml).join("");
+      html = liveRows.map(sessionCardHtml).join("");
     }
-    updateHistoryPager();
-    return;
-  }
-
-  if (!items.length) {
+  } else if (!items.length) {
     const filtered = sessionHistory.status || sessionHistory.query;
     if (offset > 0) {
       // A page past the end of the recorded list — the notifications list
       // can page deeper than sessions. Wait here instead of falling back
       // to live rows, so the shared pager keeps both lists in step.
       const emptyText = filtered ? "No matching sessions on this page" : "No sessions on this page";
-      el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
+      html = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
     } else if (!filtered && liveRows.length) {
       // Fresh store: fall back to live rows until the history catches up.
-      el.innerHTML = liveRows.map(sessionCardHtml).join("");
+      rows.push(...liveRows);
+      html = liveRows.map(sessionCardHtml).join("");
     } else {
       const emptyText = filtered ? "No sessions match" : "No sessions recorded";
-      el.innerHTML = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
+      html = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
     }
-    updateHistoryPager();
-    return;
+  } else {
+    const liveById = liveSessionMap();
+    const currentMonth = monthKey(Date.now());
+    let prevDay = null;
+    let prevMonth = null;
+    items.forEach((row, index) => {
+      const s = mergeLiveRow(row, liveById.get(row.id));
+      rows.push(s);
+      const updatedTs = s.updated_ms || s.updated || 0;
+      if (updatedTs) {
+        // Horizontal rulers between session groups: one per day, and a
+        // stronger one when the month changes while paging back.
+        const day = dayKey(updatedTs);
+        const month = day.slice(0, 7);
+        const monthChanged = month !== prevMonth && (index > 0 || month !== currentMonth);
+        if (monthChanged) {
+          html += `<li class="rule month-rule" aria-hidden="true"><span>${esc(monthLabel(month))}</span></li>`;
+        } else if (day !== prevDay) {
+          html += `<li class="rule day-rule" aria-hidden="true"><span>${esc(dayRuleLabel(day))}</span></li>`;
+        }
+        prevDay = day;
+        prevMonth = month;
+      }
+      html += sessionCardHtml(s);
+    });
   }
 
-  const liveById = liveSessionMap();
-  const currentMonth = monthKey(Date.now());
-  let prevDay = null;
-  let prevMonth = null;
-  let html = "";
-  items.forEach((row, index) => {
-    const s = mergeLiveRow(row, liveById.get(row.id));
-    const updatedTs = s.updated_ms || s.updated || 0;
-    if (updatedTs) {
-      // Horizontal rulers between session groups: one per day, and a
-      // stronger one when the month changes while paging back.
-      const day = dayKey(updatedTs);
-      const month = day.slice(0, 7);
-      const monthChanged = month !== prevMonth && (index > 0 || month !== currentMonth);
-      if (monthChanged) {
-        html += `<li class="rule month-rule" aria-hidden="true"><span>${esc(monthLabel(month))}</span></li>`;
-      } else if (day !== prevDay) {
-        html += `<li class="rule day-rule" aria-hidden="true"><span>${esc(dayRuleLabel(day))}</span></li>`;
-      }
-      prevDay = day;
-      prevMonth = month;
-    }
-    html += sessionCardHtml(s);
-  });
   el.innerHTML = html;
+  compactEl.innerHTML = html;
+  compactSessionRows = rows;
   updateHistoryPager();
+  renderCompactStatus();
 }
 
 const NOTE_ICONS = {
@@ -736,7 +957,10 @@ function alertForCompletedSession(note) {
       window.focus();
       markCompletionMuted(completionNoteKey(note));
       if (note.open_url) window.open(note.open_url, "_blank", "noopener");
-      if (note.session_id) markSessionViewed(note.session_id);
+      if (note.session_id) {
+        markSessionViewed(note.session_id);
+        advanceLastActioned(note.session_id);
+      }
     };
   } catch (err) {
     // Keep the chime useful even if the browser blocks the desktop notification.
@@ -787,10 +1011,25 @@ function sessionViewedEndpoint(sessionId) {
   return `/api/opencode/session/${encodeURIComponent(sessionId)}/viewed`;
 }
 
-/* Opening a session — from its card, a linked notification, or the
- * completion pop-up — ages its card and dims its notification rows. */
+/* Viewing a session — from its block, card, linked notification, or the
+ * completion pop-up — ages it immediately and dims its notification rows. */
 function markSessionViewed(sessionId) {
   if (!sessionId) return;
+  const viewedAt = Date.now();
+  for (const row of compactSessionRows) {
+    if (row.id === sessionId) row.viewed_ms = viewedAt;
+  }
+  for (const row of sessionHistory.items) {
+    if (row.id === sessionId) row.viewed_ms = viewedAt;
+  }
+  const liveRows = (liveOpencode && liveOpencode.sessions) || [];
+  for (const row of liveRows) {
+    if (row.id === sessionId) row.viewed_ms = viewedAt;
+  }
+  if (lastActioned && lastActioned.id === sessionId && lastActioned.row) {
+    lastActioned.row.viewed_ms = viewedAt;
+  }
+  renderCompactBlocks();
   fetch(sessionViewedEndpoint(sessionId), { method: "POST" })
     .then(() => tick())
     .catch(() => {
@@ -882,6 +1121,7 @@ function openLatestActiveNotification() {
   markCompletionMuted(completionNoteKey(note));
   window.open(note.open_url, "_blank", "noopener");
   markSessionViewed(note.session_id);
+  advanceLastActioned(note.session_id);
 }
 
 function isTypingTarget(target) {
@@ -1271,6 +1511,7 @@ async function openQuestion(sessionId, formId) {
   const dialog = $("question-dialog");
   const request = ++questionRequest;
   activeQuestion = { sessionId, formId };
+  selectLastActioned(sessionId);
   $("question-title").textContent = "Loading OpenCode question…";
   $("question-description").textContent = "";
   $("question-fields").replaceChildren();
@@ -1375,6 +1616,11 @@ async function submitCurrentQuestion() {
     $("question-title").textContent = "Question answered";
     $("question-fields").replaceChildren();
     $("question-submit").hidden = true;
+    // An answered question counts as handled: the block greys and the
+    // Status Action card moves to the next session that needs attention.
+    const answeredId = activeQuestion.sessionId;
+    markSessionViewed(answeredId);
+    advanceLastActioned(answeredId);
     activeQuestion = null;
     window.setTimeout(() => {
       if ($("question-dialog").open) $("question-dialog").close();
@@ -1822,6 +2068,7 @@ function todaySummaryHtml(today, month) {
 }
 
 function renderToday(today, month) {
+  lastTodayData = { today, month };
   $("today-summary").innerHTML = todaySummaryHtml(today, month);
   const el = $("today");
   if (!today) {
@@ -2312,12 +2559,14 @@ function render(summary) {
   setPill("pill-opencode", !!oc.connected, "OpenCode");
   setPill("pill-llama", !!llm.connected, "llama.cpp");
 
+  updatePendingQuestionMap(summary.notifications);
   renderHardware(hw);
   renderLlama(llm);
   renderSessions(oc);
   liveNotifications = summary.notifications || [];
   renderNotifications(summary.notifications);
   processAttentionAlerts(summary.notifications);
+  renderCompactSystem(hw, llm);
 }
 
 async function tick() {
@@ -2348,6 +2597,40 @@ function updateClock() {
   }
   el.classList.add("ok");
   el.querySelector(".label").textContent = `updated ${ago(lastFetchOk)}`;
+}
+
+/* ---------- view toggle (main <-> compact) ---------- */
+
+/* The floating button switches between the main dashboard and the compact
+ * strip. Its icon mirrors the active view: two horizontal lines while the
+ * main view shows, one while the compact view shows; the choice persists
+ * across reloads. */
+function applyViewMode(compact) {
+  compactView = Boolean(compact);
+  document.body.classList.toggle("compact-view", compactView);
+  const button = $("view-toggle");
+  const label = compactView ? "Switch to full dashboard view" : "Switch to compact dashboard view";
+  button.setAttribute("aria-pressed", String(compactView));
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  try {
+    window.localStorage.setItem(VIEW_MODE_PREFERENCE_KEY, compactView ? "compact" : "main");
+  } catch (err) {
+    // Storage may be unavailable; the toggle still works for this load.
+  }
+  // The cost tables measure 0 while the main view is hidden.
+  sizeCostTables();
+}
+
+function initializeViewToggle() {
+  let saved = "";
+  try {
+    saved = window.localStorage.getItem(VIEW_MODE_PREFERENCE_KEY);
+  } catch (err) {
+    // Default to the main view when storage is unavailable.
+  }
+  applyViewMode(saved === "compact");
+  $("view-toggle").addEventListener("click", () => applyViewMode(!compactView));
 }
 
 tick();
@@ -2412,16 +2695,26 @@ initializeSoundPreferences();
 initializeNotificationShortcut();
 initializeSavedAlerts();
 initializeCollapsibleCards();
+initializeViewToggle();
+loadLastActioned();
+$("compact-sessions").addEventListener("click", handleCompactCardClick);
+$("status-detail").addEventListener("click", handleCompactCardClick);
+$("status-blocks").addEventListener("click", handleStatusBlockClick);
 initializeNewSession();
 $("sessions").addEventListener("click", (event) => {
   const card = event.target.closest(".session-card[data-session-id]");
-  if (card) markSessionViewed(card.dataset.sessionId);
+  if (!card) return;
+  markSessionViewed(card.dataset.sessionId);
+  advanceLastActioned(card.dataset.sessionId);
 });
 $("notes").addEventListener("click", (event) => {
   const completion = event.target.closest("li[data-note-key]");
   if (completion) markCompletionMuted(completion.dataset.noteKey);
   const viewed = event.target.closest("li[data-view-session-id]");
-  if (viewed) markSessionViewed(viewed.dataset.viewSessionId);
+  if (viewed) {
+    markSessionViewed(viewed.dataset.viewSessionId);
+    advanceLastActioned(viewed.dataset.viewSessionId);
+  }
   const item = event.target.closest("li[data-session-id]");
   if (item) openQuestion(item.dataset.sessionId, item.dataset.formId);
 });

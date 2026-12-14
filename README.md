@@ -8,11 +8,11 @@ A local, dependency-free dashboard that shows, in one page:
   context usage, from `llama-server`'s `/health`, `/slots`, and `/props`
 - **Agents & sessions** — OpenCode sessions with status (working /
   completed / failed / idle), agent, model, tokens, cost, project.
-  Completed sessions stay blue for 10 minutes after their last update,
-  then age to a muted grey so recent work stands out; failed dots pulse
-  red, like the working dot's green pulse. Opening a session — from its
-  card, one of its notifications, or the completion pop-up — ages it at
-  once, and a session that runs again reads fresh until opened once more
+  Completed sessions stay blue for ten minutes after their last update,
+  then age to a muted grey; opening one — from its card, a notification,
+  or the completion pop-up — ages it immediately. A session that runs again
+  reads fresh until viewed or timed out. Failed dots pulse red, like the
+  working dot's green pulse.
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events. The same area carries the recorded
@@ -59,6 +59,30 @@ A local, dependency-free dashboard that shows, in one page:
   started (message content is never read or stored). While the current
   run's history backfill is still in progress the card says so, since
   today's numbers may be incomplete until it finishes.
+- **Compact view** — a second layout for short, wide touch displays (the
+  little monitor that sits under a main one). A floating button at the
+  bottom-right toggles between the main dashboard and a three-card strip:
+  two horizontal lines on the button while the main view shows, one while
+  the compact view shows, and the choice persists across reloads. The
+  left **Status Action** card carries a bar of fifteen blocks — one per
+  most recent session — colored green (active), blue (complete: finished
+  within the last ten minutes and not yet viewed), grey (done: viewed or
+  timed-out completion), orange (waiting on a question; red for failed),
+  with empty slots dashed. The block behind
+  the **Last action** card below wears a ring so the pairing reads at a
+  glance. Tapping a block selects that session as the Last action card;
+  a question block also presents the question prompt at once, and
+  tapping a completed block greys it immediately. Acting on a session —
+  answering its question or opening it in the OpenCode web UI, from
+  either view — marks it done and moves the Last action card to the next
+  block that needs attention: pending questions first, then complete
+  sessions, then done ones, oldest first within each group. The middle
+  **System** card compresses Hardware, Today's usage, and llama.cpp (in
+  that order) into the collapsed-card summary lines, and omits the
+  llama.cpp section entirely while it is unreachable — no wasted space.
+  The right card is the same Agents & Sessions list as the main view,
+  scrolling inside its card, and session cards with a pending question
+  are outlined in the question orange.
 
 The **Today's usage**, **Hardware**, and **llama.cpp** cards are collapsible:
 click anywhere on a card to switch between the full view and a single-line
@@ -89,7 +113,8 @@ marks the session viewed: its card ages from blue to grey immediately and its
 notification rows dim to the aged color at the same time, in both panels. The
 viewed state is kept by the server, so it survives reloads and restarts and
 applies to every browser that opens the dashboard; pending questions keep
-their attention color. Once a question is answered, cancelled, or closed, its
+their attention color. Unviewed completed sessions also age from blue to grey
+after ten minutes. Once a question is answered, cancelled, or closed, its
 notification mutes the same way: the `?` icon, the text, and the status label
 drop to the aged color so the panel no longer looks like something is waiting.
 Press **n** to open the newest notification that still needs attention: a

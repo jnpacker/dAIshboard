@@ -2959,14 +2959,16 @@ class TestDashboardServer(unittest.TestCase):
         self.assertNotIn("border: 1px solid var(--green-soft)", css)
 
     def test_session_aging_and_failed_dot_pulse(self):
-        """Completed sessions age to a muted look after 10 minutes, and the
+        """Completed sessions age when viewed or after ten minutes, and the
         failed dot pulses like the working dot (with a red glow)."""
         _, js, _ = self.get("/app.js")
         self.assertIn("SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000", js)
         self.assertIn("isAgedCompleted", js)
-        self.assertIn('s.status === "completed"', js)
-        self.assertIn("Date.now() - (s.updated || 0) >= SESSION_COMPLETED_FRESH_MS", js)
-        self.assertIn('class="${status}${aged ? " aged" : ""}"', js)
+        self.assertIn('if (s.status !== "completed") return false', js)
+        self.assertIn(
+            "Boolean(s.viewed_ms) || Date.now() - updated >= SESSION_COMPLETED_FRESH_MS", js
+        )
+        self.assertIn('class="${status}${aged ? " aged" : ""}', js)
         _, css, _ = self.get("/style.css")
         self.assertIn("--aged: #748880", css)
         self.assertIn("li.completed.aged .sdot { background: var(--aged); }", css)
@@ -3001,7 +3003,16 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function sessionViewedEndpoint", js)
         self.assertIn("function markSessionViewed", js)
         self.assertIn("/viewed`", js)
-        self.assertIn("if (note.session_id) markSessionViewed(note.session_id)", js)
+        # Viewed state updates locally before the server request completes.
+        self.assertIn("const viewedAt = Date.now();", js)
+        self.assertIn("row.viewed_ms = viewedAt;", js)
+        self.assertIn("renderCompactBlocks();\n  fetch(sessionViewedEndpoint(sessionId)", js)
+        # The desktop completion pop-up opens the session, ages it, and
+        # passes the Status Action card along.
+        self.assertIn("if (note.session_id) {", js)
+        self.assertIn(
+            "markSessionViewed(note.session_id);\n        advanceLastActioned(note.session_id);", js
+        )
         self.assertIn('data-view-session-id="${esc(n.session_id)}"', js)
         self.assertIn('closest("li[data-view-session-id]")', js)
         self.assertIn('closest(".session-card[data-session-id]")', js)
@@ -3012,6 +3023,136 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.viewed .ntext", css)
         self.assertIn(".notes li.viewed .form-status", css)
         self.assertIn("color: var(--aged);", css)
+
+    def test_compact_view_toggle_and_status_blocks(self):
+        """The compact view for short, wide touch displays: a floating toggle,
+        three cards, fifteen color-coded session blocks, and question-aware
+        cards."""
+        status, body, _ = self.get("/")
+        self.assertEqual(status, 200)
+        # The toggle floats at the bottom of the page in both views.
+        self.assertIn('class="view-toggle" id="view-toggle"', body)
+        self.assertIn("toggle-line-1", body)
+        self.assertIn("toggle-line-2", body)
+        # The main sections are grouped so compact mode can swap them out.
+        self.assertIn('id="main-view"', body)
+        self.assertIn('id="compact-view"', body)
+        # Status Action card: fifteen blocks, a legend, and the last action.
+        self.assertIn('id="status-blocks"', body)
+        self.assertIn('aria-label="Fifteen most recent sessions by status"', body)
+        self.assertIn('id="status-detail"', body)
+        self.assertIn('id="compact-agent-count"', body)
+        # The legend names the precedence groups: complete (blue), done (grey).
+        self.assertIn('<span class="legend-dot completed"></span>complete</span>', body)
+        self.assertIn('<span class="legend-dot viewed"></span>done</span>', body)
+        self.assertIn('<span class="legend-dot failed"></span>failed</span>', body)
+        # System card: hardware first, llama.cpp last, each its own section.
+        self.assertIn('id="compact-hw"', body)
+        self.assertIn('id="compact-today"', body)
+        self.assertIn('id="compact-llm-section"', body)
+        self.assertIn('id="compact-llm"', body)
+        # The same Agents & Sessions list, scrollable in its card.
+        self.assertIn('id="compact-sessions"', body)
+        self.assertIn("compact-sessions-list", body)
+        _, js, _ = self.get("/app.js")
+        # The toggle swaps body classes and remembers the choice.
+        self.assertIn("VIEW_MODE_PREFERENCE_KEY", js)
+        self.assertIn("function applyViewMode", js)
+        self.assertIn('document.body.classList.toggle("compact-view", compactView)', js)
+        self.assertIn("function initializeViewToggle", js)
+        self.assertIn('button.setAttribute("aria-pressed", String(compactView))', js)
+        # Fifteen blocks, one per session, colored by state with questions on top.
+        self.assertIn("STATUS_BLOCK_COUNT = 15", js)
+        self.assertIn("function statusBlockClass", js)
+        self.assertIn('return "question"', js)
+        self.assertIn("function updatePendingQuestionMap", js)
+        self.assertIn("pendingQuestionBySession", js)
+        # The block behind the Last action card wears a selection ring.
+        self.assertIn('lastActioned && lastActioned.id === row.id ? " selected" : ""', js)
+        self.assertIn("function handleStatusBlockClick", js)
+        self.assertIn("function handleCompactCardClick", js)
+        self.assertIn("event.preventDefault()", js)
+        self.assertIn("openQuestion(note.session_id, note.form_id)", js)
+        self.assertIn("markSessionViewed(sessionId)", js)
+        # The last actioned session is tracked and persisted.
+        self.assertIn("LAST_ACTIONED_PREFERENCE_KEY", js)
+        self.assertIn("function selectLastActioned", js)
+        self.assertIn("function loadLastActioned", js)
+        # The system card reuses the collapsed-card summaries and drops
+        # llama.cpp entirely while it is unreachable.
+        self.assertIn("function renderCompactSystem", js)
+        self.assertIn("hardwareSummaryHtml(hw)", js)
+        self.assertIn("todaySummaryHtml(today.today, today.month)", js)
+        self.assertIn("llamaSummaryHtml(llm)", js)
+        self.assertIn('$("compact-llm-section").hidden = !connected', js)
+        # The compact sessions list mirrors the main one and flags questions.
+        self.assertIn("compactEl.innerHTML = html", js)
+        self.assertIn('" has-question"', js)
+        _, css, _ = self.get("/style.css")
+        # Compact mode swaps the views and becomes a fixed-height strip.
+        self.assertIn("body.compact-view #main-view { display: none; }", css)
+        self.assertIn("body.compact-view #compact-view { display: block; }", css)
+        self.assertIn("body.compact-view { overflow: hidden; }", css)
+        # Fifteen smaller blocks share the row.
+        self.assertIn("grid-template-columns: repeat(15, minmax(0, 1fr));", css)
+        self.assertIn(".status-block {\n  height: 26px;", css)
+        # Block colors: green active, blue unviewed completion, grey viewed,
+        # orange pending question, red failed, dashed empty slots.
+        self.assertIn(".status-block.working { background: var(--green);", css)
+        self.assertIn(".status-block.completed { background: var(--blue);", css)
+        self.assertIn(".status-block.viewed { background: var(--aged);", css)
+        self.assertIn(".status-block.question { background: var(--amber);", css)
+        self.assertIn(".status-block.failed { background: var(--red);", css)
+        self.assertIn(".status-block.empty { background: transparent;", css)
+        # The selected block carries a ring, and the failed legend dot exists.
+        self.assertIn(".status-block.selected {", css)
+        self.assertIn("box-shadow: inset 0 0 0 2px var(--text);", css)
+        self.assertIn(".legend-dot.failed { background: var(--red); }", css)
+        # Session cards with pending questions read orange in compact containers.
+        self.assertIn("#compact-sessions li.has-question", css)
+        self.assertIn("#status-detail li.has-question", css)
+        # The lists scroll inside their cards, and the toggle mirrors its state.
+        self.assertIn(".compact-sessions-list", css)
+        self.assertIn("#status-detail", css)
+        self.assertIn('.view-toggle[aria-pressed="true"] .toggle-line-2', css)
+
+    def test_status_action_advances_after_answering_or_launching(self):
+        """Acting on a session — answering its question or launching its web
+        UI — greys its block and moves the Last action card to the next
+        relevant one: questions, then complete, then done, oldest first."""
+        _, js, _ = self.get("/app.js")
+        # The advance walks the blocks, skipping the session just acted on.
+        self.assertIn("function advanceLastActioned", js)
+        self.assertIn("row.id !== fromSessionId && !row.deleted", js)
+        self.assertIn("compactSessionRows\n    .slice(0, STATUS_BLOCK_COUNT)", js)
+        # Precedence: pending questions outrank fresh completions, which
+        # outrank already-viewed (done) ones.
+        self.assertIn(".filter((row) => pendingQuestionBySession.has(row.id))", js)
+        self.assertIn('.filter((row) => row.status === "completed" && !isAgedCompleted(row))', js)
+        self.assertIn(".filter((row) => isAgedCompleted(row))", js)
+        # Oldest first within each group: questions by ask time, the rest by
+        # last update.
+        self.assertIn("const byUpdatedAge = (a, b) =>", js)
+        self.assertIn("const byQuestionAge = (a, b) =>", js)
+        self.assertIn(".sort(byQuestionAge)", js)
+        self.assertIn(".sort(byUpdatedAge)", js)
+        # Answering a question marks the session done and advances the card.
+        self.assertIn("markSessionViewed(answeredId);", js)
+        self.assertIn("advanceLastActioned(answeredId);", js)
+        # Every web UI launch advances: compact cards, the main list,
+        # notification links, the latest-note shortcut, and the desktop
+        # completion pop-up.
+        self.assertIn("markSessionViewed(sessionId);\n  advanceLastActioned(sessionId);", js)
+        self.assertIn("markSessionViewed(card.dataset.sessionId);", js)
+        self.assertIn("advanceLastActioned(card.dataset.sessionId);", js)
+        self.assertIn("markSessionViewed(viewed.dataset.viewSessionId);", js)
+        self.assertIn("advanceLastActioned(viewed.dataset.viewSessionId);", js)
+        self.assertIn(
+            "markSessionViewed(note.session_id);\n  advanceLastActioned(note.session_id);", js
+        )
+        # Tapping a completed block marks it viewed immediately without
+        # advancing the selected session.
+        self.assertIn('row.status === "completed") {\n    markSessionViewed(sessionId);', js)
 
     def test_dashboard_started_note_uses_green_dot(self):
         """The "Dashboard started" system notification renders a green dot in
