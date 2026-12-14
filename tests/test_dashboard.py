@@ -3040,7 +3040,7 @@ class TestDashboardServer(unittest.TestCase):
         # The status graph sits in the compact top bar, independently of the
         # selected detail/question card, which exposes question navigation.
         self.assertIn('id="status-blocks"', body)
-        self.assertIn('aria-label="Fifteen most recent sessions by status"', body)
+        self.assertIn('aria-label="Ten most recent sessions by status"', body)
         self.assertLess(body.index('id="status-blocks"'), body.index('class="header-actions"'))
         self.assertIn('class="compact-status-bar"', body)
         self.assertIn('id="status-detail"', body)
@@ -3068,8 +3068,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('document.body.classList.toggle("compact-view", compactView)', js)
         self.assertIn("function initializeViewToggle", js)
         self.assertIn('button.setAttribute("aria-pressed", String(compactView))', js)
-        # Fifteen blocks, one per session, colored by state with questions on top.
-        self.assertIn("STATUS_BLOCK_COUNT = 15", js)
+        # Ten blocks, one per recent session, colored by state with questions on top.
+        self.assertIn("STATUS_BLOCK_COUNT = 10", js)
         self.assertIn("function statusBlockClass", js)
         self.assertIn('return "question"', js)
         self.assertIn("function updatePendingQuestionMap", js)
@@ -3109,8 +3109,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("body.compact-view #main-view { display: none; }", css)
         self.assertIn("body.compact-view #compact-view { display: block; }", css)
         self.assertIn("body.compact-view { overflow: hidden; }", css)
-        # Fifteen smaller blocks share the row.
-        self.assertIn("grid-template-columns: repeat(15, minmax(0, 1fr));", css)
+        # Ten smaller blocks share the row.
+        self.assertIn("grid-template-columns: repeat(10, minmax(0, 1fr));", css)
         self.assertIn("body.compact-view .compact-status-bar {", css)
         self.assertIn("flex: 0 1 560px;", css)
         self.assertIn(".status-block {\n  height: 26px;", css)
