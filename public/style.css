@@ -1826,10 +1826,14 @@ body.compact-view .dashboard-footer { display: none; }
 
 .compact-grid .panel h2 { flex: none; }
 
-/* The status graph occupies the former card-title row. */
-.compact-status-heading {
-  flex: none;
+.compact-status-bar {
+  display: none;
   min-width: 0;
+}
+
+body.compact-view .compact-status-bar {
+  display: block;
+  flex: 0 1 560px;
 }
 
 .status-blocks {
@@ -1839,6 +1843,8 @@ body.compact-view .dashboard-footer { display: none; }
   margin: 2px 0 6px;
   flex: none;
 }
+
+body.compact-view .compact-status-bar .status-blocks { margin: 0; }
 
 .status-block {
   height: 26px;
