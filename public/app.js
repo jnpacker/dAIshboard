@@ -18,7 +18,10 @@ const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
 const VIEW_MODE_PREFERENCE_KEY = "agent-dashboard.view-mode";
 const LAST_ACTIONED_PREFERENCE_KEY = "agent-dashboard.last-actioned";
-const STATUS_BLOCK_COUNT = 10;
+const STATUS_BLOCK_COUNT = 15;
+// How many of the newest sessions advanceLastActioned() considers when it
+// moves the compact detail to the next session worth acting on.
+const RECENT_SESSION_LIMIT = 15;
 const TRANSCRIPT_PAGE_SIZE = 20; // messages per /messages proxy page
 const TRANSCRIPT_TOOL_OUTPUT_MAX = 8000; // chars shown per expanded tool call
 const TRANSCRIPT_REFRESH_MS = 4000; // live-follow poll while a transcript is open
@@ -427,7 +430,7 @@ function renderLlama(llm) {
 /* ---------- compact view (short, wide touch displays) ---------- */
 
 /* The compact view is a three-card strip for a secondary touch display:
- * session status blocks and the currently selected detail/question, a system
+ * the currently selected session's detail (or inline question), a system
  * summary, and the same Agents & Sessions list rendered above. */
 
 function updatePendingQuestionMap(notes) {
@@ -451,26 +454,20 @@ function updatePendingQuestionMap(notes) {
 }
 
 function statusBlockClass(row) {
-  // The question color leads: an orange block outranks the session's own state.
+  // A pending question takes precedence over the session's underlying state.
   if (pendingQuestionBySession.has(row.id)) return "question";
   const status = row.deleted ? "deleted" : row.status || "idle";
   if (status === "working") return "working";
   if (status === "failed") return "failed";
   if (status === "completed") return isAgedCompleted(row) ? "viewed" : "completed";
-  return "idle"; // idle, deleted, and unknown statuses read as grey
+  return "idle";
 }
 
 function statusBlocksHtml(rows) {
   const blocks = rows.slice(0, STATUS_BLOCK_COUNT).map((row) => {
-    let status = "IDLE";
-    if (pendingQuestionBySession.has(row.id)) status = "QUESTION";
-    else if (row.deleted) status = "DELETED";
-    else if (row.status === "working") status = "ACTIVE";
-    else if (row.status === "failed") status = "FAILED";
-    else if (row.status === "completed") {
-      status = isAgedCompleted(row) ? "DONE" : "COMPLETE";
-    }
-    const label = `${status} - ${row.title || "(untitled)"}`;
+    const status = row.deleted ? "deleted" : row.status || "idle";
+    const state = pendingQuestionBySession.has(row.id) ? "Question" : status;
+    const label = `${row.title || "(untitled)"} · ${state}${row.agent ? ` · ${row.agent}` : ""}`;
     const selected = lastActioned && lastActioned.id === row.id ? " selected" : "";
     return (
       `<button type="button" class="status-block ${statusBlockClass(row)}${selected}"` +
@@ -588,8 +585,8 @@ function statusDetailHtml() {
 }
 
 function renderCompactStatus() {
-  renderCompactBlocks();
   const questionActive = Boolean(activeQuestion && activeQuestion.inline);
+  renderCompactBlocks();
   const transcriptActive = Boolean(transcript && !questionActive);
   $("status-detail-heading").textContent = questionActive
     ? "Pending question"
@@ -672,7 +669,7 @@ function selectLastActioned(sessionId) {
 function advanceLastActioned(fromSessionId) {
   if (!fromSessionId) return;
   const candidates = compactSessionRows
-    .slice(0, STATUS_BLOCK_COUNT)
+    .slice(0, RECENT_SESSION_LIMIT)
     .filter((row) => row.id !== fromSessionId && !row.deleted);
   const byUpdatedAge = (a, b) => (a.updated_ms || a.updated || 0) - (b.updated_ms || b.updated || 0);
   const byQuestionAge = (a, b) => {
@@ -720,7 +717,8 @@ function handleCompactSessionSelectClick(event) {
   followTranscriptSelection(sessionId);
 }
 
-/* A block selects its matching list entry without launching OpenCode. */
+/* A status-block tap selects its session; pending questions open inline, and
+ * completed sessions are marked viewed so their block changes to grey. */
 function handleStatusBlockClick(event) {
   const block = event.target.closest(".status-block[data-session-id]");
   if (!block) return;
@@ -1223,12 +1221,12 @@ function renderMarkdownInline(s) {
     .replace(/\u0000I(\d+)\u0000/g, (match, index) => spans[Number(index)] || "");
 }
 
-
 /* One session card, shared by the merged panel. Stored history rows carry
  * created_ms/updated_ms/viewed_ms; live rows carry updated/viewed_ms. The
  * live overlay refreshes status, tokens, and cost in place. `link` renders
- * the OpenCode launch anchor; the compact detail passes false because its
- * tap opens the inline transcript instead. */
+ * the OpenCode launch anchor; compact detail passes false. Pending questions
+ * outrank status: the label reads Question and the dot becomes an amber ? in
+ * both dashboard views. */
 function sessionCardContentHtml(s, link = true) {
   const status = s.deleted ? "deleted" : (s.status || "idle");
   const updatedTs = s.updated_ms || s.updated || 0;
@@ -1241,10 +1239,17 @@ function sessionCardContentHtml(s, link = true) {
     s.created_ms ? `started ${ago(s.created_ms)}` : "",
   ].filter(Boolean);
   const aged = isAgedCompleted({ ...s, updated: updatedTs });
+  const hasQuestion = pendingQuestionBySession.has(s.id);
+  const statusText = hasQuestion
+    ? "Question"
+    : status.charAt(0).toUpperCase() + status.slice(1);
+  const dot = hasQuestion
+    ? '<span class="sdot" aria-hidden="true">?</span>'
+    : '<span class="sdot"></span>';
   const content = `
       <div class="line1">
-        <span class="sdot"></span>
-        <span class="status">${status.charAt(0).toUpperCase() + status.slice(1)}</span>
+        ${dot}
+        <span class="status">${statusText}</span>
         <span class="agent">${esc(s.agent || "")}</span>
         <span class="model">${esc(s.model || "")}</span>
         <span class="ago">${ago(updatedTs)}</span>
@@ -1652,7 +1657,8 @@ function markSessionViewed(sessionId) {
   if (lastActioned && lastActioned.id === sessionId && lastActioned.row) {
     lastActioned.row.viewed_ms = viewedAt;
   }
-  renderCompactBlocks();
+  // Refresh the compact detail pane immediately; the next poll re-syncs both views.
+  renderCompactStatus();
   fetch(sessionViewedEndpoint(sessionId), { method: "POST" })
     .then(() => tick())
     .catch(() => {
@@ -3225,10 +3231,13 @@ async function createAndOpenSession(event) {
 function initializeNewSession() {
   const dialog = $("new-session-dialog");
   const input = $("new-session-project");
-  $("new-session-button").addEventListener("click", () => {
-    dialog.showModal();
-    loadNewSessionProjects();
-  });
+  // Both views carry their own button; the picker dialog is shared.
+  for (const button of [$("new-session-button"), $("compact-new-session-button")]) {
+    button.addEventListener("click", () => {
+      dialog.showModal();
+      loadNewSessionProjects();
+    });
+  }
   $("new-session-close").addEventListener("click", () => dialog.close());
   $("new-session-cancel").addEventListener("click", () => dialog.close());
   dialog.addEventListener("cancel", (event) => {
@@ -3363,8 +3372,8 @@ function updateClock() {
 /* ---------- view toggle (main <-> compact) ---------- */
 
 /* The floating button switches between the main dashboard and the compact
- * strip. Its icon mirrors the active view: two horizontal lines while the
- * main view shows, one while the compact view shows; the choice persists
+ * strip. Its icon mirrors the active view: one horizontal line while the
+ * main view shows, two while the compact view shows; the choice persists
  * across reloads. */
 function applyViewMode(compact) {
   compactView = Boolean(compact);

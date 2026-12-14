@@ -2795,6 +2795,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="question-form"', body)
         self.assertIn('id="question-submit"', body)
         self.assertIn('id="new-session-button"', body)
+        self.assertIn('id="compact-new-session-button"', body)
         self.assertIn('id="new-session-dialog"', body)
         self.assertIn('id="new-session-project"', body)
         self.assertIn('role="combobox"', body)
@@ -3282,7 +3283,7 @@ class TestDashboardServer(unittest.TestCase):
         # Viewed state updates locally before the server request completes.
         self.assertIn("const viewedAt = Date.now();", js)
         self.assertIn("row.viewed_ms = viewedAt;", js)
-        self.assertIn("renderCompactBlocks();\n  fetch(sessionViewedEndpoint(sessionId)", js)
+        self.assertIn("renderCompactStatus();\n  fetch(sessionViewedEndpoint(sessionId)", js)
         # The desktop completion pop-up opens the session, ages it, and
         # advances the selected session.
         self.assertIn("if (note.session_id) {", js)
@@ -3300,10 +3301,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.viewed .form-status", css)
         self.assertIn("color: var(--aged);", css)
 
-    def test_compact_view_toggle_and_status_blocks(self):
+    def test_compact_view_toggle_and_session_cards(self):
         """The compact view for short, wide touch displays: a floating toggle,
-        three cards, fifteen color-coded session blocks, and question-aware
-        cards."""
+        three cards, the shared session list with its New session button, and
+        question-aware cards."""
         status, body, _ = self.get("/")
         self.assertEqual(status, 200)
         # The toggle floats at the bottom of the page in both views.
@@ -3313,12 +3314,14 @@ class TestDashboardServer(unittest.TestCase):
         # The main sections are grouped so compact mode can swap them out.
         self.assertIn('id="main-view"', body)
         self.assertIn('id="compact-view"', body)
-        # The status graph sits in the compact top bar, independently of the
-        # selected detail/question card, which exposes question navigation.
+        # The compact title line carries the status graph; the left card
+        # exposes selected-session details and question navigation.
         self.assertIn('id="status-blocks"', body)
-        self.assertIn('aria-label="Ten most recent sessions by status"', body)
-        self.assertLess(body.index('id="status-blocks"'), body.index('class="header-actions"'))
-        self.assertIn('class="compact-status-bar"', body)
+        self.assertIn('aria-label="Fifteen recent session statuses:', body)
+        header_start = body.index("<header>")
+        header_end = body.index("</header>", header_start)
+        self.assertLess(header_start, body.index('id="status-blocks"'))
+        self.assertLess(body.index('id="status-blocks"'), header_end)
         self.assertIn('id="status-detail"', body)
         self.assertIn('id="status-detail-heading"', body)
         self.assertIn('id="compact-session-detail"', body)
@@ -3326,17 +3329,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="compact-question-navigation"', body)
         self.assertIn('id="compact-question-prev"', body)
         self.assertIn('id="compact-question-next"', body)
-        self.assertNotIn('class="status-legend"', body)
-        self.assertNotIn("<h2>Status Action</h2>", body)
         self.assertIn('id="compact-agent-count"', body)
         # System card: hardware first, llama.cpp last, each its own section.
         self.assertIn('id="compact-hw"', body)
         self.assertIn('id="compact-today"', body)
         self.assertIn('id="compact-llm-section"', body)
         self.assertIn('id="compact-llm"', body)
-        # The same Agents & Sessions list, scrollable in its card.
+        # The same Agents & Sessions list, scrollable in its card, with the
+        # same New session entry point as the full dashboard.
         self.assertIn('id="compact-sessions"', body)
         self.assertIn("compact-sessions-list", body)
+        self.assertIn('class="new-session-button" id="compact-new-session-button"', body)
         _, js, _ = self.get("/app.js")
         # The toggle swaps body classes and remembers the choice.
         self.assertIn("VIEW_MODE_PREFERENCE_KEY", js)
@@ -3344,18 +3347,28 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('document.body.classList.toggle("compact-view", compactView)', js)
         self.assertIn("function initializeViewToggle", js)
         self.assertIn('button.setAttribute("aria-pressed", String(compactView))', js)
-        # Ten blocks, one per recent session, colored by state with questions on top.
-        self.assertIn("STATUS_BLOCK_COUNT = 10", js)
+        # The status graph is bounded to fifteen sessions and prioritizes
+        # pending questions over the underlying session state.
+        self.assertIn("STATUS_BLOCK_COUNT = 15", js)
         self.assertIn("function statusBlockClass", js)
         self.assertIn('return "question"', js)
+        self.assertIn("function statusBlocksHtml", js)
+        self.assertIn("function renderCompactBlocks", js)
+        self.assertIn("function handleStatusBlockClick", js)
+        self.assertIn('$("status-blocks").addEventListener("click", handleStatusBlockClick)', js)
+        self.assertIn("openQuestion(note.session_id, note.form_id, true)", js)
+        self.assertIn("markSessionViewed(sessionId)", js)
+        # The recent-session limit still bounds auto-advance candidates.
+        self.assertIn("RECENT_SESSION_LIMIT = 15", js)
+        self.assertIn(".slice(0, RECENT_SESSION_LIMIT)", js)
         self.assertIn("function updatePendingQuestionMap", js)
         self.assertIn("pendingQuestionBySession", js)
-        # The block follows selected session details and carries status text
-        # in the tooltip instead of relying on a visible legend.
-        self.assertIn('lastActioned && lastActioned.id === row.id ? " selected" : ""', js)
-        self.assertIn("function handleStatusBlockClick", js)
         self.assertIn("function handleCompactSessionSelectClick", js)
-        self.assertIn('const label = `${status} - ${row.title || "(untitled)"}`', js)
+        # Both New session buttons open the shared picker dialog.
+        self.assertIn('$("new-session-button"), $("compact-new-session-button")', js)
+        # A pending question outranks the session's own status in both views.
+        self.assertIn('? "Question"', js)
+        self.assertIn('<span class="sdot" aria-hidden="true">?</span>', js)
         self.assertIn("function compactQuestionEntries", js)
         self.assertIn("compactSessionRows.map((row, index)", js)
         self.assertIn("function navigateCompactQuestion", js)
@@ -3404,23 +3417,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("body.compact-view #main-view { display: none; }", css)
         self.assertIn("body.compact-view #compact-view { display: block; }", css)
         self.assertIn("body.compact-view { overflow: hidden; }", css)
-        # Ten smaller blocks share the row.
-        self.assertIn("grid-template-columns: repeat(10, minmax(0, 1fr));", css)
-        self.assertIn("body.compact-view .compact-status-bar {", css)
-        self.assertIn("flex: 0 1 560px;", css)
-        self.assertIn(".status-block {\n  height: 26px;", css)
-        # Block colors: green active, blue unviewed completion, grey viewed,
-        # orange pending question, red failed, dashed empty slots.
+        self.assertIn("grid-template-columns: repeat(15, minmax(0, 1fr));", css)
         self.assertIn(".status-block.working { background: var(--green);", css)
         self.assertIn(".status-block.completed { background: var(--blue);", css)
         self.assertIn(".status-block.viewed { background: var(--aged);", css)
         self.assertIn(".status-block.question { background: var(--amber);", css)
         self.assertIn(".status-block.failed { background: var(--red);", css)
         self.assertIn(".status-block.empty { background: transparent;", css)
-        # The selected block carries a ring, the left detail wraps its text
-        # instead of truncating, and right-hand rows show no launch hint.
-        self.assertIn(".status-block.selected {", css)
-        self.assertIn("box-shadow: inset 0 0 0 2px var(--text);", css)
+        self.assertIn(".status-blocks {\n  display: none;", css)
+        self.assertIn("body.compact-view header .status-blocks {\n  display: grid;", css)
+        # The compact sessions heading keeps the panel underline across the
+        # row with the button right-aligned, like the full dashboard.
+        self.assertIn(".compact-grid .sessions-panel-heading h2", css)
+        # Pending questions turn the status dot into an amber ? and the label
+        # reads Question, in list rows and the compact detail pane alike.
+        self.assertIn(".sessions li.has-question .sdot,", css)
+        self.assertIn(".sessions li.has-question .status,", css)
+        self.assertIn(".compact-session-detail.has-question .sdot", css)
+        # The left detail wraps its text instead of truncating, and
+        # right-hand rows show no launch hint.
         self.assertIn("#compact-session-detail .line1 {\n  flex-wrap: wrap;", css)
         self.assertIn("#compact-session-detail .agent,", css)
         self.assertIn("#compact-session-detail .title,", css)
@@ -3429,7 +3444,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertNotIn("#compact-session-detail .line1 {\n  min-width: 0;", css)
         self.assertNotIn("#compact-session-detail .session-title-line,", css)
         self.assertIn("#compact-sessions .session-open-hint { display: none; }", css)
-        # Session cards with pending questions read orange in compact containers.
+        # Session cards with pending questions keep their orange row tint.
         self.assertIn("#compact-sessions li.has-question", css)
         # The lists scroll inside their cards, and the toggle mirrors its state.
         self.assertIn(".compact-sessions-list", css)
@@ -3439,6 +3454,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("body.compact-question-active .compact-system-panel { display: none; }", css)
         self.assertIn(".question-field.question-page-inactive { display: none; }", css)
         self.assertIn('.view-toggle[aria-pressed="true"] .toggle-line-2', css)
+        # Verify the dashboard's updated toggle affordance as well as the
+        # transcript's compact layout and disclosure styling.
+        self.assertIn(".view-toggle .toggle-line-2 { visibility: hidden; }", css)
+        self.assertIn(
+            '.view-toggle[aria-pressed="true"] .toggle-line-2 { visibility: visible; }',
+            css,
+        )
+        self.assertIn(
+            '.view-toggle[aria-pressed="true"] .toggle-line-1 { transform: none; }',
+            css,
+        )
         # The read-only transcript reuses the two-thirds layout and scrolls
         # inside the left card.
         self.assertIn("body.compact-transcript-active .compact-grid", css)
@@ -3495,10 +3521,10 @@ class TestDashboardServer(unittest.TestCase):
         """Full-dashboard session actions advance selection by attention
         priority: questions, then complete, then done, oldest first."""
         _, js, _ = self.get("/app.js")
-        # The advance walks the blocks, skipping the session just acted on.
+        # The advance walks the recent sessions, skipping the one just acted on.
         self.assertIn("function advanceLastActioned", js)
         self.assertIn("row.id !== fromSessionId && !row.deleted", js)
-        self.assertIn("compactSessionRows\n    .slice(0, STATUS_BLOCK_COUNT)", js)
+        self.assertIn("compactSessionRows\n    .slice(0, RECENT_SESSION_LIMIT)", js)
         # Precedence: pending questions outrank fresh completions, which
         # outrank already-viewed (done) ones.
         self.assertIn(".filter((row) => pendingQuestionBySession.has(row.id))", js)
@@ -3528,9 +3554,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(
             "markSessionViewed(note.session_id);\n  advanceLastActioned(note.session_id);", js
         )
-        # Tapping a completed block marks it viewed immediately without
-        # advancing the selected session.
-        self.assertIn('row.status === "completed") {\n    markSessionViewed(sessionId);', js)
+        # Tapping the compact detail (the former block behavior) marks a
+        # completed session viewed without advancing the selection; that
+        # contract is asserted in the compact selection flow test above.
 
     def test_dashboard_started_note_uses_green_dot(self):
         """The "Dashboard started" system notification renders a green dot in

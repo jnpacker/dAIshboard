@@ -54,10 +54,8 @@
   <div class="wrap">
     <header>
       <h1>Agent &amp; Inference Dashboard</h1>
-      <div class="compact-status-bar">
-        <div class="status-blocks" id="status-blocks" role="group"
-             aria-label="Ten most recent sessions by status"></div>
-      </div>
+      <div class="status-blocks" id="status-blocks" role="group"
+           aria-label="Fifteen recent session statuses: green active, blue fresh completion, grey viewed or aged completion, orange pending question, red failed"></div>
       <div class="header-actions">
         <div class="session-control">
           <button class="session-lock" id="session-lock" type="button"
@@ -258,7 +256,10 @@
           </div>
         </section>
         <section class="panel compact-panel compact-sessions-panel">
-          <h2>Agents &amp; Sessions <span class="count" id="compact-agent-count"></span></h2>
+          <div class="sessions-panel-heading">
+            <h2>Agents &amp; Sessions <span class="count" id="compact-agent-count"></span></h2>
+            <button class="new-session-button" id="compact-new-session-button" type="button">+ New session</button>
+          </div>
           <ul class="sessions compact-sessions-list" id="compact-sessions"></ul>
         </section>
       </div>
