@@ -708,6 +708,35 @@ h1 {
 
 /* ---------- sessions ---------- */
 
+.sessions-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sessions-panel-heading h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.new-session-button {
+  flex: none;
+  margin: -2px 0 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--accent-soft);
+  border-radius: 6px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.8571rem;
+  cursor: pointer;
+}
+
+.new-session-button:hover { background: var(--hover); border-color: var(--hover-border); }
+.new-session-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 ul.sessions, ul.notes {
   list-style: none;
   margin: 0;
@@ -978,6 +1007,131 @@ li.idle .status { color: var(--dim); }
 #question-dialog::backdrop { background: var(--dialog-backdrop); }
 
 #question-dialog form { margin: 0; }
+
+.session-picker-dialog {
+  width: calc(100vw - 24px);
+  height: calc(100vh - 24px);
+  height: calc(100dvh - 24px);
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  padding: clamp(12px, 2vw, 24px);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 20px 80px var(--dialog-shadow);
+}
+
+.session-picker-dialog::backdrop { background: var(--dialog-backdrop); }
+.session-picker-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+}
+
+.session-project-field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 0;
+  margin: 0;
+}
+
+.session-project-field label {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.project-combobox {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.project-combobox input {
+  flex: none;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.project-combobox input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Keep the results inside the full-screen picker, filling all remaining
+   vertical space instead of clipping inside the former compact modal. */
+.project-combobox ul {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.project-combobox ul[hidden] { display: none; }
+
+.project-combobox li[role="option"] {
+  padding: 7px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-combobox li[role="option"]:hover,
+.project-combobox li[role="option"].active {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.project-combobox li[role="option"].active {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.project-combobox li.empty {
+  padding: 7px 10px;
+  color: var(--dim);
+  font-style: italic;
+  cursor: default;
+}
+
+.session-picker-status {
+  min-height: 1.3em;
+  margin: 8px 0;
+  color: var(--dim);
+  font-size: 0.9286rem;
+}
+
+.session-picker-status.error { color: var(--red); }
+
+.session-picker-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.session-picker-actions .auth-submit { margin-top: 0; }
 
 .question-heading {
   display: flex;

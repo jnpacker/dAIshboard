@@ -32,6 +32,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
+from unittest.mock import patch
 
 import server
 import store
@@ -1099,6 +1100,12 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     session_messages: ClassVar[dict] = {}
     # Counts message-list requests so tests can assert incremental behavior.
     message_gets: ClassVar[int] = 0
+    projects: ClassVar[list] = []
+    created_session_payload: ClassVar[object] = None
+    create_session_response: ClassVar[dict] = {
+        "data": {"id": "ses_created", "title": "New session"}
+    }
+    create_session_status: ClassVar[int] = 201
 
     def log_message(self, *args):
         pass
@@ -1168,6 +1175,7 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
             return
         routes = {
             "/api/info": ({"version": "2.4.5", "hostname": "testhost"}, 200),
+            "/api/project": ({"data": self.projects}, 200),
             "/api/session": ({"data": self.all_sessions, "cursor": "next"}, 200),
             "/api/session/active": ({"data": {"ses_work": {"type": "running"}}}, 200),
             "/api/agent": ({"location": {}, "data": OC_AGENTS_SAMPLE}, 200),
@@ -1211,7 +1219,13 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._authorized():
             return
-        if self.path != "/api/session/ses_form/form/form_123/reply":
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/session":
+            length = int(self.headers.get("Content-Length", "0"))
+            self.__class__.created_session_payload = json.loads(self.rfile.read(length))
+            self._reply(self.create_session_response, self.create_session_status)
+            return
+        if parsed.path != "/api/session/ses_form/form/form_123/reply":
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -2139,6 +2153,304 @@ class TestFormProxy(ServiceTestCase):
 
 
 # --------------------------------------------------------------------------
+# OpenCode session creation endpoints
+# --------------------------------------------------------------------------
+
+
+class TestProjectPicker(unittest.TestCase):
+    """Model the project combobox filtering and submit gating; app.js is
+    syntax-checked separately."""
+
+    PROJECTS: ClassVar[list] = [
+        {"name": "agent-swarm", "directory": "/home/jpacker/workspace_git/agent-swarm"},
+        {"name": "swarm-helpers", "directory": "/home/jpacker/workspace_git/swarm-helpers"},
+        {"name": "agent-swarm-pr186", "directory": "/home/jpacker/workspace_git/agent-swarm-pr186"},
+        {"name": "ocm-fleet", "directory": "/home/jpacker/workspace_git/ocm-fleet"},
+    ]
+
+    @classmethod
+    def matches(cls, projects, query):
+        # Mirrors filterProjects(): case-insensitive substring match over the
+        # project name and its directory; a blank query lists everything.
+        needle = str(query or "").strip().lower()
+        if not needle:
+            return list(projects)
+        return [
+            project
+            for project in projects
+            if needle in project["name"].lower() or needle in project["directory"].lower()
+        ]
+
+    def test_filter_matches_names_and_paths_case_insensitively(self):
+        self.assertEqual(
+            [project["name"] for project in self.matches(self.PROJECTS, "swarm")],
+            ["agent-swarm", "swarm-helpers", "agent-swarm-pr186"],
+        )
+        self.assertEqual(
+            [project["name"] for project in self.matches(self.PROJECTS, "  SWARM  ")],
+            [project["name"] for project in self.matches(self.PROJECTS, "swarm")],
+        )
+        self.assertEqual(self.matches(self.PROJECTS, "workspace_git/ocm")[0]["name"], "ocm-fleet")
+
+    def test_blank_query_lists_every_project(self):
+        self.assertEqual(self.matches(self.PROJECTS, ""), self.PROJECTS)
+        self.assertEqual(self.matches(self.PROJECTS, "   "), self.PROJECTS)
+
+    def test_no_match_yields_empty_list(self):
+        self.assertEqual(self.matches(self.PROJECTS, "does-not-exist"), [])
+
+    def test_submit_requires_connection_selection_and_idle_state(self):
+        # Mirrors updateNewSessionSubmit(): typing clears the selection, so
+        # Create & Open only enables once a project is picked while connected.
+        def submit_enabled(connected, selected, submitting):
+            return bool(connected) and bool(selected) and not submitting
+
+        self.assertFalse(submit_enabled(True, None, False))
+        self.assertFalse(submit_enabled(False, {"directory": "/x"}, False))
+        self.assertFalse(submit_enabled(True, {"directory": "/x"}, True))
+        self.assertTrue(submit_enabled(True, {"directory": "/x"}, False))
+
+
+class TestOpenCodeSessionEndpoints(ServiceTestCase):
+    handler_cls = FakeOpenCodeHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.OPENCODE_URL
+        cls._orig_pw = server.OPENCODE_PASSWORD
+        cls._orig_project_root = server.PROJECT_ROOT
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.project_root = Path(directory.name) / "workspace_git"
+        cls.project_root.mkdir()
+        cls.workspace_repo = cls.project_root / "workspace-repo"
+        cls.workspace_repo.mkdir()
+        cls.workspace_only = cls.project_root / "workspace-only"
+        cls.workspace_only.mkdir()
+        cls.external_repo = Path(directory.name) / "external-repo"
+        cls.external_repo.mkdir()
+        cls.unlisted_repo = Path(directory.name) / "unlisted-repo"
+        cls.unlisted_repo.mkdir()
+        cls.symlink_target = Path(directory.name) / "outside-target"
+        cls.symlink_target.mkdir()
+        try:
+            (cls.project_root / "workspace-alias").symlink_to(
+                cls.workspace_repo, target_is_directory=True
+            )
+            (cls.project_root / "outside-link").symlink_to(
+                cls.symlink_target, target_is_directory=True
+            )
+        except OSError:
+            pass  # Symlink creation may be unavailable on some platforms.
+
+        FakeOpenCodeHandler.projects = [
+            {
+                "id": "workspace-project",
+                "canonical": str(cls.workspace_repo),
+                "name": "Workspace Repo",
+                "time": {},
+                "sandboxes": [],
+            },
+            {
+                "id": "external-project",
+                "canonical": str(cls.external_repo),
+                "name": "External Repo",
+                "time": {},
+                "sandboxes": [],
+            },
+            {
+                "id": "missing-project",
+                "canonical": str(Path(directory.name) / "missing"),
+                "name": "Missing",
+                "time": {},
+                "sandboxes": [],
+            },
+            {
+                "id": "relative-project",
+                "canonical": "relative-project",
+                "name": "Relative",
+                "time": {},
+                "sandboxes": [],
+            },
+        ]
+        FakeOpenCodeHandler.created_session_payload = None
+        FakeOpenCodeHandler.create_session_response = {
+            "data": {"id": "ses_created", "title": "New session"}
+        }
+        FakeOpenCodeHandler.create_session_status = 201
+        server.PROJECT_ROOT = cls.project_root
+        server.OPENCODE_URL = cls.base_url
+        server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
+        cls.auth = make_auth()
+        cls.auth.set_password(DASH_PASSWORD)
+        cls.dashboard = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(server.State(), None, cls.auth)
+        )
+        cls.dashboard_base = f"http://127.0.0.1:{cls.dashboard.server_address[1]}"
+        cls.dashboard_thread = threading.Thread(target=cls.dashboard.serve_forever, daemon=True)
+        cls.dashboard_thread.start()
+        cls.cookie = http_sign_in(cls.dashboard_base)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dashboard.shutdown()
+        cls.dashboard.server_close()
+        cls.dashboard_thread.join(timeout=5)
+        server.OPENCODE_URL = cls._orig_url
+        server.OPENCODE_PASSWORD = cls._orig_pw
+        server.PROJECT_ROOT = cls._orig_project_root
+        FakeOpenCodeHandler.projects = []
+        FakeOpenCodeHandler.created_session_payload = None
+        FakeOpenCodeHandler.create_session_status = 201
+        cls.stop_service()
+
+    def get_json(self, path, authenticated=True):
+        headers = {"Cookie": self.cookie} if authenticated else {}
+        request = urllib.request.Request(self.dashboard_base + path, headers=headers)
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+
+    def post_json(self, path, payload, authenticated=True):
+        headers = {"Content-Type": "application/json"}
+        if authenticated:
+            headers["Cookie"] = self.cookie
+        request = urllib.request.Request(
+            self.dashboard_base + path,
+            data=json.dumps(payload).encode(),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+
+    def test_project_list_merges_and_deduplicates_allowed_directories(self):
+        status, payload = self.get_json("/api/opencode/projects")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["connected"])
+        projects = {row["directory"]: row for row in payload["projects"]}
+        self.assertEqual(
+            set(projects),
+            {
+                str(self.workspace_repo.resolve()),
+                str(self.workspace_only.resolve()),
+                str(self.external_repo.resolve()),
+            },
+        )
+        repo = projects[str(self.workspace_repo.resolve())]
+        self.assertEqual(repo["sources"], ["OpenCode", "Workspace"])
+        self.assertEqual(
+            sum(
+                row["directory"] == str(self.workspace_repo.resolve())
+                for row in payload["projects"]
+            ),
+            1,
+        )
+        self.assertNotIn(str(self.unlisted_repo.resolve()), projects)
+        self.assertNotIn(str(self.symlink_target.resolve()), projects)
+
+    def test_project_list_requires_dashboard_authentication(self):
+        request = urllib.request.Request(self.dashboard_base + "/api/opencode/projects")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 401)
+        ctx.exception.close()
+
+    def test_project_list_keeps_workspace_choices_when_opencode_is_offline(self):
+        with patch("server.opencode_auth", return_value=("", "")):
+            status, payload = self.get_json("/api/opencode/projects")
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["connected"])
+        self.assertIn("OpenCode", payload["error"])
+        directories = {row["directory"] for row in payload["projects"]}
+        self.assertIn(str(self.workspace_only.resolve()), directories)
+
+    def test_create_session_proxies_selected_project_and_returns_open_url(self):
+        status, payload = self.post_json(
+            "/api/opencode/session", {"directory": str(self.workspace_repo.resolve())}
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(payload["session_id"], "ses_created")
+        self.assertEqual(payload["title"], "New session")
+        self.assertEqual(
+            payload["open_url"],
+            server.opencode_session_url(self.base_url, "ses_created"),
+        )
+        self.assertEqual(
+            FakeOpenCodeHandler.created_session_payload,
+            {"location": {"directory": str(self.workspace_repo.resolve())}},
+        )
+        self.assertNotIn(FakeOpenCodeHandler.password, json.dumps(payload))
+
+    def test_create_session_rejects_arbitrary_and_noncanonical_paths(self):
+        for directory in (
+            str(self.unlisted_repo.resolve()),
+            str(self.workspace_repo / ".." / self.workspace_repo.name),
+        ):
+            FakeOpenCodeHandler.created_session_payload = None
+            request = urllib.request.Request(
+                self.dashboard_base + "/api/opencode/session",
+                data=json.dumps({"directory": directory}).encode(),
+                headers={"Content-Type": "application/json", "Cookie": self.cookie},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+            self.assertIsNone(FakeOpenCodeHandler.created_session_payload)
+
+    def test_create_session_rejects_malformed_payload(self):
+        request = urllib.request.Request(
+            self.dashboard_base + "/api/opencode/session",
+            data=b"[]",
+            headers={"Content-Type": "application/json", "Cookie": self.cookie},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 400)
+        ctx.exception.close()
+
+    def test_create_session_reports_unavailable_opencode(self):
+        with patch("server.opencode_auth", return_value=("", "")):
+            request = urllib.request.Request(
+                self.dashboard_base + "/api/opencode/session",
+                data=json.dumps({"directory": str(self.workspace_repo.resolve())}).encode(),
+                headers={"Content-Type": "application/json", "Cookie": self.cookie},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 503)
+        self.assertEqual(
+            json.loads(ctx.exception.read()),
+            {"error": "OpenCode is not available."},
+        )
+        ctx.exception.close()
+
+    def test_create_session_maps_opencode_failures(self):
+        FakeOpenCodeHandler.create_session_status = 500
+        try:
+            request = urllib.request.Request(
+                self.dashboard_base + "/api/opencode/session",
+                data=json.dumps({"directory": str(self.workspace_repo.resolve())}).encode(),
+                headers={"Content-Type": "application/json", "Cookie": self.cookie},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(ctx.exception.code, 502)
+            self.assertEqual(
+                json.loads(ctx.exception.read()),
+                {"error": "OpenCode could not create the session."},
+            )
+            ctx.exception.close()
+        finally:
+            FakeOpenCodeHandler.create_session_status = 201
+
+
+# --------------------------------------------------------------------------
 # Dashboard HTTP server tests
 # --------------------------------------------------------------------------
 
@@ -2206,6 +2518,12 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="question-dialog"', body)
         self.assertIn('id="question-form"', body)
         self.assertIn('id="question-submit"', body)
+        self.assertIn('id="new-session-button"', body)
+        self.assertIn('id="new-session-dialog"', body)
+        self.assertIn('id="new-session-project"', body)
+        self.assertIn('role="combobox"', body)
+        self.assertIn('id="new-session-project-list"', body)
+        self.assertIn('role="listbox"', body)
         self.assertIn('id="font-decrease"', body)
         self.assertIn('id="font-reset"', body)
         self.assertIn('id="font-increase"', body)
@@ -2256,6 +2574,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("initializeGateTheme", js)
         _, js, _ = self.get("/app.js")
         self.assertIn("handleAuthLoss", js)
+        self.assertIn("/api/opencode/projects", js)
+        self.assertIn("/api/opencode/session", js)
+        self.assertIn("function initializeNewSession()", js)
+        self.assertIn("function filterProjects(", js)
         self.assertIn("updateSessionLock", js)
         self.assertIn("session-lock-label", js)
         self.assertIn("response.ok || response.status === 401 || response.status === 423", js)
@@ -2267,6 +2589,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".auth-theme-controls", css)
         self.assertIn(".session-lock", css)
         self.assertIn(".session-logout-error", css)
+        self.assertIn(".session-picker-dialog", css)
+        self.assertIn(".project-combobox", css)
+        self.assertIn("height: calc(100dvh - 24px);", css)
+        self.assertIn("overflow: hidden;", css)
 
     def test_merged_session_panel_and_month_costs(self):
         """Session history is browsed inside the main sessions panel with day

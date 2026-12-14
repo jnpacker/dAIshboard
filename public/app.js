@@ -45,6 +45,7 @@ let questionRequest = 0;
 const sessionHistory = { items: [], total: 0, offset: 0, status: "", query: "", available: false };
 const noteHistory = { items: [], total: 0, offset: 0, available: false, remote: false };
 const costs = { month: "" }; // "" = the current month
+const newSessionState = { connected: false, submitting: false, projects: [], selected: null, activeIndex: -1 };
 let liveOpencode = null; // latest /api/summary opencode section, for the overlay
 let liveNotes = []; // latest /api/summary notifications, for the live page
 let liveNotifications = []; // latest /api/summary notifications, for the 'n' shortcut
@@ -1977,6 +1978,275 @@ function refreshHistory() {
   fetchNoteHistory();
 }
 
+/* ---------- create and open an OpenCode session ---------- */
+
+const PROJECT_OPTION_ID_PREFIX = "new-session-option-";
+
+function setNewSessionStatus(message, error = false) {
+  const status = $("new-session-status");
+  status.textContent = message;
+  status.classList.toggle("error", error);
+}
+
+/* Case-insensitive substring match over the project name and its path. */
+function filterProjects(projects, query) {
+  const needle = String(query || "").trim().toLowerCase();
+  const list = Array.isArray(projects) ? projects : [];
+  if (!needle) return list;
+  return list.filter(
+    (project) =>
+      (typeof project.name === "string" && project.name.toLowerCase().includes(needle)) ||
+      (typeof project.directory === "string" &&
+        project.directory.toLowerCase().includes(needle)),
+  );
+}
+
+function projectLabel(project) {
+  return `${project.name || project.directory} — ${project.directory}`;
+}
+
+function projectMatches() {
+  return filterProjects(newSessionState.projects, $("new-session-project").value);
+}
+
+function projectListOpen() {
+  return !$("new-session-project-list").hidden;
+}
+
+function closeProjectList() {
+  $("new-session-project-list").hidden = true;
+  $("new-session-project").setAttribute("aria-expanded", "false");
+  $("new-session-project").removeAttribute("aria-activedescendant");
+  newSessionState.activeIndex = -1;
+}
+
+function openProjectList() {
+  $("new-session-project-list").hidden = false;
+  $("new-session-project").setAttribute("aria-expanded", "true");
+}
+
+function setActiveProject(index) {
+  const options = $("new-session-project-list").querySelectorAll("li[role='option']");
+  newSessionState.activeIndex = index;
+  options.forEach((option, position) => {
+    const active = position === index;
+    option.classList.toggle("active", active);
+    if (active) {
+      option.setAttribute("aria-selected", "true");
+      $("new-session-project").setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    } else {
+      option.removeAttribute("aria-selected");
+    }
+  });
+}
+
+function renderProjectList() {
+  const list = $("new-session-project-list");
+  const matches = projectMatches();
+  const total = newSessionState.projects.length;
+  list.replaceChildren(
+    ...matches.map((project, index) => {
+      const option = document.createElement("li");
+      option.setAttribute("role", "option");
+      option.id = `${PROJECT_OPTION_ID_PREFIX}${index}`;
+      option.textContent = projectLabel(project);
+      // mousedown (with focus kept on the input) so blur never eats the click
+      option.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        selectProject(project);
+      });
+      return option;
+    }),
+  );
+  if (!matches.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty";
+    empty.setAttribute("aria-hidden", "true");
+    empty.textContent = "No matching projects";
+    list.replaceChildren(empty);
+  }
+  setActiveProject(-1);
+  if (matches.length === total) {
+    setNewSessionStatus(`Type to filter ${total} project folders, then pick one.`);
+  } else if (matches.length) {
+    setNewSessionStatus(`${matches.length} of ${total} project folders match.`);
+  } else {
+    setNewSessionStatus("No matching project folders.", true);
+  }
+}
+
+function selectProject(project) {
+  newSessionState.selected = project;
+  $("new-session-project").value = projectLabel(project);
+  closeProjectList();
+  setNewSessionStatus(`Selected ${project.name || project.directory}.`);
+  updateNewSessionSubmit();
+}
+
+function updateNewSessionSubmit() {
+  $("new-session-submit").disabled =
+    !newSessionState.connected ||
+    newSessionState.submitting ||
+    !newSessionState.selected;
+}
+
+async function loadNewSessionProjects() {
+  const input = $("new-session-project");
+  newSessionState.connected = false;
+  newSessionState.selected = null;
+  newSessionState.submitting = false;
+  input.value = "";
+  input.disabled = true;
+  $("new-session-submit").disabled = true;
+  closeProjectList();
+  setNewSessionStatus("Loading available project folders…");
+  try {
+    const response = await fetch("/api/opencode/projects", { cache: "no-store" });
+    if (handleAuthLoss(response)) return;
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Could not load project folders.");
+    newSessionState.projects = (Array.isArray(payload.projects) ? payload.projects : []).filter(
+      (project) => project && typeof project.directory === "string",
+    );
+    newSessionState.connected = payload.connected === true;
+    input.disabled = !(newSessionState.connected && newSessionState.projects.length > 0);
+    if (!newSessionState.connected) {
+      setNewSessionStatus(
+        payload.error || "OpenCode is unavailable. You can’t start a session right now.",
+        true,
+      );
+    } else if (!newSessionState.projects.length) {
+      setNewSessionStatus("No project folders were found. Check the project root setting.", true);
+    } else {
+      openProjectList();
+      renderProjectList();
+      input.focus();
+    }
+  } catch (err) {
+    newSessionState.projects = [];
+    input.disabled = true;
+    setNewSessionStatus(err.message || "Could not load project folders.", true);
+  }
+  updateNewSessionSubmit();
+}
+
+function handleProjectKeydown(event) {
+  const matches = projectMatches();
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (!projectListOpen()) {
+      openProjectList();
+      renderProjectList();
+    }
+    if (!matches.length) return;
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const next = Math.max(0, Math.min(matches.length - 1, newSessionState.activeIndex + delta));
+    setActiveProject(next);
+    return;
+  }
+  if (event.key === "Enter") {
+    if (projectListOpen() && matches.length && newSessionState.activeIndex >= 0) {
+      event.preventDefault();
+      selectProject(matches[newSessionState.activeIndex]);
+      return;
+    }
+    if (!newSessionState.selected) {
+      event.preventDefault();
+      setNewSessionStatus("Type to filter, then choose a project from the list.", true);
+      return;
+    }
+    return; // a selection exists with the list closed: let the form submit
+  }
+  if (event.key === "Escape" && projectListOpen()) {
+    event.preventDefault();
+    closeProjectList();
+  }
+}
+
+async function createAndOpenSession(event) {
+  event.preventDefault();
+  if (newSessionState.submitting) return;
+  const selected = newSessionState.selected;
+  if (!selected || !newSessionState.connected) {
+    setNewSessionStatus("Choose a project from the list first.", true);
+    return;
+  }
+
+  // Open the tab in the click gesture so browsers do not block the eventual
+  // navigation after the server-side create request completes.
+  const sessionTab = window.open("about:blank", "_blank");
+  if (!sessionTab) {
+    setNewSessionStatus("Allow pop-ups for this dashboard, then try again.", true);
+    return;
+  }
+  sessionTab.opener = null;
+
+  newSessionState.submitting = true;
+  $("new-session-project").disabled = true;
+  updateNewSessionSubmit();
+  setNewSessionStatus("Creating the session…");
+  try {
+    const response = await fetch("/api/opencode/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ directory: selected.directory }),
+    });
+    if (handleAuthLoss(response)) {
+      sessionTab.close();
+      return;
+    }
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Could not create the OpenCode session.");
+    if (typeof payload.open_url !== "string" || !payload.open_url) {
+      throw new Error("OpenCode created the session but did not return a session link.");
+    }
+    sessionTab.location.replace(payload.open_url);
+    $("new-session-dialog").close();
+    fetchSessionHistory(0);
+  } catch (err) {
+    sessionTab.close();
+    setNewSessionStatus(err.message || "Could not create the OpenCode session.", true);
+  } finally {
+    newSessionState.submitting = false;
+    $("new-session-project").disabled = false;
+    updateNewSessionSubmit();
+  }
+}
+
+function initializeNewSession() {
+  const dialog = $("new-session-dialog");
+  const input = $("new-session-project");
+  $("new-session-button").addEventListener("click", () => {
+    dialog.showModal();
+    loadNewSessionProjects();
+  });
+  $("new-session-close").addEventListener("click", () => dialog.close());
+  $("new-session-cancel").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", (event) => {
+    // Escape first dismisses the open project list, not the dialog.
+    if (projectListOpen()) {
+      event.preventDefault();
+      closeProjectList();
+    }
+  });
+  input.addEventListener("input", () => {
+    newSessionState.selected = null; // typing always requires a fresh pick
+    openProjectList();
+    renderProjectList();
+    updateNewSessionSubmit();
+  });
+  input.addEventListener("focus", () => {
+    if (!newSessionState.selected && !projectListOpen()) {
+      openProjectList();
+      renderProjectList();
+    }
+  });
+  input.addEventListener("blur", closeProjectList);
+  input.addEventListener("keydown", handleProjectKeydown);
+  $("new-session-form").addEventListener("submit", createAndOpenSession);
+}
+
 /* ---------- main loop ---------- */
 
 /* ---------- session (8-hour sign-in) ---------- */
@@ -2142,6 +2412,7 @@ initializeSoundPreferences();
 initializeNotificationShortcut();
 initializeSavedAlerts();
 initializeCollapsibleCards();
+initializeNewSession();
 $("sessions").addEventListener("click", (event) => {
   const card = event.target.closest(".session-card[data-session-id]");
   if (card) markSessionViewed(card.dataset.sessionId);

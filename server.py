@@ -77,6 +77,9 @@ SERVICE_JSON = os.environ.get(
 )
 OPENCODE_URL = os.environ.get("OPENCODE_URL", "").rstrip("/")
 OPENCODE_PASSWORD = os.environ.get("OPENCODE_PASSWORD", "")
+PROJECT_ROOT = Path(
+    os.environ.get("DASH_PROJECT_ROOT", str(Path.home() / "workspace_git"))
+).expanduser()
 
 DB_PATH = default_db_path()
 SYNC_INTERVAL_SECONDS = float(os.environ.get("DASH_SYNC_INTERVAL", "1800"))
@@ -103,6 +106,7 @@ GPU_ALERT_COOLDOWN_S = 600.0
 MAX_NOTIFICATIONS = 50
 MAX_SESSION_ROWS = 14
 MAX_FORM_REPLY_BYTES = 1024 * 1024
+MAX_PROJECT_REQUEST_BYTES = 4096
 FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 
 SESSION_STATUSES = ("working", "completed", "failed", "idle", "deleted")
@@ -832,6 +836,90 @@ def opencode_session_url(server_url: str, session_id: str) -> str:
     )
 
 
+def _canonical_project_directory(directory):
+    """Return an existing absolute directory in canonical form, or None."""
+    if not isinstance(directory, str) or not directory or len(directory) > 4096:
+        return None
+    if "\x00" in directory:
+        return None
+    path = Path(directory).expanduser()
+    if not path.is_absolute():
+        return None
+    try:
+        canonical = path.resolve(strict=True)
+        return canonical if canonical.is_dir() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def project_options(opencode_projects, project_root):
+    """Merge OpenCode's known projects with direct workspace folders.
+
+    Only existing directories are exposed. Workspace children that resolve
+    outside the configured root (for example symlinks to other locations) are
+    excluded. Canonical paths deduplicate projects found through both sources.
+    """
+    options = {}
+
+    def add(directory, name, source):
+        canonical = _canonical_project_directory(directory)
+        if canonical is None:
+            return
+        path = str(canonical)
+        row = options.get(path)
+        if row is None:
+            label = name.strip() if isinstance(name, str) else ""
+            options[path] = {
+                "directory": path,
+                "name": label[:200] or canonical.name or path,
+                "sources": [source],
+            }
+        elif source not in row["sources"]:
+            row["sources"].append(source)
+
+    for project in opencode_projects if isinstance(opencode_projects, list) else []:
+        if not isinstance(project, dict):
+            continue
+        add(project.get("canonical"), project.get("name"), "OpenCode")
+
+    root = _canonical_project_directory(str(Path(project_root).expanduser()))
+    if root is not None:
+        try:
+            children = sorted(root.iterdir(), key=lambda child: child.name.casefold())
+        except OSError:
+            children = []
+        for child in children:
+            canonical = _canonical_project_directory(str(child))
+            if canonical is None or canonical.parent != root:
+                continue
+            add(str(canonical), canonical.name, "Workspace")
+
+    return sorted(
+        options.values(),
+        key=lambda row: (row["name"].casefold(), row["directory"].casefold()),
+    )
+
+
+def opencode_project_options():
+    """Return eligible locations and OpenCode availability for the dashboard."""
+    url, password = opencode_auth()
+    remote_projects = []
+    connected = bool(url)
+    error = "" if connected else "OpenCode is not available."
+    if connected:
+        try:
+            payload = unwrap(http_json(f"{url}/api/project", password, timeout=5))
+            if isinstance(payload, list):
+                remote_projects = payload
+            else:
+                connected = False
+                error = "OpenCode returned an invalid project list."
+        except NETWORK_ERRORS:
+            connected = False
+            error = "Could not load projects from OpenCode."
+    return project_options(remote_projects, PROJECT_ROOT), connected, error
+
+
 class OpenCodeCollector:
     def __init__(self, state: State, on_reconnect=None) -> None:
         self.state = state
@@ -1513,6 +1601,87 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 return None
             return {"answer": payload["answer"]}
 
+        def _read_project_directory(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return None
+            if length <= 0 or length > MAX_PROJECT_REQUEST_BYTES:
+                return None
+            try:
+                payload = json.loads(self.rfile.read(length))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return None
+            if not isinstance(payload, dict):
+                return None
+            directory = payload.get("directory")
+            if not isinstance(directory, str) or not directory or len(directory) > 4096:
+                return None
+            return directory
+
+        def _project_options(self) -> None:
+            projects, connected, error = opencode_project_options()
+            self._send_json(
+                200,
+                {"projects": projects, "connected": connected, "error": error},
+            )
+
+        def _create_session(self) -> None:
+            directory = self._read_project_directory()
+            if directory is None:
+                self._send_json(400, {"error": "Select a valid project."})
+                return
+
+            url, password = opencode_auth()
+            if not url:
+                self._send_json(503, {"error": "OpenCode is not available."})
+                return
+
+            projects, connected, _ = opencode_project_options()
+            if not connected:
+                self._send_json(503, {"error": "Could not verify projects with OpenCode."})
+                return
+            if directory not in {project["directory"] for project in projects}:
+                self._send_json(
+                    400,
+                    {"error": "That project is no longer available. Refresh and try again."},
+                )
+                return
+
+            try:
+                result = unwrap(
+                    opencode_api_request(
+                        f"{url}/api/session",
+                        password,
+                        "POST",
+                        {"location": {"directory": directory}},
+                    )
+                )
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                self._send_json(502, {"error": "OpenCode could not create the session."})
+                return
+            except NETWORK_ERRORS:
+                self._send_json(502, {"error": "Could not reach OpenCode to create the session."})
+                return
+
+            session_id = result.get("id") if isinstance(result, dict) else None
+            if not isinstance(session_id, str) or not FORM_ID_RE.fullmatch(session_id):
+                self._send_json(502, {"error": "OpenCode returned an invalid session."})
+                return
+            open_url = opencode_session_url(url, session_id)
+            if not open_url:
+                self._send_json(502, {"error": "Could not build the OpenCode session link."})
+                return
+            self._send_json(
+                201,
+                {
+                    "session_id": session_id,
+                    "title": result.get("title") if isinstance(result.get("title"), str) else "",
+                    "open_url": open_url,
+                },
+            )
+
         def _proxy_form(self, method: str) -> None:
             route = self._form_route()
             if not route:
@@ -1634,6 +1803,9 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("GET")
                 return
+            if path == "/api/opencode/projects":
+                self._project_options()
+                return
             if path == "/api/summary":
                 summary = state.snapshot()
                 oc_url, _ = opencode_auth()
@@ -1688,6 +1860,9 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 return
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("POST")
+                return
+            if path == "/api/opencode/session":
+                self._create_session()
                 return
             self._send_json(404, {"error": "Not found."})
 

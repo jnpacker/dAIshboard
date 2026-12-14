@@ -163,6 +163,18 @@ directly to that conversation in the OpenCode web UI, using the configured
 OpenCode server URL: click anywhere on the card, or focus it and press Enter,
 to open the session in a new tab.
 
+Use **New session** in the Agents & Sessions panel to create an empty OpenCode
+session and open it in a new tab. The project picker combines OpenCode's
+existing project list with direct child folders of `DASH_PROJECT_ROOT`
+(`~/workspace_git` by default), removes duplicate locations, and only allows
+the server-verified choices to be submitted: type into the picker to filter
+projects by name or path (case-insensitive), then choose a match with the
+mouse or the arrow keys and Enter. OpenCode credentials stay on the
+dashboard server. If the project list or OpenCode service is unavailable, the
+dialog explains the problem instead of creating a session at an arbitrary
+path. The picker uses nearly the full viewport, with results scrolling
+independently so the list is not clipped by the dialog.
+
 ## Run
 
 ```sh
@@ -292,6 +304,7 @@ once: `make setup` (installs to the user site — no Node required).
 | `DASH_TLS_KEY`          | _(unset)_                        | HTTPS private key path           |
 | `DASH_POLL`             | `2`                              | Collector poll interval (seconds)|
 | `DASH_SYNC_INTERVAL`    | `1800`                           | Full session sync interval (seconds) |
+| `DASH_PROJECT_ROOT`     | `~/workspace_git`                | Workspace whose direct child folders appear in the New session picker |
 | `DASH_SESSION_SECONDS`  | `28800` (8 hours)                | Sign-in session length           |
 | `DASH_PBKDF2_ITERATIONS`| `600000`                         | Password hash work factor (min 1000) |
 | `DASH_DB`               | `~/.local/state/llamacpp-dashboard/dashboard.db` | SQLite history database |
@@ -324,7 +337,8 @@ against the stored hash server-side).
   password hash is persisted. The header's lock button shows the time left
   and ends the session on click.
 - **What the gate covers.** Every API endpoint (`/api/summary`, history,
-  costs, and the OpenCode form proxy — including answer replies) and
+  costs, the OpenCode project/session-start routes, and the form proxy —
+  including answer replies) and
   `app.js` require a session. Only the page shell, its stylesheet, the
   sign-in script (`auth.js`), icons, and the sign-in endpoints are served
   without one.
@@ -401,13 +415,16 @@ so switching between worktrees keeps one shared history.
 
 | Source        | Endpoints / files                                                     |
 | ------------- | --------------------------------------------------------------------- |
-| OpenCode      | `GET /api/info`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/permission/request`, `/api/session/{id}/message` (paginated, usage metadata only), per-session form routes, SSE `/api/event` |
+| OpenCode      | `GET /api/info`, `/api/project`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/permission/request`, `/api/session/{id}/message` (paginated, usage metadata only), per-session form routes, SSE `/api/event`; `POST /api/session` creates a session at a selected location |
 | llama.cpp     | `GET /health`, `GET /slots`, `GET /props` (no `--metrics` needed)     |
 | CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
 | GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
 
 The dashboard serves `GET /api/summary` (JSON snapshot of everything the
-collectors gathered), server-side OpenCode form routes:
+collectors gathered), session-start routes `GET /api/opencode/projects`
+(OpenCode-known projects plus direct workspace folders) and
+`POST /api/opencode/session` (create an empty session at a listed directory),
+server-side OpenCode form routes:
 `GET /api/opencode/session/{sessionID}/form/{formID}` and
 `POST /api/opencode/session/{sessionID}/form/{formID}/reply`, and read-only
 views over the persistent history:
@@ -415,8 +432,10 @@ views over the persistent history:
 `GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`
 (one calendar month at a time — optional `month=YYYY-MM`, defaulting to the
 current month, with `earliest_month` and `current_month` for the pager —
-plus a `today` section for the daily card). The server
-attaches the local OpenCode credentials to the upstream form requests.
+plus a `today` section for the daily card). Session creation rechecks the
+selected directory against the current OpenCode project list and workspace
+folders before sending the request upstream. The server attaches local
+OpenCode credentials to upstream form and session requests.
 
 The sign-in API is the only part served without a session:
 `GET /api/auth/status` (what the gate should show), `POST /api/auth/setup`
