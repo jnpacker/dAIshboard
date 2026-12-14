@@ -12,7 +12,9 @@ A local, dependency-free dashboard that shows, in one page:
   then age to a muted grey; opening one — from its card, a notification,
   or the completion pop-up — ages it immediately. A session that runs again
   reads fresh until viewed or timed out. Failed dots pulse red, like the
-  working dot's green pulse.
+  working dot's green pulse. A session waiting on an OpenCode question
+  reads **Question** with an amber ? in place of its status dot — in both
+  dashboard views — until the question is answered, cancelled, or closed.
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
   alerts, and connect/disconnect events. The same area carries the recorded
@@ -64,20 +66,17 @@ A local, dependency-free dashboard that shows, in one page:
   bottom-right toggles between the main dashboard and a three-card strip:
   two horizontal lines on the button while the main view shows, one while
   the compact view shows, and the choice persists across reloads. The left
-  card puts the fifteen-session status graph in its heading area without a
-  legend; each block's tooltip gives an uppercase status label and session
-  title. Blocks use green for active, blue for recent unviewed completions,
-  grey for viewed or timed-out completions, orange for pending questions,
-  and red for failed sessions; empty slots are dashed. The selection ring
-  matches the selected row in the right-hand **Agents & Sessions** list.
-  Selecting a row shows its details in the left card without launching
-  OpenCode, and right-hand rows carry no launch indicator since tapping them
-  only selects. The left card wraps long titles, agent and model names, and
-  metadata to use its width, and it scrolls when the content is taller than
-  the card; clicking the left detail opens that conversation in the OpenCode
-  web UI and marks it viewed. Selecting a pending question instead shows its
-  details and answer controls in the left card, with long question text
-  wrapping the same way. Previous/next arrows page through the
+  card shows the selected session's details under a "Selected session"
+  heading; selecting a row in the right-hand **Agents & Sessions** list
+  shows its details in the left card without launching OpenCode, and
+  right-hand rows carry no launch indicator since tapping them only
+  selects. The left card wraps long titles, agent and model names, and
+  metadata to use its width, and it scrolls when the content is taller
+  than the card; clicking the left detail opens that conversation in the
+  OpenCode web UI and marks it viewed. Selecting a pending question
+  instead shows its details and answer controls in the left card, with
+  long question text wrapping the same way. Previous/next arrows page
+  through the
   form's individual questions; choosing a single-choice answer moves forward
   automatically, and choosing an answer on the final page submits the form.
   Multi-select and typed answers keep an explicit next/submit action so a
@@ -88,7 +87,9 @@ A local, dependency-free dashboard that shows, in one page:
   question restores the three-card layout. The middle **System** card
   compresses Hardware, Today's usage, and llama.cpp (in that order) into
   summary lines, and omits llama.cpp entirely while it is unreachable. The
-  right-hand session list scrolls independently inside its card.
+  right-hand session list scrolls independently inside its card, and its
+  heading carries the same **+ New session** button as the full dashboard,
+  opening the shared project picker without switching views.
 
 The **Today's usage**, **Hardware**, and **llama.cpp** cards are collapsible:
 click anywhere on a card to switch between the full view and a single-line
@@ -201,7 +202,8 @@ directly to that conversation in the OpenCode web UI, using the configured
 OpenCode server URL: click anywhere on the card, or focus it and press Enter,
 to open the session in a new tab.
 
-Use **New session** in the Agents & Sessions panel to create an empty OpenCode
+Use **New session** in the Agents & Sessions panel — present in both the
+full and compact views — to create an empty OpenCode
 session and open it in a new tab. The project picker combines OpenCode's
 existing project list with direct child folders of `DASH_PROJECT_ROOT`
 (`~/workspace_git` by default), removes duplicate locations, and only allows
@@ -278,7 +280,6 @@ systemctl --user restart llamacpp-dashboard
 The unit reads that file through `EnvironmentFile`; a missing file means plain
 HTTP, as before. Certificates live outside the checkout, like the SQLite
 database, so they are never committed.
->>>>>>> origin/main
 
 To install and start the dashboard as a user-level systemd service:
 

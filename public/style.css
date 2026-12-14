@@ -1826,55 +1826,9 @@ body.compact-view .dashboard-footer { display: none; }
 
 .compact-grid .panel h2 { flex: none; }
 
-.compact-status-bar {
-  display: none;
-  min-width: 0;
-}
-
-body.compact-view .compact-status-bar {
-  display: block;
-  flex: 0 1 560px;
-}
-
-.status-blocks {
-  display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
-  gap: 3px;
-  margin: 2px 0 6px;
-  flex: none;
-}
-
-body.compact-view .compact-status-bar .status-blocks { margin: 0; }
-
-.status-block {
-  height: 26px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-/* The selected block pairs with the selected Agents & Sessions row. */
-.status-block.selected {
-  border-color: var(--text);
-  box-shadow: inset 0 0 0 2px var(--text);
-  opacity: 1;
-}
-
-.status-block:hover { filter: brightness(1.2); }
-.status-block:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
-
-.status-block.working { background: var(--green); --pulse: 74, 222, 128; animation: pulse 1.6s ease infinite; }
-.status-block.completed { background: var(--blue); }
-.status-block.viewed { background: var(--aged); }
-.status-block.question { background: var(--amber); --pulse: 251, 191, 36; animation: pulse 1.6s ease infinite; }
-.status-block.failed { background: var(--red); }
-.status-block.idle { background: var(--dim); opacity: 0.45; }
-.status-block.empty { background: transparent; border: 1px dashed var(--border); }
-
-@media (prefers-reduced-motion: reduce) {
-  .status-block { animation: none; }
-}
+/* The compact sessions heading row matches the full dashboard's: the title
+   keeps the panel's underline across the whole row, button right-aligned. */
+.compact-grid .sessions-panel-heading h2 { flex: 1 1 auto; }
 
 .status-detail-heading-row {
   display: flex;
@@ -1965,7 +1919,22 @@ body.compact-view .compact-status-bar .status-blocks { margin: 0; }
   padding-left: 6px;
 }
 
-.compact-session-detail.has-question .sdot { background: var(--amber); }
+/* A pending question outranks the session's own status in both views: the
+   status dot becomes an amber ? and the label reads Question until the
+   question is answered, cancelled, or closed. */
+.sessions li.has-question .sdot,
+.compact-session-detail.has-question .sdot {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: transparent;
+  animation: none;
+  color: var(--amber);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.sessions li.has-question .status,
 .compact-session-detail.has-question .status { color: var(--amber); }
 
 /* The left detail is the compact view's reading surface: titles, agents,
@@ -2054,10 +2023,6 @@ body.compact-question-active .compact-system-panel { display: none; }
   border-left: 3px solid var(--amber);
   padding-left: 6px;
 }
-
-#compact-sessions li.has-question .sdot { background: var(--amber); }
-
-#compact-sessions li.has-question .status { color: var(--amber); }
 
 #compact-sessions li.selected {
   background: var(--hover);
