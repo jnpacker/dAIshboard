@@ -18,7 +18,7 @@ const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
 const VIEW_MODE_PREFERENCE_KEY = "agent-dashboard.view-mode";
 const LAST_ACTIONED_PREFERENCE_KEY = "agent-dashboard.last-actioned";
-const STATUS_BLOCK_COUNT = 15;
+const STATUS_BLOCK_COUNT = 10;
 const THEMES = new Set([
   "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
 ]);

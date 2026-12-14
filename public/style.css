@@ -1826,19 +1826,25 @@ body.compact-view .dashboard-footer { display: none; }
 
 .compact-grid .panel h2 { flex: none; }
 
-/* The status graph occupies the former card-title row. */
-.compact-status-heading {
-  flex: none;
+.compact-status-bar {
+  display: none;
   min-width: 0;
+}
+
+body.compact-view .compact-status-bar {
+  display: block;
+  flex: 0 1 560px;
 }
 
 .status-blocks {
   display: grid;
-  grid-template-columns: repeat(15, minmax(0, 1fr));
+  grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 3px;
   margin: 2px 0 6px;
   flex: none;
 }
+
+body.compact-view .compact-status-bar .status-blocks { margin: 0; }
 
 .status-block {
   height: 26px;
