@@ -19,6 +19,10 @@ const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
 const VIEW_MODE_PREFERENCE_KEY = "agent-dashboard.view-mode";
 const LAST_ACTIONED_PREFERENCE_KEY = "agent-dashboard.last-actioned";
 const STATUS_BLOCK_COUNT = 10;
+const TRANSCRIPT_PAGE_SIZE = 20; // messages per /messages proxy page
+const TRANSCRIPT_TOOL_OUTPUT_MAX = 8000; // chars shown per expanded tool call
+const TRANSCRIPT_REFRESH_MS = 4000; // live-follow poll while a transcript is open
+const TRANSCRIPT_FOLLOW_PX = 32; // "at the end" tolerance for following new messages
 const THEMES = new Set([
   "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
 ]);
@@ -61,6 +65,7 @@ let pendingQuestionNotes = []; // pending forms available to the compact questio
 let lastActioned = null; // { id, row } — session the user last acted on
 let lastTodayData = null; // { today, month } for the compact usage line
 let questionSettleTimer = null;
+let transcript = null; // open read-only transcript: { sessionId, messages, olderCursor, loadingOlder, error }
 
 /* ---------- helpers ---------- */
 
@@ -188,6 +193,16 @@ const fmtDate = (ts) => {
   const d = new Date(ts);
   const label = `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`;
   return d.getFullYear() === new Date().getFullYear() ? label : `${label}, ${d.getFullYear()}`;
+};
+
+/* Short absolute time for transcript message headers ("Dec 14, 21:42"). */
+const fmtTime = (ts) => {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return (
+    `${MONTHS_SHORT[d.getMonth()]} ${d.getDate()}, ` +
+    `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+  );
 };
 
 /* Local calendar keys and labels for the session list rulers. */
@@ -558,19 +573,40 @@ function statusDetailHtml() {
   const status = row.deleted ? "deleted" : row.status || "idle";
   const aged = isAgedCompleted({ ...row, updated: row.updated_ms || row.updated || 0 });
   const hasQuestion = pendingQuestionBySession.has(row.id);
+  // The left detail is tappable: it opens the read-only transcript (or the
+  // pending question) instead of launching OpenCode, so the card renders
+  // without its launch link.
+  const hint = row.deleted
+    ? ""
+    : hasQuestion
+      ? '<div class="compact-detail-hint">Tap to answer the pending question</div>'
+      : '<div class="compact-detail-hint">Tap to read the conversation</div>';
   return (
     `<div class="compact-session-detail ${status}${aged ? " aged" : ""}${hasQuestion ? " has-question" : ""}">` +
-    `${sessionCardContentHtml(row)}</div>`
+    `${sessionCardContentHtml(row, false)}${hint}</div>`
   );
 }
 
 function renderCompactStatus() {
   renderCompactBlocks();
   const questionActive = Boolean(activeQuestion && activeQuestion.inline);
-  $("status-detail-heading").textContent = questionActive ? "Pending question" : "Selected session";
-  $("compact-session-detail").hidden = questionActive;
-  if (!questionActive) $("compact-session-detail").innerHTML = statusDetailHtml();
+  const transcriptActive = Boolean(transcript && !questionActive);
+  $("status-detail-heading").textContent = questionActive
+    ? "Pending question"
+    : transcriptActive
+      ? "Conversation"
+      : "Selected session";
+  $("compact-session-detail").hidden = questionActive || transcriptActive;
+  if (!questionActive && !transcriptActive) {
+    $("compact-session-detail").innerHTML = statusDetailHtml();
+  }
+  $("compact-transcript-host").hidden = !transcriptActive;
+  $("compact-transcript-navigation").hidden = !transcriptActive;
   $("compact-question-host").hidden = !questionActive;
+  if (transcriptActive && transcript.following) {
+    const body = $("transcript-body");
+    body.scrollTop = body.scrollHeight;
+  }
   updateCompactQuestionNavigation();
 }
 
@@ -666,7 +702,9 @@ function advanceLastActioned(fromSessionId) {
 }
 
 /* The right-hand list only selects. Pending questions switch the left pane
- * into its inline answer view; other sessions show their detail there. */
+ * into its inline answer view; other sessions show their detail there.
+ * While a transcript is open, selection follows: tapping another row or
+ * block reloads the pane with that session's conversation. */
 function handleCompactSessionSelectClick(event) {
   const card = event.target.closest(".session-card[data-session-id]");
   if (!card) return;
@@ -679,6 +717,7 @@ function handleCompactSessionSelectClick(event) {
   }
   if (document.body.classList.contains("compact-question-active")) closeQuestion();
   selectLastActioned(sessionId);
+  followTranscriptSelection(sessionId);
 }
 
 /* A block selects its matching list entry without launching OpenCode. */
@@ -693,6 +732,7 @@ function handleStatusBlockClick(event) {
   }
   if (document.body.classList.contains("compact-question-active")) closeQuestion();
   selectLastActioned(sessionId);
+  followTranscriptSelection(sessionId);
   const row = findSessionRow(sessionId);
   if (row && !row.deleted && row.status === "completed") {
     markSessionViewed(sessionId);
@@ -700,17 +740,496 @@ function handleStatusBlockClick(event) {
 }
 
 function handleCompactDetailClick(event) {
-  const card = event.target.closest(".compact-session-detail .session-card[data-session-id]");
+  const host = event.target.closest(".compact-session-detail");
+  if (!host) return;
+  const card = host.querySelector(".session-card[data-session-id]");
   if (!card) return;
-  // Opening the selected detail is the compact view's explicit OpenCode
-  // action; keep the selection in place rather than replacing the detail.
-  markSessionViewed(card.dataset.sessionId);
+  event.preventDefault();
+  const sessionId = card.dataset.sessionId;
+  const note = pendingQuestionBySession.get(sessionId);
+  if (note) {
+    // A pending question outranks reading: open the answer controls.
+    openQuestion(note.session_id, note.form_id, true);
+    return;
+  }
+  // Tapping the selected detail opens its conversation inline (read-only);
+  // the transcript header keeps an Open in OpenCode escape hatch. Opening
+  // the conversation counts as attending to the session, so it ages at once.
+  markSessionViewed(sessionId);
+  openTranscript(sessionId);
 }
+
+/* ---------- compact view: read-only session transcript ---------- */
+
+/* Tapping the selected session's detail opens its OpenCode conversation in
+ * the left card (the same two-thirds layout the inline question uses).
+ * Messages are fetched one page at a time through the dashboard proxy and
+ * rendered as untrusted input; nothing is stored in the dashboard. Load
+ * older pages back through history with the cursor OpenCode provides.
+ * While a pending question is open the transcript merely hides — closing
+ * the question restores it at the same scroll position. */
+
+function transcriptEndpoint(sessionId) {
+  return `/api/opencode/session/${encodeURIComponent(sessionId)}/messages`;
+}
+
+function openTranscript(sessionId) {
+  if (!sessionId) return;
+  if (transcript && transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+  transcript = {
+    sessionId,
+    messages: [],
+    olderCursor: null,
+    loadingOlder: false,
+    refreshing: false,
+    following: true,
+    refreshTimer: null,
+    error: "",
+  };
+  const row = findSessionRow(sessionId);
+  const openLink = $("transcript-open");
+  if (openLink) {
+    // Sessions without a web URL (e.g. deleted rows) keep the escape hatch
+    // out of the header rather than pointing it at the dashboard root.
+    openLink.hidden = !(row && row.open_url);
+    openLink.href = row && row.open_url ? row.open_url : "#";
+  }
+  $("transcript-body").innerHTML = '<div class="compact-hint">Loading conversation…</div>';
+  document.body.classList.add("compact-transcript-active");
+  renderCompactStatus();
+  void fetchTranscriptPage(transcript, null);
+  transcript.refreshTimer = setInterval(
+    () => void refreshTranscript(transcript),
+    TRANSCRIPT_REFRESH_MS
+  );
+}
+
+function closeTranscript() {
+  if (!transcript) return;
+  if (transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+  transcript = null;
+  document.body.classList.remove("compact-transcript-active");
+  renderCompactStatus();
+}
+
+/* Selection follows an open transcript: tapping another row or block swaps
+ * the pane to that session's conversation. */
+function followTranscriptSelection(sessionId) {
+  if (!transcript || transcript.sessionId === sessionId) return;
+  openTranscript(sessionId);
+}
+
+async function fetchTranscriptPage(t, cursor, mode = "page") {
+  try {
+    const params = new URLSearchParams({ limit: String(TRANSCRIPT_PAGE_SIZE) });
+    if (cursor) params.set("cursor", cursor);
+    const response = await fetch(
+      `${transcriptEndpoint(t.sessionId)}?${params.toString()}`,
+      { cache: "no-store" }
+    );
+    const payload = await response.json();
+    if (transcript !== t) return;
+    if (handleAuthLoss(response)) return;
+    if (!response.ok) throw new Error(payload.error || "Could not load the conversation.");
+    // OpenCode pages run newest-first; the transcript reads top-down.
+    const page = (Array.isArray(payload.items) ? payload.items : [])
+      .filter((msg) => msg && typeof msg === "object")
+      .slice().reverse();
+    if (mode === "refresh") {
+      t.olderCursor = typeof payload.cursor === "string" && payload.cursor ? payload.cursor : null;
+      if (mergeTranscriptMessages(t, page)) renderTranscript(t, "refresh");
+    } else {
+      t.loadingOlder = false;
+      if (cursor) {
+        const known = new Set(t.messages.map((message) => message.id).filter(Boolean));
+        const older = page.filter((message) => !message.id || !known.has(message.id));
+        t.messages = older.concat(t.messages);
+      } else {
+        t.messages = page;
+      }
+      t.olderCursor = typeof payload.cursor === "string" && payload.cursor ? payload.cursor : null;
+      t.error = "";
+      renderTranscript(t, cursor ? "prepend" : "initial");
+    }
+  } catch (error) {
+    if (transcript !== t) return;
+    if (mode === "refresh") return; // A transient poll failure should not disrupt reading.
+    t.loadingOlder = false;
+    t.error = error.message || "Could not load the conversation.";
+    renderTranscript(t, cursor ? "prepend" : "initial");
+  }
+}
+
+async function refreshTranscript(t) {
+  if (transcript !== t || t.refreshing || t.loadingOlder) return;
+  t.refreshing = true;
+  try {
+    await fetchTranscriptPage(t, null, "refresh");
+  } finally {
+    t.refreshing = false;
+  }
+}
+
+/* A fresh newest-page response can include already-rendered messages whose
+ * tool states have changed. Replace those in place and append genuinely new
+ * messages, keeping the oldest-to-newest reading order. */
+function mergeTranscriptMessages(t, page) {
+  const indexes = new Map(
+    t.messages.map((message, index) => [message.id, index]).filter(([id]) => id)
+  );
+  let changed = false;
+  for (const message of page) {
+    const index = message.id ? indexes.get(message.id) : undefined;
+    if (index !== undefined) {
+      if (JSON.stringify(t.messages[index]) !== JSON.stringify(message)) {
+        t.messages[index] = message;
+        changed = true;
+      }
+    } else {
+      if (message.id) indexes.set(message.id, t.messages.length);
+      t.messages.push(message);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+async function loadTranscriptOlder() {
+  if (!transcript || !transcript.olderCursor || transcript.loadingOlder) return;
+  const t = transcript;
+  t.loadingOlder = true;
+  const button = $("transcript-body").querySelector(".transcript-older");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Loading…";
+  }
+  await fetchTranscriptPage(t, t.olderCursor);
+}
+
+function renderTranscript(t, mode = "initial") {
+  const body = $("transcript-body");
+  const previousHeight = body.scrollHeight;
+  const previousTop = body.scrollTop;
+  const wasAtEnd = t.following;
+  const parts = [];
+  if (t.olderCursor) {
+    parts.push(
+      `<button type="button" class="transcript-older pager-button"${t.loadingOlder ? " disabled" : ""}>` +
+      `${t.loadingOlder ? "Loading…" : "Load older…"}</button>`
+    );
+  }
+  if (t.error) parts.push(`<div class="compact-hint">${esc(t.error)}</div>`);
+  if (t.messages.length) {
+    parts.push(...transcriptMessagesHtml(t.messages));
+  } else if (!t.error) {
+    parts.push('<div class="compact-hint">No messages in this session yet.</div>');
+  }
+  const openDetails = mode === "refresh"
+    ? new Set(
+      Array.from(body.querySelectorAll("details[open][data-transcript-key]"))
+        .map((detail) => detail.dataset.transcriptKey)
+    )
+    : null;
+  body.innerHTML = parts.join("");
+  if (openDetails && openDetails.size) {
+    body.querySelectorAll("details[data-transcript-key]").forEach((detail) => {
+      detail.open = openDetails.has(detail.dataset.transcriptKey);
+    });
+  }
+  // Opening lands at the newest turn. Older pages preserve the current view;
+  // live updates follow only when the reader was already at the end.
+  if (mode === "prepend") {
+    body.scrollTop = body.scrollHeight - previousHeight + previousTop;
+  } else if (mode === "refresh" && !wasAtEnd) {
+    body.scrollTop = previousTop;
+  } else {
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
+/* ---------- transcript message rendering ---------- */
+
+/* Only reading-flow message types render. Agent/model switches and step
+ * bookkeeping stay out of the transcript; system-ish types become slim
+ * divider rows. */
+const TRANSCRIPT_SYSTEM_TYPES = new Set(["system", "synthetic", "skill", "compaction"]);
+
+function transcriptMessageHtml(msg) {
+  if (msg.type === "user") return transcriptUserHtml(msg);
+  if (msg.type === "assistant") return transcriptAssistantHtml(msg);
+  if (TRANSCRIPT_SYSTEM_TYPES.has(msg.type)) return transcriptSystemHtml(msg);
+  return "";
+}
+
+/* An OpenCode assistant turn may span many assistant messages and bookkeeping
+ * events. Keep the whole turn together until the next user message so every
+ * tool call in that turn shares exactly one collapsible section. */
+function transcriptMessagesHtml(messages) {
+  const rendered = [];
+  for (let index = 0; index < messages.length;) {
+    const first = messages[index];
+    if (first.type === "user") {
+      rendered.push(transcriptMessageHtml(first));
+      index += 1;
+      continue;
+    }
+    const turn = [];
+    while (index < messages.length && messages[index].type !== "user") {
+      if (messages[index].type === "assistant" ||
+          TRANSCRIPT_SYSTEM_TYPES.has(messages[index].type)) {
+        turn.push(messages[index]);
+      }
+      index += 1;
+    }
+    const assistantMessages = turn.filter((msg) => msg.type === "assistant");
+    if (assistantMessages.length) {
+      rendered.push(transcriptAssistantRunHtml(turn));
+    } else {
+      rendered.push(...turn.map(transcriptMessageHtml));
+    }
+  }
+  return rendered;
+}
+
+function transcriptAssistantRunHtml(turn) {
+  const messages = turn.filter((msg) => msg.type === "assistant");
+  const last = messages[messages.length - 1];
+  const parts = turn.flatMap((message) => {
+    if (message.type === "assistant") {
+      return Array.isArray(message.content) ? message.content : [];
+    }
+    return [{ type: "transcript-system", message }];
+  });
+  const toolParts = parts.filter((part) => part && part.type === "tool");
+  let groupedTools = false;
+  const body = parts.map((part) => {
+    if (part && part.type === "tool") {
+      if (groupedTools) return "";
+      groupedTools = true;
+      return transcriptToolGroupHtml(toolParts);
+    }
+    if (part && part.type === "transcript-system") {
+      return transcriptSystemHtml(part.message);
+    }
+    return transcriptPartHtml(part);
+  }).join("");
+  return (
+    `<div class="tmsg tmsg-assistant">` +
+    `<div class="tmsg-head"><span class="tmsg-role">${esc(last.agent || "Assistant")}</span>` +
+    `${transcriptTimeHtml(last)}</div>` +
+    `<div class="tmsg-content">${body}</div>` +
+    `</div>`
+  );
+}
+
+function transcriptTimeHtml(msg) {
+  const created = (msg.time && msg.time.created) || 0;
+  return created ? `<span class="tmsg-time">${esc(fmtTime(created))}</span>` : "";
+}
+
+function transcriptUserHtml(msg) {
+  const text = (msg.metadata && msg.metadata.displayText) || msg.text || "";
+  return (
+    `<div class="tmsg tmsg-user">` +
+    `<div class="tmsg-head"><span class="tmsg-role">You</span>${transcriptTimeHtml(msg)}</div>` +
+    `<div class="tmsg-content tmsg-plain">${esc(text)}</div>` +
+    `</div>`
+  );
+}
+
+function transcriptAssistantHtml(msg) {
+  return transcriptAssistantRunHtml([msg]);
+}
+
+/* OpenCode presents the tools from an assistant turn as one collapsible
+ * section. Keep individual calls available inside that section. */
+function transcriptToolGroupHtml(parts) {
+  if (!parts.length) return "";
+  const count = parts.length;
+  const label = count === 1 ? "Tool call" : "Tool calls";
+  const key = `group:${parts[0].id || parts[0].name || "tool"}`;
+  return (
+    `<details class="ttool-group" data-transcript-key="${esc(key)}">` +
+    `<summary><span class="ttool-group-chevron" aria-hidden="true">▸</span>` +
+    `<span>${label}</span><span class="ttool-count">${count}</span></summary>` +
+    `<div class="ttool-group-body">${parts.map(transcriptToolHtml).join("")}</div>` +
+    `</details>`
+  );
+}
+
+function transcriptSystemHtml(msg) {
+  const label = msg.type === "compaction"
+    ? "Context compacted"
+    : msg.type === "skill"
+      ? `Skill: ${msg.metadata && msg.metadata.skillID ? msg.metadata.skillID : "activated"}`
+      : "System";
+  return (
+    `<div class="tmsg tmsg-system"><span>${esc(label)}</span>${transcriptTimeHtml(msg)}</div>`
+  );
+}
+
+function transcriptPartHtml(part) {
+  if (!part || typeof part !== "object") return "";
+  if (part.type === "text") return renderMarkdown(part.text || "");
+  if (part.type === "reasoning") {
+    if (!part.text) return "";
+    return (
+      `<details class="treasoning"><summary>Thinking</summary>` +
+      `<div class="treasoning-body">${renderMarkdown(part.text)}</div></details>`
+    );
+  }
+  if (part.type === "tool") return transcriptToolHtml(part);
+  return "";
+}
+
+/* Tool calls read as one collapsed row: name, status, and the primary input
+ * on the summary line; the full input and output expand underneath. */
+function transcriptToolHtml(part) {
+  const name = part.name || "tool";
+  const state = part.state || {};
+  const status = state.status || "";
+  const icon = status === "error" ? "✗" : status === "completed" ? "✓" : "…";
+  const summary = toolInputSummary(state.input);
+  const key = `call:${part.id || `${name}:${summary}`}`;
+  const input = toolInputText(state.input);
+  const output = toolOutputText(state.content);
+  const classes = status === "error" ? " error" : status === "running" ? " running" : "";
+  const body = [
+    input ? `<pre class="ttool-input">${esc(input)}</pre>` : "",
+    output ? `<pre class="ttool-output">${esc(output)}</pre>` : "",
+  ].filter(Boolean).join("");
+  return (
+    `<details class="ttool${classes}" data-transcript-key="${esc(key)}">` +
+    `<summary><span class="ttool-icon" aria-hidden="true">${icon}</span>` +
+    `<span class="ttool-name">${esc(name)}</span>` +
+    (summary ? `<code class="ttool-summary">${esc(summary)}</code>` : "") +
+    `</summary>` +
+    (body ? `<div class="ttool-body">${body}</div>` : "") +
+    `</details>`
+  );
+}
+
+/* Prefer the field that names what the tool worked on; fall back to the
+ * first string value, then a short JSON dump. */
+const TOOL_INPUT_KEYS = ["command", "path", "file_path", "filePath", "pattern", "query", "url"];
+
+function toolInputSummary(input) {
+  const text = toolInputText(input);
+  if (!text) return "";
+  const firstLine = text.split("\n", 1)[0];
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
+}
+
+function toolInputText(input) {
+  if (input == null) return "";
+  if (typeof input === "string") return input;
+  if (Array.isArray(input)) return input.length ? JSON.stringify(input) : "";
+  if (typeof input === "object") {
+    for (const key of TOOL_INPUT_KEYS) {
+      const value = input[key];
+      if (typeof value === "string" && value) return value;
+    }
+    const firstString = Object.values(input).find((value) => typeof value === "string" && value);
+    if (firstString) return firstString;
+    const keys = Object.keys(input);
+    // Compact one-line dump so the summary line stays meaningful.
+    return keys.length ? JSON.stringify(input) : "";
+  }
+  return "";
+}
+
+function toolOutputText(content) {
+  if (!Array.isArray(content)) return "";
+  const text = content
+    .map((item) => (item && item.type === "text" ? item.text || "" : ""))
+    .filter(Boolean)
+    .join("\n");
+  if (!text) return "";
+  return text.length > TRANSCRIPT_TOOL_OUTPUT_MAX
+    ? `${text.slice(0, TRANSCRIPT_TOOL_OUTPUT_MAX)}\n… (output truncated)`
+    : text;
+}
+
+/* ---------- minimal markdown for read-only rendering ---------- */
+
+/* Renders assistant text in the OpenCode web UI spirit: fenced code blocks,
+ * headings, lists, quotes, rules, and inline code/bold/italic/links. The
+ * input is escaped before any markup is generated, so message content can
+ * never introduce raw HTML; link hrefs are restricted to http(s) and
+ * dashboard-relative paths. */
+
+function renderMarkdown(raw) {
+  const text = String(raw || "").replace(/\u0000/g, "");
+  if (!text) return "";
+  const blocks = [];
+  const withoutCode = esc(text).replace(/```[^\n]*\n?([\s\S]*?)(?:```|$)/g, (match, code) => {
+    blocks.push(`<pre class="tcode"><code>${code.replace(/\n$/, "")}</code></pre>`);
+    return `\u0000B${blocks.length - 1}\u0000`;
+  });
+  return withoutCode
+    .split(/\n{2,}/)
+    .map(renderMarkdownParagraph)
+    .join("")
+    .replace(/\u0000B(\d+)\u0000/g, (match, index) => blocks[Number(index)] || "");
+}
+
+function renderMarkdownParagraph(block) {
+  const placeholder = block.match(/^\u0000B(\d+)\u0000$/);
+  if (placeholder) return `\u0000B${placeholder[1]}\u0000`;
+  const lines = block.split("\n");
+  const firstText = lines.find((line) => line.trim()) || "";
+  const heading = firstText.match(/^(#{1,6})\s+(.*)$/);
+  if (lines.length === 1 && heading) {
+    const level = Math.min(heading[1].length + 2, 6);
+    return `<h${level} class="tmd-h">${renderMarkdownInline(heading[2])}</h${level}>`;
+  }
+  if (lines.length === 1 && /^\s*([-*_])\s*(\1\s*){2,}$/.test(firstText)) {
+    return '<hr class="tmd-hr">';
+  }
+  const isListLine = (line) => /^\s*(?:[-*+]|\d+[.)])\s+/.test(line) || !line.trim();
+  if (firstText && lines.every(isListLine)) {
+    const ordered = /^\s*\d+[.)]\s/.test(firstText);
+    const items = lines
+      .filter((line) => line.trim())
+      .map((line) => `<li>${renderMarkdownInline(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""))}</li>`)
+      .join("");
+    return ordered
+      ? `<ol class="tmd-list">${items}</ol>`
+      : `<ul class="tmd-list">${items}</ul>`;
+  }
+  if (firstText && lines.every((line) => !line.trim() || /^\s*&gt;/.test(line))) {
+    const quoted = lines
+      .filter((line) => line.trim())
+      .map((line) => renderMarkdownInline(line.replace(/^\s*&gt;\s?/, "")))
+      .join("<br>");
+    return `<blockquote class="tmd-quote">${quoted}</blockquote>`;
+  }
+  return `<p>${lines.map(renderMarkdownInline).join("<br>")}</p>`;
+}
+
+function renderMarkdownInline(s) {
+  const spans = [];
+  const withoutCode = s.replace(/`([^`\n]+)`/g, (match, code) => {
+    spans.push(`<code class="tinline">${code}</code>`);
+    return `\u0000I${spans.length - 1}\u0000`;
+  });
+  return withoutCode
+    .replace(
+      /\[([^\]]*)\]\((https?:\/\/[^\s)]+|\/[^\s)]*)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    )
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*/g, "$1<em>$2</em>")
+    .replace(/\u0000I(\d+)\u0000/g, (match, index) => spans[Number(index)] || "");
+}
+
 
 /* One session card, shared by the merged panel. Stored history rows carry
  * created_ms/updated_ms/viewed_ms; live rows carry updated/viewed_ms. The
- * live overlay refreshes status, tokens, and cost in place. */
-function sessionCardContentHtml(s) {
+ * live overlay refreshes status, tokens, and cost in place. `link` renders
+ * the OpenCode launch anchor; the compact detail passes false because its
+ * tap opens the inline transcript instead. */
+function sessionCardContentHtml(s, link = true) {
   const status = s.deleted ? "deleted" : (s.status || "idle");
   const updatedTs = s.updated_ms || s.updated || 0;
   const dir = (s.directory || "").split("/").filter(Boolean).pop() || "";
@@ -732,10 +1251,10 @@ function sessionCardContentHtml(s) {
       </div>
       <div class="session-title-line">
         <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
-        ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
+        ${link && s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
   </div>
       <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
-  const card = s.open_url
+  const card = link && s.open_url
     ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Session: ${esc(s.title)}">${content}</a>`
     : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
   return card;
@@ -1689,6 +2208,11 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
   const dialog = $("question-dialog");
   const request = ++questionRequest;
   activeQuestion = { sessionId, formId, inline };
+  // An inline question takes over the left pane; a transcript left open for
+  // another session would resurface mismatched once the question closes.
+  if (inline && transcript && transcript.sessionId !== sessionId) {
+    closeTranscript();
+  }
   selectLastActioned(sessionId);
   setQuestionPresentation(inline);
   $("question-title").textContent = "Loading OpenCode question…";
@@ -2845,6 +3369,7 @@ function updateClock() {
 function applyViewMode(compact) {
   compactView = Boolean(compact);
   document.body.classList.toggle("compact-view", compactView);
+  if (!compactView && transcript) closeTranscript();
   if (activeQuestion) {
     activeQuestion.inline = compactView;
     setQuestionPresentation(compactView);
@@ -2946,6 +3471,17 @@ $("compact-session-detail").addEventListener("click", handleCompactDetailClick);
 $("status-blocks").addEventListener("click", handleStatusBlockClick);
 $("compact-question-prev").addEventListener("click", () => navigateCompactQuestion(-1));
 $("compact-question-next").addEventListener("click", () => navigateCompactQuestion(1));
+$("transcript-back").addEventListener("click", closeTranscript);
+$("transcript-body").addEventListener("click", (event) => {
+  if (event.target.closest(".transcript-older")) loadTranscriptOlder();
+});
+$("transcript-body").addEventListener("scroll", (event) => {
+  if (!transcript) return;
+  const body = event.currentTarget;
+  if (body.clientHeight <= 0) return; // Keep the reader's state while covered by a question.
+  transcript.following =
+    body.scrollHeight - body.scrollTop - body.clientHeight <= TRANSCRIPT_FOLLOW_PX;
+});
 initializeNewSession();
 $("sessions").addEventListener("click", (event) => {
   const card = event.target.closest(".session-card[data-session-id]");

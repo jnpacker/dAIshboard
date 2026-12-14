@@ -219,6 +219,13 @@
         <section class="panel compact-panel compact-status-panel" aria-label="Session status and details">
           <div class="status-detail-heading-row">
             <h3 class="status-detail-heading" id="status-detail-heading">Selected session</h3>
+            <div class="compact-transcript-navigation" id="compact-transcript-navigation" hidden>
+              <a class="compact-question-arrow transcript-open-link" id="transcript-open" href="#"
+                 target="_blank" rel="noopener noreferrer" aria-label="Open this session in OpenCode"
+                 title="Open this session in OpenCode">↗</a>
+              <button class="compact-question-arrow" id="transcript-back" type="button"
+                      aria-label="Back to session detail" title="Back to session detail">‹</button>
+            </div>
             <div class="compact-question-navigation" id="compact-question-navigation" hidden>
               <button class="compact-question-arrow" id="compact-question-prev" type="button"
                       aria-label="Previous question" title="Previous question">←</button>
@@ -229,6 +236,9 @@
           </div>
           <div class="compact-detail" id="status-detail">
             <div id="compact-session-detail"></div>
+            <div id="compact-transcript-host" hidden>
+              <div class="transcript-body" id="transcript-body"></div>
+            </div>
             <div id="compact-question-host" hidden></div>
           </div>
         </section>

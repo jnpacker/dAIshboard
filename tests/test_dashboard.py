@@ -334,6 +334,44 @@ OC_AGENTS_SAMPLE = [
 
 OC_PERMS_SAMPLE = [{"sessionID": "ses_work", "type": "bash"}]
 
+# Newest-first message pages (as OpenCode serves them) for the transcript
+# proxy: a user turn, a tool-carrying assistant turn, and a plain one.
+TRANSCRIPT_MESSAGES_SAMPLE = [
+    {
+        "id": "msg_3",
+        "type": "assistant",
+        "agent": "build",
+        "time": {"created": 3000},
+        "content": [
+            {"type": "text", "text": "Organized the files."},
+            {
+                "type": "tool",
+                "id": "tl_1",
+                "name": "shell",
+                "state": {
+                    "status": "completed",
+                    "input": {"command": "ls /tmp"},
+                    "content": [{"type": "text", "text": "file-a\nfile-b"}],
+                },
+            },
+        ],
+    },
+    {
+        "id": "msg_2",
+        "type": "user",
+        "time": {"created": 2000},
+        "text": "List the files",
+        "metadata": {"displayText": "List the files"},
+    },
+    {
+        "id": "msg_1",
+        "type": "assistant",
+        "agent": "build",
+        "time": {"created": 1000},
+        "content": [{"type": "text", "text": "Hello!"}],
+    },
+]
+
 
 class TestOpenLatestNotification(unittest.TestCase):
     """Model latest-note selection and 'n' key gating; app.js is syntax-checked separately."""
@@ -1098,6 +1136,9 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     all_sessions: ClassVar[list] = list(OC_SESSIONS_SAMPLE)
     # Per-session message lists (newest first) served by /api/session/{id}/message.
     session_messages: ClassVar[dict] = {}
+    # Sessions whose message route answers 404, mirroring OpenCode's unknown-
+    # session error. Empty by default: other tests read unknown ids as empty.
+    missing_message_sessions: ClassVar[set] = set()
     # Counts message-list requests so tests can assert incremental behavior.
     message_gets: ClassVar[int] = 0
     projects: ClassVar[list] = []
@@ -1146,6 +1187,9 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     def _message_page(self, session_id, query):
         """Serve /api/session/{id}/message?order=desc&limit&cursor pages."""
         self.__class__.message_gets += 1
+        if session_id in self.missing_message_sessions:
+            self._reply({"error": "not found"}, 404)
+            return
         limit = int(query.get("limit", ["50"])[0])
         cursor = int(query.get("cursor", ["0"])[0])
         messages = self.session_messages.get(session_id, [])
@@ -2153,6 +2197,238 @@ class TestFormProxy(ServiceTestCase):
 
 
 # --------------------------------------------------------------------------
+# Read-only session transcript proxy
+# --------------------------------------------------------------------------
+
+
+class TestTranscriptProxy(ServiceTestCase):
+    """GET /api/opencode/session/{id}/messages proxies OpenCode message
+    pages (cursor-paginated, newest first) behind the sign-in gate."""
+
+    handler_cls = FakeOpenCodeHandler
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start_service()
+        cls._orig_url = server.OPENCODE_URL
+        cls._orig_pw = server.OPENCODE_PASSWORD
+        server.OPENCODE_URL = cls.base_url
+        server.OPENCODE_PASSWORD = FakeOpenCodeHandler.password
+        cls._orig_messages = FakeOpenCodeHandler.session_messages
+        cls._orig_missing = set(FakeOpenCodeHandler.missing_message_sessions)
+        FakeOpenCodeHandler.session_messages = {
+            "ses_transcript": copy.deepcopy(TRANSCRIPT_MESSAGES_SAMPLE),
+        }
+        FakeOpenCodeHandler.missing_message_sessions = {"ses_missing"}
+        cls.state = server.State()
+        cls.auth = make_auth()  # memory-only credential: no store in this test
+        cls.auth.set_password(DASH_PASSWORD)
+        cls.httpd_dashboard = ThreadingHTTPServer(
+            ("127.0.0.1", 0), server.make_handler(cls.state, None, cls.auth)
+        )
+        cls.dashboard_base = f"http://127.0.0.1:{cls.httpd_dashboard.server_address[1]}"
+        cls.dashboard_thread = threading.Thread(
+            target=cls.httpd_dashboard.serve_forever, daemon=True
+        )
+        cls.dashboard_thread.start()
+        cls.cookie = http_sign_in(cls.dashboard_base)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd_dashboard.shutdown()
+        cls.httpd_dashboard.server_close()
+        cls.dashboard_thread.join(timeout=5)
+        FakeOpenCodeHandler.session_messages = cls._orig_messages
+        FakeOpenCodeHandler.missing_message_sessions = cls._orig_missing
+        server.OPENCODE_URL = cls._orig_url
+        server.OPENCODE_PASSWORD = cls._orig_pw
+        cls.stop_service()
+
+    def fetch_json(self, path):
+        request = urllib.request.Request(
+            self.dashboard_base + path, headers={"Cookie": self.cookie}
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+
+    def assert_http_error(self, path, code, body=None):
+        request = urllib.request.Request(
+            self.dashboard_base + path, headers={"Cookie": self.cookie}
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, code)
+        payload = json.loads(ctx.exception.read())
+        if body is not None:
+            self.assertEqual(payload, body)
+        ctx.exception.close()
+        return payload
+
+    def test_first_page_is_newest_first_with_older_cursor(self):
+        status, payload = self.fetch_json("/api/opencode/session/ses_transcript/messages?limit=2")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["id"] for item in payload["items"]], ["msg_3", "msg_2"])
+        self.assertEqual(payload["cursor"], "2")
+
+    def test_cursor_page_walks_older_messages_until_exhausted(self):
+        status, payload = self.fetch_json(
+            "/api/opencode/session/ses_transcript/messages?limit=2&cursor=2"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([item["id"] for item in payload["items"]], ["msg_1"])
+        self.assertIsNone(payload["cursor"])
+
+    def test_limit_is_clamped_not_rejected(self):
+        status, payload = self.fetch_json("/api/opencode/session/ses_transcript/messages?limit=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["items"]), 1)
+
+    def test_non_integer_limit_is_rejected(self):
+        self.assert_http_error(
+            "/api/opencode/session/ses_transcript/messages?limit=abc",
+            400,
+            {"error": "limit must be an integer."},
+        )
+
+    def test_malformed_cursor_is_rejected(self):
+        self.assert_http_error(
+            "/api/opencode/session/ses_transcript/messages?cursor=bad%20cursor%21",
+            400,
+            {"error": "Invalid cursor."},
+        )
+
+    def test_unknown_session_maps_to_404(self):
+        self.assert_http_error(
+            "/api/opencode/session/ses_missing/messages",
+            404,
+            {"error": "Session not found."},
+        )
+
+    def test_session_id_cannot_escape_the_route(self):
+        self.assert_http_error(
+            "/api/opencode/session/..%2F..%2Fetc/messages",
+            404,
+            {"error": "Session not found."},
+        )
+
+    def test_requires_sign_in(self):
+        request = urllib.request.Request(
+            self.dashboard_base + "/api/opencode/session/ses_transcript/messages"
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(ctx.exception.code, 401)
+        ctx.exception.close()
+
+    def test_opencode_unavailable_reports_503(self):
+        with patch("server.opencode_auth", return_value=("", "")):
+            self.assert_http_error(
+                "/api/opencode/session/ses_transcript/messages",
+                503,
+                {"error": "OpenCode is not available."},
+            )
+
+
+class TestTranscriptRendering(unittest.TestCase):
+    """Model transcript message filtering and tool summaries; app.js is
+    syntax-checked separately."""
+
+    SYSTEM_TYPES: ClassVar[set] = {"system", "synthetic", "skill", "compaction"}
+    TOOL_INPUT_KEYS: ClassVar[list] = [
+        "command",
+        "path",
+        "file_path",
+        "filePath",
+        "pattern",
+        "query",
+        "url",
+    ]
+
+    @classmethod
+    def renders(cls, msg):
+        """Mirror transcriptMessageHtml(): which message types enter the
+        reading flow; agent/model bookkeeping stays out."""
+        kind = msg.get("type")
+        return kind in ("user", "assistant") or kind in cls.SYSTEM_TYPES
+
+    @classmethod
+    def tool_text(cls, tool_input):
+        """Mirror toolInputText(): preferred key, then any string, then a
+        compact one-line JSON dump."""
+        if tool_input is None:
+            return ""
+        if isinstance(tool_input, str):
+            return tool_input
+        if isinstance(tool_input, list):
+            return json.dumps(tool_input, separators=(",", ":")) if tool_input else ""
+        if isinstance(tool_input, dict):
+            for key in cls.TOOL_INPUT_KEYS:
+                value = tool_input.get(key)
+                if isinstance(value, str) and value:
+                    return value
+            for value in tool_input.values():
+                if isinstance(value, str) and value:
+                    return value
+            return json.dumps(tool_input, separators=(",", ":")) if tool_input else ""
+        return ""
+
+    @classmethod
+    def tool_summary(cls, tool_input):
+        """Mirror toolInputSummary(): first line, capped at 120 characters."""
+        text = cls.tool_text(tool_input)
+        if not text:
+            return ""
+        first_line = text.split("\n", 1)[0]
+        return first_line[:117] + "…" if len(first_line) > 120 else first_line
+
+    def test_reading_flow_types_render_and_bookkeeping_skipped(self):
+        self.assertTrue(self.renders({"type": "user"}))
+        self.assertTrue(self.renders({"type": "assistant"}))
+        self.assertTrue(self.renders({"type": "system"}))
+        self.assertTrue(self.renders({"type": "compaction"}))
+        self.assertFalse(self.renders({"type": "agent-selected"}))
+        self.assertFalse(self.renders({"type": "model-selected"}))
+        self.assertFalse(self.renders({"type": "step"}))
+
+    def test_user_message_prefers_display_text(self):
+        # Mirror transcriptUserHtml(): metadata.displayText wins over text.
+        msg = {"type": "user", "text": "raw draft", "metadata": {"displayText": "shown"}}
+        chosen = (msg.get("metadata") or {}).get("displayText") or msg.get("text") or ""
+        self.assertEqual(chosen, "shown")
+
+    def test_tool_summary_prefers_command_over_other_strings(self):
+        self.assertEqual(self.tool_summary({"command": "ls -la", "extra": "x"}), "ls -la")
+
+    def test_tool_summary_falls_back_to_first_string_then_json(self):
+        self.assertEqual(self.tool_summary({"weird": "/data/file"}), "/data/file")
+        self.assertEqual(self.tool_summary({"count": 3}), '{"count":3}')
+        self.assertEqual(self.tool_summary("plain command"), "plain command")
+        self.assertEqual(self.tool_summary({}), "")
+
+    def test_tool_summary_truncates_long_first_lines(self):
+        summary = self.tool_summary({"command": "x" * 200})
+        # 117 characters plus the ellipsis: a hair under the 120-char cap.
+        self.assertEqual(len(summary), 118)
+        self.assertTrue(summary.endswith("…"))
+
+    def test_tool_output_joins_text_parts_and_truncates(self):
+        # Mirror toolOutputText(): join text parts; cap expanded output.
+        content = [
+            {"type": "text", "text": "line1"},
+            {"type": "other"},
+            {"type": "text", "text": "line2"},
+            {"type": "text", "text": ""},
+        ]
+        joined = "\n".join(
+            part["text"] for part in content if part.get("type") == "text" and part.get("text")
+        )
+        self.assertEqual(joined, "line1\nline2")
+        long_output = "y" * 9000
+        truncated = long_output[:8000] + "\n… (output truncated)"
+        self.assertEqual(len(truncated), 8000 + len("\n… (output truncated)"))
+
+
+# --------------------------------------------------------------------------
 # OpenCode session creation endpoints
 # --------------------------------------------------------------------------
 
@@ -3090,6 +3366,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function renderCompactSessionSelection", js)
         self.assertIn("renderCompactSessionSelection();\n  renderCompactStatus();", js)
         self.assertIn("markSessionViewed(sessionId)", js)
+        # Tool calls from an assistant turn collapse under one group, while
+        # the live transcript follows new messages only if already at the end.
+        self.assertIn("function transcriptToolGroupHtml(parts)", js)
+        self.assertIn("function transcriptMessagesHtml(messages)", js)
+        self.assertIn("function transcriptAssistantRunHtml(turn)", js)
+        self.assertIn('messages[index].type !== "user"', js)
+        self.assertIn('return [{ type: "transcript-system", message }]', js)
+        self.assertIn('const toolParts = parts.filter((part) => part && part.type === "tool")', js)
+        self.assertIn('class="ttool-group"', js)
+        self.assertIn("parts.map(transcriptToolHtml).join", js)
+        self.assertIn("TRANSCRIPT_REFRESH_MS", js)
+        self.assertIn("function mergeTranscriptMessages", js)
+        self.assertIn("function refreshTranscript(t)", js)
+        self.assertIn("TRANSCRIPT_FOLLOW_PX", js)
+        self.assertIn('mode === "refresh" && !wasAtEnd', js)
+        self.assertIn("body.scrollTop = previousTop;", js)
+        self.assertIn("details[open][data-transcript-key]", js)
+        self.assertIn("detail.open = openDetails.has(detail.dataset.transcriptKey)", js)
+        self.assertIn("body.clientHeight <= 0", js)
         # The last actioned session is tracked and persisted.
         self.assertIn("LAST_ACTIONED_PREFERENCE_KEY", js)
         self.assertIn("function selectLastActioned", js)
@@ -3144,10 +3439,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("body.compact-question-active .compact-system-panel { display: none; }", css)
         self.assertIn(".question-field.question-page-inactive { display: none; }", css)
         self.assertIn('.view-toggle[aria-pressed="true"] .toggle-line-2', css)
+        # The read-only transcript reuses the two-thirds layout and scrolls
+        # inside the left card.
+        self.assertIn("body.compact-transcript-active .compact-grid", css)
+        self.assertIn(
+            "body.compact-transcript-active .compact-system-panel { display: none; }", css
+        )
+        self.assertIn("#compact-transcript-host", css)
+        self.assertIn(".transcript-body {", css)
+        self.assertIn(".tmsg-user .tmsg-content", css)
+        self.assertIn(".tmsg-assistant .tmsg-content", css)
+        self.assertIn(".ttool summary", css)
+        self.assertIn(".ttool-group > summary", css)
+        self.assertIn(".ttool-group-body", css)
+        self.assertIn(".tcode", css)
 
     def test_compact_session_selection_and_inline_question_flow(self):
-        """The right list selects; left details launch, and compact questions
-        are paged inline with answer-driven forward navigation."""
+        """The right list selects; left details open the read-only
+        transcript, and compact questions are paged inline with
+        answer-driven forward navigation."""
         _, js, _ = self.get("/app.js")
         select = js[
             js.index("function handleCompactSessionSelectClick") : js.index(
@@ -3157,15 +3467,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("event.preventDefault();", select)
         self.assertIn("openQuestion(note.session_id, note.form_id, true)", select)
         self.assertIn("selectLastActioned(sessionId)", select)
+        self.assertIn("followTranscriptSelection(sessionId)", select)
         self.assertNotIn("markSessionViewed", select)
 
         detail = js[
-            js.index("function handleCompactDetailClick") : js.index(
-                "function sessionCardContentHtml"
-            )
+            js.index("function handleCompactDetailClick") : js.index("function openTranscript")
         ]
-        self.assertIn("markSessionViewed(card.dataset.sessionId)", detail)
-        self.assertNotIn("event.preventDefault()", detail)
+        # Tapping the detail opens the conversation inline instead of
+        # launching OpenCode, and still ages the session at once.
+        self.assertIn("event.preventDefault();", detail)
+        self.assertIn("markSessionViewed(sessionId)", detail)
+        self.assertIn("openTranscript(sessionId)", detail)
         self.assertNotIn("advanceLastActioned", detail)
 
         submit = js[

@@ -74,8 +74,26 @@ A local, dependency-free dashboard that shows, in one page:
   OpenCode, and right-hand rows carry no launch indicator since tapping them
   only selects. The left card wraps long titles, agent and model names, and
   metadata to use its width, and it scrolls when the content is taller than
-  the card; clicking the left detail opens that conversation in the OpenCode
-  web UI and marks it viewed. Selecting a pending question instead shows its
+  the card; tapping the left detail opens that session's conversation as a
+  read-only transcript in the left card (expanding it to two-thirds of the
+  compact layout, with **Agents & Sessions** still on the right and the
+  **System** card hidden) and marks it viewed. The transcript renders in the
+  OpenCode web UI output style — user and assistant turns, Markdown with
+  fenced code blocks, one collapsed **Tool calls** section per assistant turn
+  (including calls split across messages) that expands to individual calls
+  and their input/output, and a collapsed Thinking section for reasoning —
+  with no tabs, sidebar, or status footer.
+  It opens at the newest turn; **Load
+  older…** pages back through earlier history without refetching what is
+  already shown. It checks for new messages every four seconds, follows the
+  end while the reader is there, and preserves the scroll position when they
+  have scrolled back. A back control plus an **Open in OpenCode ↗** link in
+  the transcript header return to the detail or hand off to the full UI.
+  Tapping another row or status block while a transcript is open reloads
+  the pane with that session's conversation. Transcript pages are fetched
+  through the dashboard's own authenticated proxy, rendered as untrusted
+  input, and never written to the dashboard database. Selecting a pending
+  question instead shows its
   details and answer controls in the left card, with long question text
   wrapping the same way. Previous/next arrows page through the
   form's individual questions; choosing a single-choice answer moves forward
@@ -85,7 +103,9 @@ A local, dependency-free dashboard that shows, in one page:
   next pending question in session-list order appears automatically.
   While a question is open, the left card expands to two-thirds of the
   compact layout and the **System** card is hidden; closing or completing the
-  question restores the three-card layout. The middle **System** card
+  question restores the three-card layout — or the open transcript, which a
+  pending question merely covers, at the same scroll position. The middle
+  **System** card
   compresses Hardware, Today's usage, and llama.cpp (in that order) into
   summary lines, and omits llama.cpp entirely while it is unreachable. The
   right-hand session list scrolls independently inside its card.
@@ -375,8 +395,8 @@ against the stored hash server-side).
   password hash is persisted. The header's lock button shows the time left
   and ends the session on click.
 - **What the gate covers.** Every API endpoint (`/api/summary`, history,
-  costs, the OpenCode project/session-start routes, and the form proxy —
-  including answer replies) and
+  costs, the OpenCode project/session-start routes, the form proxy —
+  including answer replies — and the transcript proxy) and
   `app.js` require a session. Only the page shell, its stylesheet, the
   sign-in script (`auth.js`), icons, and the sign-in endpoints are served
   without one.
@@ -464,7 +484,11 @@ collectors gathered), session-start routes `GET /api/opencode/projects`
 `POST /api/opencode/session` (create an empty session at a listed directory),
 server-side OpenCode form routes:
 `GET /api/opencode/session/{sessionID}/form/{formID}` and
-`POST /api/opencode/session/{sessionID}/form/{formID}/reply`, and read-only
+`POST /api/opencode/session/{sessionID}/form/{formID}/reply`, the read-only
+transcript proxy
+`GET /api/opencode/session/{sessionID}/messages?limit&cursor` (one
+cursor-paginated page of OpenCode message history at a time; content passes
+straight to the browser and is never persisted), and read-only
 views over the persistent history:
 `GET /api/history/sessions?limit&offset&status&agent&model&project&q`,
 `GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`
