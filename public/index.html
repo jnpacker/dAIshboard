@@ -81,6 +81,7 @@
       </div>
     </header>
 
+    <main id="main-view">
     <section class="panel collapsible" id="card-today">
       <div class="card-heading">
         <h2>Today's Usage</h2>
@@ -204,6 +205,45 @@
         </div>
       </section>
     </div>
+    </main>
+
+    <section id="compact-view" aria-label="Compact dashboard view">
+      <div class="compact-grid">
+        <section class="panel compact-panel compact-status-panel">
+          <h2>Status Action</h2>
+          <div class="status-blocks" id="status-blocks" role="group"
+               aria-label="Fifteen most recent sessions by status"></div>
+          <p class="status-legend">
+            <span><span class="legend-dot working"></span>active</span>
+            <span><span class="legend-dot completed"></span>complete</span>
+            <span><span class="legend-dot viewed"></span>done</span>
+            <span><span class="legend-dot question"></span>question</span>
+            <span><span class="legend-dot failed"></span>failed</span>
+          </p>
+          <h3 class="status-detail-heading">Last action</h3>
+          <ul class="sessions" id="status-detail"></ul>
+        </section>
+        <section class="panel compact-panel compact-system-panel">
+          <h2>System</h2>
+          <div class="compact-section">
+            <h3>Hardware</h3>
+            <div class="compact-summary" id="compact-hw"></div>
+          </div>
+          <div class="compact-section">
+            <h3>Today's Usage</h3>
+            <div class="compact-summary" id="compact-today"></div>
+          </div>
+          <div class="compact-section" id="compact-llm-section">
+            <h3>llama.cpp</h3>
+            <div class="compact-summary" id="compact-llm"></div>
+          </div>
+        </section>
+        <section class="panel compact-panel compact-sessions-panel">
+          <h2>Agents &amp; Sessions <span class="count" id="compact-agent-count"></span></h2>
+          <ul class="sessions compact-sessions-list" id="compact-sessions"></ul>
+        </section>
+      </div>
+    </section>
 
     <dialog id="question-dialog" aria-labelledby="question-title">
       <form id="question-form">
@@ -219,6 +259,14 @@
         <p id="question-status" class="question-status" role="status" aria-live="polite"></p>
       </form>
     </dialog>
+
+    <button class="view-toggle" id="view-toggle" type="button" aria-pressed="false"
+            aria-label="Switch to compact dashboard view">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <line class="toggle-line toggle-line-1" x1="4" y1="9" x2="20" y2="9"></line>
+        <line class="toggle-line toggle-line-2" x1="4" y1="15" x2="20" y2="15"></line>
+      </svg>
+    </button>
 
     <footer class="dashboard-footer">
       <div class="theme-controls">

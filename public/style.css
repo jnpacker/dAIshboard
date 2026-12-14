@@ -1588,3 +1588,226 @@ footer {
 
 .session-lock:hover { background: var(--hover); border-color: var(--hover-border); color: var(--text); }
 .session-lock:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ---------- compact view (short, wide touch displays) ---------- */
+
+/* The floating toggle sits at the bottom-right in both views. Its icon
+   mirrors the active view: two horizontal lines while the main view shows,
+   one while the compact view shows. */
+.view-toggle {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--dim);
+  cursor: pointer;
+  box-shadow: 0 2px 12px var(--dialog-shadow);
+}
+
+.view-toggle:hover { background: var(--hover); color: var(--text); border-color: var(--hover-border); }
+.view-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.view-toggle svg { display: block; width: 22px; height: 22px; }
+
+.view-toggle .toggle-line { stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+
+.view-toggle[aria-pressed="true"] .toggle-line-2 { visibility: hidden; }
+.view-toggle[aria-pressed="true"] .toggle-line-1 { transform: translateY(3px); }
+
+#compact-view { display: none; }
+
+body.compact-view #main-view { display: none; }
+body.compact-view #compact-view { display: block; }
+
+/* In compact mode the page becomes a fixed-height strip: a slim header,
+   no footer, and three cards that share the viewport height. */
+body.compact-view { overflow: hidden; }
+
+body.compact-view .wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  max-width: none;
+  padding: 6px 12px;
+}
+
+body.compact-view header {
+  flex: none;
+  margin-bottom: 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+body.compact-view header h1 { display: none; }
+body.compact-view .font-controls { display: none; }
+body.compact-view .dashboard-footer { display: none; }
+
+#compact-view { flex: 1 1 auto; min-height: 0; }
+
+.compact-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 10px;
+  padding: 8px 0;
+  height: 100%;
+}
+
+.compact-grid .panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: 0;
+  overflow: hidden;
+}
+
+.compact-grid .panel h2 { flex: none; }
+
+/* Status Action: fifteen color-coded blocks, a legend, and the last session
+   the user acted on. */
+.status-blocks {
+  display: grid;
+  grid-template-columns: repeat(15, minmax(0, 1fr));
+  gap: 3px;
+  margin: 2px 0 6px;
+  flex: none;
+}
+
+.status-block {
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+/* The block behind the Last action card wears a ring so the pairing reads
+   at a glance on a touch display. */
+.status-block.selected {
+  border-color: var(--text);
+  box-shadow: inset 0 0 0 2px var(--text);
+  opacity: 1;
+}
+
+.status-block:hover { filter: brightness(1.2); }
+.status-block:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.status-block.working { background: var(--green); --pulse: 74, 222, 128; animation: pulse 1.6s ease infinite; }
+.status-block.completed { background: var(--blue); }
+.status-block.viewed { background: var(--aged); }
+.status-block.question { background: var(--amber); --pulse: 251, 191, 36; animation: pulse 1.6s ease infinite; }
+.status-block.failed { background: var(--red); }
+.status-block.idle { background: var(--dim); opacity: 0.45; }
+.status-block.empty { background: transparent; border: 1px dashed var(--border); }
+
+@media (prefers-reduced-motion: reduce) {
+  .status-block { animation: none; }
+}
+
+.status-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 6px;
+  color: var(--dim);
+  font-size: 0.7857rem;
+  flex: none;
+}
+
+.status-legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+.legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--dim);
+}
+
+.legend-dot.working { background: var(--green); }
+.legend-dot.completed { background: var(--blue); }
+.legend-dot.viewed { background: var(--aged); }
+.legend-dot.question { background: var(--amber); }
+.legend-dot.failed { background: var(--red); }
+
+.status-detail-heading {
+  flex: none;
+  margin: 4px 0 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 0.7857rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--dim);
+}
+
+#status-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+}
+
+#status-detail .compact-hint .ntext { color: var(--dim); font-style: italic; }
+
+/* System summary: one compact line per source, llama.cpp last. */
+.compact-system-panel { overflow-y: auto; }
+
+.compact-section { padding: 4px 0 8px; border-bottom: 1px dashed var(--border-soft); }
+.compact-section:last-child { border-bottom: none; }
+.compact-section[hidden] { display: none; }
+
+.compact-section h3 {
+  margin: 0 0 4px;
+  font-size: 0.7857rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--dim);
+}
+
+.compact-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 14px;
+  color: var(--text);
+}
+
+/* Agents & Sessions: the same list, scrollable inside its card. */
+.compact-sessions-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.compact-sessions-list .session-card { padding: 9px 2px; }
+
+/* A pending question paints its card orange in the compact containers. */
+#compact-sessions li.has-question,
+#status-detail li.has-question {
+  border-left: 3px solid var(--amber);
+  padding-left: 6px;
+}
+
+#compact-sessions li.has-question .sdot,
+#status-detail li.has-question .sdot { background: var(--amber); }
+
+#compact-sessions li.has-question .status,
+#status-detail li.has-question .status { color: var(--amber); }
+
+/* Narrow windows: stack the compact cards instead of squashing them. */
+@media (max-width: 980px) {
+  .compact-grid { grid-template-columns: 1fr; height: auto; }
+  body.compact-view { overflow: auto; }
+  body.compact-view .wrap { height: auto; min-height: 100vh; }
+  .compact-sessions-list, #status-detail { max-height: 45vh; }
+}
