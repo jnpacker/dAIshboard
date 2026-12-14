@@ -3314,8 +3314,9 @@ class TestDashboardServer(unittest.TestCase):
         # The main sections are grouped so compact mode can swap them out.
         self.assertIn('id="main-view"', body)
         self.assertIn('id="compact-view"', body)
-        # The compact title line carries the status graph; the left card
-        # exposes selected-session details and question navigation.
+        # The compact header left-aligns the status graph next to the
+        # controls; the left card exposes selected-session details and
+        # question navigation.
         self.assertIn('id="status-blocks"', body)
         self.assertIn('aria-label="Fifteen recent session statuses:', body)
         header_start = body.index("<header>")
@@ -3425,7 +3426,20 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".status-block.failed { background: var(--red);", css)
         self.assertIn(".status-block.empty { background: transparent;", css)
         self.assertIn(".status-blocks {\n  display: none;", css)
-        self.assertIn("body.compact-view header .status-blocks {\n  display: grid;", css)
+        self.assertIn(
+            "body.compact-view header .status-blocks {\n  display: grid;\n  flex: 0 1 360px;",
+            css,
+        )
+        # The title is visually hidden in compact view but kept for screen
+        # readers; the strip anchors the left edge while the header's
+        # space-between keeps the controls on the right.
+        self.assertIn("body.compact-view header {\n  position: relative;", css)
+        self.assertIn(
+            "body.compact-view header h1 {\n  position: absolute;\n  width: 1px;",
+            css,
+        )
+        self.assertIn("clip-path: inset(50%);", css)
+        self.assertIn("body.compact-view header .header-actions { flex: none;", css)
         # The compact sessions heading keeps the panel underline across the
         # row with the button right-aligned, like the full dashboard.
         self.assertIn(".compact-grid .sessions-panel-heading h2", css)

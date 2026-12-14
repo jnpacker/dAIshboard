@@ -65,38 +65,39 @@ A local, dependency-free dashboard that shows, in one page:
   little monitor that sits under a main one). A floating button at the
   bottom-right toggles between the main dashboard and a three-card strip:
   one horizontal line on the button while the main view shows, two while
-  the compact view shows, and the choice persists across reloads. The left
-  title line carries a color-coded graph of the fifteen most recent session
-  states (green active, blue fresh completion, grey viewed or aged completion,
-  orange pending question, red failure). The left card shows the selected
-  session's details under a "Selected session" heading; tapping a graph
-  square selects its session, opens pending questions inline, and marks
-  completed sessions viewed. Selecting a row in the right-hand **Agents &
-  Sessions** list shows its details in the left card without launching
-  OpenCode, and right-hand rows carry no launch indicator since tapping them
-  only selects. The left card wraps long titles, agent and model names, and
-  metadata to use its width, and it scrolls when the content is taller than
-  the card; tapping the left detail opens that session's conversation as a
-  read-only transcript in the left card (expanding it to two-thirds of the
-  compact layout, with **Agents & Sessions** still on the right and the
-  **System** card hidden) and marks it viewed. The transcript renders in the
-  OpenCode web UI output style — user and assistant turns, Markdown with
-  fenced code blocks, one collapsed **Tool calls** section per assistant turn
-  (including calls split across messages) that expands to individual calls
-  and their input/output, and a collapsed Thinking section for reasoning —
-  with no tabs, sidebar, or status footer. It opens at the newest turn; **Load
-  older…** pages back through earlier history without refetching what is
-  already shown. It checks for new messages every four seconds, follows the
-  end while the reader is there, and preserves the scroll position when they
-  have scrolled back. A back control plus an **Open in OpenCode ↗** link in
-  the transcript header return to the detail or hand off to the full UI.
-  Tapping another row or status block while a transcript is open reloads
-  the pane with that session's conversation. Transcript pages are fetched
-  through the dashboard's own authenticated proxy, rendered as untrusted
-  input, and never written to the dashboard database. Selecting a pending
-  question instead shows its details and answer controls in the left card,
-  with long question text wrapping the same way. Previous/next arrows page
-  through the
+  the compact view shows, and the choice persists across reloads. The
+  compact header hides the dashboard title from sight (it remains for screen
+  readers) and left-aligns a color-coded graph of the fifteen most recent
+  session states (green active, blue fresh completion, grey viewed or aged
+  completion, orange pending question, red failure), keeping the log-off and
+  status controls on the right. The left card shows the selected session's
+  details under a "Selected session" heading; tapping a graph square selects
+  its session, opens pending questions inline, and marks completed sessions
+  viewed. Selecting a row in the right-hand **Agents & Sessions** list shows
+  its details in the left card without launching OpenCode, and right-hand rows
+  carry no launch indicator since tapping them only selects. The left card
+  wraps long titles, agent and model names, and metadata to use its width, and
+  it scrolls when the content is taller than the card; tapping the left detail
+  opens that session's conversation as a read-only transcript in the left card
+  (expanding it to two-thirds of the compact layout, with **Agents & Sessions**
+  still on the right and the **System** card hidden) and marks it viewed. The
+  transcript renders in the OpenCode web UI output style — user and assistant
+  turns, Markdown with fenced code blocks, one collapsed **Tool calls** section
+  per assistant turn (including calls split across messages) that expands to
+  individual calls and their input/output, and a collapsed Thinking section
+  for reasoning — with no tabs, sidebar, or status footer. It opens at the
+  newest turn; **Load older…** pages back through earlier history without
+  refetching what is already shown. It checks for new messages every four
+  seconds, follows the end while the reader is there, and preserves the scroll
+  position when they have scrolled back. A back control plus an **Open in
+  OpenCode ↗** link in the transcript header return to the detail or hand off
+  to the full UI. Tapping another row or status block while a transcript is
+  open reloads the pane with that session's conversation. Transcript pages are
+  fetched through the dashboard's own authenticated proxy, rendered as
+  untrusted input, and never written to the dashboard database. Selecting a
+  pending question instead shows its details and answer controls in the left
+  card, with long question text wrapping the same way. Previous/next arrows
+  page through the
   form's individual questions; choosing a single-choice answer moves forward
   automatically, and choosing an answer on the final page submits the form.
   Multi-select and typed answers keep an explicit next/submit action so a

@@ -1798,6 +1798,7 @@ body.compact-view .wrap {
 }
 
 body.compact-view header {
+  position: relative;
   flex-wrap: nowrap;
   flex: none;
   gap: 8px;
@@ -1806,21 +1807,28 @@ body.compact-view header {
   border-bottom: 1px solid var(--border-soft);
 }
 
+/* The title leaves the compact strip but stays for screen readers. */
 body.compact-view header h1 {
-  display: block;
-  flex: none;
-  font-size: 0.85rem;
-  letter-spacing: 0.02em;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 body.compact-view .font-controls { display: none; }
 body.compact-view .dashboard-footer { display: none; }
 
+/* The status graph anchors the left edge; the header's space-between
+   pushes the controls to the right edge. */
 body.compact-view header .status-blocks {
   display: grid;
-  flex: 1 1 180px;
-  max-width: 300px;
-  margin: 0 auto;
+  flex: 0 1 360px;
+  min-width: 0;
+  margin: 0;
 }
 
 body.compact-view header .status-block { height: 22px; }
@@ -1848,7 +1856,7 @@ body.compact-view header .pills { gap: 5px; }
 
 .compact-grid .panel h2 { flex: none; }
 
-/* Fifteen color-coded session blocks sit alongside the title in compact mode. */
+/* Fifteen color-coded session blocks anchor the left of the compact header. */
 .status-blocks {
   display: none;
   grid-template-columns: repeat(15, minmax(0, 1fr));
