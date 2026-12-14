@@ -213,10 +213,6 @@
     <section id="compact-view" aria-label="Compact dashboard view">
       <div class="compact-grid">
         <section class="panel compact-panel compact-status-panel" aria-label="Session status and details">
-          <div class="compact-status-heading">
-            <div class="status-blocks" id="status-blocks" role="group"
-                 aria-label="Fifteen most recent sessions by status"></div>
-          </div>
           <div class="status-detail-heading-row">
             <h3 class="status-detail-heading" id="status-detail-heading">Selected session</h3>
             <div class="compact-question-navigation" id="compact-question-navigation" hidden>
@@ -248,7 +244,10 @@
           </div>
         </section>
         <section class="panel compact-panel compact-sessions-panel">
-          <h2>Agents &amp; Sessions <span class="count" id="compact-agent-count"></span></h2>
+          <div class="sessions-panel-heading">
+            <h2>Agents &amp; Sessions <span class="count" id="compact-agent-count"></span></h2>
+            <button class="new-session-button" id="compact-new-session-button" type="button">+ New session</button>
+          </div>
           <ul class="sessions compact-sessions-list" id="compact-sessions"></ul>
         </section>
       </div>
