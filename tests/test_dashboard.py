@@ -3122,16 +3122,23 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".status-block.question { background: var(--amber);", css)
         self.assertIn(".status-block.failed { background: var(--red);", css)
         self.assertIn(".status-block.empty { background: transparent;", css)
-        # The selected block carries a ring and the session detail stays
-        # single-line while active questions get a wider pane.
+        # The selected block carries a ring, the left detail wraps its text
+        # instead of truncating, and right-hand rows show no launch hint.
         self.assertIn(".status-block.selected {", css)
         self.assertIn("box-shadow: inset 0 0 0 2px var(--text);", css)
+        self.assertIn("#compact-session-detail .line1 {\n  flex-wrap: wrap;", css)
+        self.assertIn("#compact-session-detail .agent,", css)
+        self.assertIn("#compact-session-detail .title,", css)
+        self.assertIn("white-space: normal;\n  overflow: visible;", css)
+        self.assertIn("overflow-wrap: anywhere;", css)
+        self.assertNotIn("#compact-session-detail .line1 {\n  min-width: 0;", css)
+        self.assertNotIn("#compact-session-detail .session-title-line,", css)
+        self.assertIn("#compact-sessions .session-open-hint { display: none; }", css)
         # Session cards with pending questions read orange in compact containers.
         self.assertIn("#compact-sessions li.has-question", css)
         # The lists scroll inside their cards, and the toggle mirrors its state.
         self.assertIn(".compact-sessions-list", css)
         self.assertIn(".compact-detail {", css)
-        self.assertIn("white-space: nowrap;", css)
         self.assertIn("body.compact-question-active .compact-grid", css)
         self.assertIn("grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);", css)
         self.assertIn("body.compact-question-active .compact-system-panel { display: none; }", css)

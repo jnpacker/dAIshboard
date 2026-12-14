@@ -1968,26 +1968,31 @@ body.compact-view .compact-status-bar .status-blocks { margin: 0; }
 .compact-session-detail.has-question .sdot { background: var(--amber); }
 .compact-session-detail.has-question .status { color: var(--amber); }
 
-/* Keep session metadata to one line in the compact detail pane; titles and
-   metadata truncate instead of pushing the system/list cards out of view. */
+/* The left detail is the compact view's reading surface: titles, agents,
+   models, and metadata wrap to use the card's width instead of truncating,
+   and the pane scrolls when the content is taller than the card. */
 #compact-session-detail .line1 {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  row-gap: 2px;
 }
 
 #compact-session-detail .agent,
-#compact-session-detail .model {
+#compact-session-detail .model,
+#compact-session-detail .title,
+#compact-session-detail .sess-meta {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 
 #compact-session-detail .ago { flex: none; }
-#compact-session-detail .session-title-line,
-#compact-session-detail .sess-meta { white-space: nowrap; }
 #compact-session-detail .session-card { padding: 8px 2px; }
+
+/* Right-hand compact rows only select their session into the left detail;
+   the launch hint stays on the left card, which is what opens OpenCode. */
+#compact-sessions .session-open-hint { display: none; }
 
 #compact-question-host form {
   display: flex;

@@ -71,10 +71,13 @@ A local, dependency-free dashboard that shows, in one page:
   and red for failed sessions; empty slots are dashed. The selection ring
   matches the selected row in the right-hand **Agents & Sessions** list.
   Selecting a row shows its details in the left card without launching
-  OpenCode. Session details stay on one line and truncate to fit; clicking
-  the left detail opens that conversation in the OpenCode web UI and marks
-  it viewed. Selecting a pending question instead shows its details and
-  answer controls in the left card. Previous/next arrows page through the
+  OpenCode, and right-hand rows carry no launch indicator since tapping them
+  only selects. The left card wraps long titles, agent and model names, and
+  metadata to use its width, and it scrolls when the content is taller than
+  the card; clicking the left detail opens that conversation in the OpenCode
+  web UI and marks it viewed. Selecting a pending question instead shows its
+  details and answer controls in the left card, with long question text
+  wrapping the same way. Previous/next arrows page through the
   form's individual questions; choosing a single-choice answer moves forward
   automatically, and choosing an answer on the final page submits the form.
   Multi-select and typed answers keep an explicit next/submit action so a
