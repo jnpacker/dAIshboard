@@ -3121,12 +3121,21 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".sessions li.has-question .sdot,", css)
         self.assertIn(".sessions li.has-question .status,", css)
         self.assertIn(".compact-session-detail.has-question .sdot", css)
+        # The left detail wraps its text instead of truncating, and
+        # right-hand rows show no launch hint.
+        self.assertIn("#compact-session-detail .line1 {\n  flex-wrap: wrap;", css)
+        self.assertIn("#compact-session-detail .agent,", css)
+        self.assertIn("#compact-session-detail .title,", css)
+        self.assertIn("white-space: normal;\n  overflow: visible;", css)
+        self.assertIn("overflow-wrap: anywhere;", css)
+        self.assertNotIn("#compact-session-detail .line1 {\n  min-width: 0;", css)
+        self.assertNotIn("#compact-session-detail .session-title-line,", css)
+        self.assertIn("#compact-sessions .session-open-hint { display: none; }", css)
         # Session cards with pending questions keep their orange row tint.
         self.assertIn("#compact-sessions li.has-question", css)
         # The lists scroll inside their cards, and the toggle mirrors its state.
         self.assertIn(".compact-sessions-list", css)
         self.assertIn(".compact-detail {", css)
-        self.assertIn("white-space: nowrap;", css)
         self.assertIn("body.compact-question-active .compact-grid", css)
         self.assertIn("grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);", css)
         self.assertIn("body.compact-question-active .compact-system-panel { display: none; }", css)
