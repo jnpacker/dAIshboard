@@ -57,8 +57,10 @@ let historySearchTimer = null;
 let compactView = false; // true while the compact touch-display view shows
 let compactSessionRows = []; // merged rows currently listed, newest first
 let pendingQuestionBySession = new Map(); // session id -> pending question note
+let pendingQuestionNotes = []; // pending forms available to the compact question pager
 let lastActioned = null; // { id, row } — session the user last acted on
 let lastTodayData = null; // { today, month } for the compact usage line
+let questionSettleTimer = null;
 
 /* ---------- helpers ---------- */
 
@@ -410,15 +412,12 @@ function renderLlama(llm) {
 /* ---------- compact view (short, wide touch displays) ---------- */
 
 /* The compact view is a three-card strip for a secondary touch display:
- * a Status Action card (fifteen session status blocks plus the last session
- * the user acted on), a system summary (Hardware, Today's Usage, then
- * llama.cpp, which is omitted entirely while unreachable), and the same
- * Agents & Sessions list rendered above. Blocks and cards stay actionable:
- * a pending question presents the answer dialog, anything else opens the
- * session in the OpenCode web UI. */
+ * session status blocks and the currently selected detail/question, a system
+ * summary, and the same Agents & Sessions list rendered above. */
 
 function updatePendingQuestionMap(notes) {
   pendingQuestionBySession = new Map();
+  const uniqueQuestions = new Map();
   for (const note of notes || []) {
     if (
       note.kind !== "question"
@@ -426,10 +425,14 @@ function updatePendingQuestionMap(notes) {
       || !note.session_id
       || !note.form_id
     ) continue;
+    const key = `${note.session_id}\u0000${note.form_id}`;
+    if (!uniqueQuestions.has(key)) uniqueQuestions.set(key, note);
     if (!pendingQuestionBySession.has(note.session_id)) {
       pendingQuestionBySession.set(note.session_id, note);
     }
   }
+  pendingQuestionNotes = [...uniqueQuestions.values()];
+  updateCompactQuestionNavigation();
 }
 
 function statusBlockClass(row) {
@@ -444,10 +447,15 @@ function statusBlockClass(row) {
 
 function statusBlocksHtml(rows) {
   const blocks = rows.slice(0, STATUS_BLOCK_COUNT).map((row) => {
-    const status = row.deleted ? "deleted" : row.status || "idle";
-    const label = `${row.title || "(untitled)"} · ${status}${row.agent ? ` · ${row.agent}` : ""}`;
-    // The block behind the Last action card wears a ring so the pairing
-    // reads at a glance on a touch display.
+    let status = "IDLE";
+    if (pendingQuestionBySession.has(row.id)) status = "QUESTION";
+    else if (row.deleted) status = "DELETED";
+    else if (row.status === "working") status = "ACTIVE";
+    else if (row.status === "failed") status = "FAILED";
+    else if (row.status === "completed") {
+      status = isAgedCompleted(row) ? "DONE" : "COMPLETE";
+    }
+    const label = `${status} - ${row.title || "(untitled)"}`;
     const selected = lastActioned && lastActioned.id === row.id ? " selected" : "";
     return (
       `<button type="button" class="status-block ${statusBlockClass(row)}${selected}"` +
@@ -471,26 +479,99 @@ function findSessionRow(sessionId) {
   return null;
 }
 
+function compactQuestionEntries() {
+  const sessionOrder = new Map(
+    compactSessionRows.map((row, index) => [row.id, index])
+  );
+  return pendingQuestionNotes
+    .filter((note) => sessionOrder.has(note.session_id))
+    .slice()
+    .sort((a, b) => {
+      const rowOrder = sessionOrder.get(a.session_id) - sessionOrder.get(b.session_id);
+      if (rowOrder) return rowOrder;
+      return (a.ts || 0) - (b.ts || 0);
+    });
+}
+
+function updateCompactQuestionNavigation() {
+  const navigation = $("compact-question-navigation");
+  if (!navigation) return;
+  const groups = [...$("question-fields").querySelectorAll(".question-field:not([hidden])")];
+  const currentIndex = activeQuestion && groups.length
+    ? Math.min(activeQuestion.currentFieldIndex || 0, groups.length - 1)
+    : -1;
+  const available = Boolean(
+    activeQuestion && activeQuestion.inline && !activeQuestion.settled && groups.length > 1
+  );
+  navigation.hidden = !available;
+  $("compact-question-position").textContent = currentIndex >= 0
+    ? `${currentIndex + 1} / ${groups.length}`
+    : "";
+  $("compact-question-prev").disabled = Boolean(
+    !activeQuestion || activeQuestion.submitting || currentIndex <= 0
+  );
+  $("compact-question-next").disabled = Boolean(
+    !activeQuestion || activeQuestion.submitting || currentIndex < 0 || currentIndex >= groups.length - 1
+  );
+}
+
+function navigateCompactQuestion(direction) {
+  if (!activeQuestion || !activeQuestion.inline || activeQuestion.submitting) return;
+  const groups = [...$("question-fields").querySelectorAll(".question-field:not([hidden])")];
+  const nextIndex = (activeQuestion.currentFieldIndex || 0) + direction;
+  if (nextIndex < 0 || nextIndex >= groups.length) return;
+  activeQuestion.currentFieldIndex = nextIndex;
+  renderQuestionPage();
+  const firstControl = groups[nextIndex].querySelector(".answer-card, input");
+  if (firstControl) firstControl.focus();
+}
+
+function setQuestionPresentation(inline) {
+  const form = $("question-form");
+  const dialog = $("question-dialog");
+  const host = $("compact-question-host");
+  if (inline) {
+    host.appendChild(form);
+    host.hidden = false;
+    if (dialog.open) dialog.close();
+    document.body.classList.add("compact-question-active");
+  } else {
+    dialog.appendChild(form);
+    host.hidden = true;
+    document.body.classList.remove("compact-question-active");
+  }
+  renderQuestionPage();
+}
+
 function statusDetailHtml() {
   if (!lastActioned) {
     return (
-      `<li class="idle compact-hint"><div class="ntext" style="margin-left:16px">` +
-      `Tap a status block or a session card to act on it.</div></li>`
+      `<div class="compact-hint">Select a session from Agents &amp; Sessions.</div>`
     );
   }
   const row = findSessionRow(lastActioned.id) || lastActioned.row;
   if (!row) {
     return (
-      `<li class="idle compact-hint"><div class="ntext" style="margin-left:16px">` +
-      `Waiting for this session to appear…</div></li>`
+      `<div class="compact-hint">Waiting for this session to appear…</div>`
     );
   }
-  return sessionCardHtml(row);
+  const status = row.deleted ? "deleted" : row.status || "idle";
+  const aged = isAgedCompleted({ ...row, updated: row.updated_ms || row.updated || 0 });
+  const hasQuestion = pendingQuestionBySession.has(row.id);
+  return (
+    `<div class="compact-session-detail ${status}${aged ? " aged" : ""}${hasQuestion ? " has-question" : ""}">` +
+    `${sessionCardContentHtml(row)}</div>`
+  );
 }
 
 function renderCompactStatus() {
   renderCompactBlocks();
-  $("status-detail").innerHTML = statusDetailHtml();
+  const questionActive = Boolean(activeQuestion && activeQuestion.inline);
+  $("status-detail-heading").textContent = questionActive ? "Pending question" : "Selected session";
+  $("compact-session-detail").hidden = questionActive;
+  if (!questionActive) $("compact-session-detail").innerHTML = statusDetailHtml();
+  $("compact-question-host").hidden = !questionActive;
+  updateCompactQuestionNavigation();
 }
 
 function renderCompactBlocks() {
@@ -508,9 +589,8 @@ function renderCompactSystem(hw, llm) {
   if (connected) $("compact-llm").innerHTML = llamaSummaryHtml(llm);
 }
 
-/* The Status Action card always shows the session the user last acted on —
- * a block tap, a card tap, or an answered question — and remembers it
- * across reloads. */
+/* The left card shows the session selected from the right-hand list and
+ * remembers that selection across reloads. */
 function loadLastActioned() {
   try {
     const saved = JSON.parse(window.localStorage.getItem(LAST_ACTIONED_PREFERENCE_KEY));
@@ -528,6 +608,16 @@ function saveLastActioned() {
   }
 }
 
+function renderCompactSessionSelection() {
+  for (const item of $("compact-sessions").querySelectorAll("li")) {
+    const card = item.querySelector(".session-card[data-session-id]");
+    item.classList.toggle(
+      "selected",
+      Boolean(card && lastActioned && card.dataset.sessionId === lastActioned.id)
+    );
+  }
+}
+
 function selectLastActioned(sessionId) {
   if (!sessionId) return;
   const row = findSessionRow(sessionId);
@@ -537,13 +627,12 @@ function selectLastActioned(sessionId) {
     lastActioned = { id: sessionId };
   }
   saveLastActioned();
+  renderCompactSessionSelection();
   renderCompactStatus();
 }
 
-/* Acting on a session — answering its question or launching its web UI —
- * hands the Status Action card to the next block that needs attention:
- * pending questions first, then unviewed completions, then already-viewed
- * ones, oldest first within each group. */
+/* Retained for actions originating outside compact selection, such as the
+ * full dashboard's session links and completion notifications. */
 function advanceLastActioned(fromSessionId) {
   if (!fromSessionId) return;
   const candidates = compactSessionRows
@@ -576,48 +665,52 @@ function advanceLastActioned(fromSessionId) {
   // Nothing else to act on: keep the current selection.
 }
 
-/* A session card tap in a compact container acts at once: pending
- * questions present the answer dialog instead of the web UI, and
- * everything else opens the session (the link's default) as viewed —
- * then the card moves on to the next session that needs attention. */
-function handleCompactCardClick(event) {
+/* The right-hand list only selects. Pending questions switch the left pane
+ * into its inline answer view; other sessions show their detail there. */
+function handleCompactSessionSelectClick(event) {
   const card = event.target.closest(".session-card[data-session-id]");
   if (!card) return;
+  event.preventDefault();
   const sessionId = card.dataset.sessionId;
-  selectLastActioned(sessionId);
   const note = pendingQuestionBySession.get(sessionId);
   if (note) {
-    event.preventDefault();
-    openQuestion(note.session_id, note.form_id);
+    openQuestion(note.session_id, note.form_id, true);
     return;
   }
-  markSessionViewed(sessionId);
-  advanceLastActioned(sessionId);
+  if (document.body.classList.contains("compact-question-active")) closeQuestion();
+  selectLastActioned(sessionId);
 }
 
-/* A block tap selects the session (shown as the Last action card); a
- * pending question also presents its prompt immediately. Clicking a
- * completed block marks it viewed, so the block greys at once. */
+/* A block selects its matching list entry without launching OpenCode. */
 function handleStatusBlockClick(event) {
   const block = event.target.closest(".status-block[data-session-id]");
   if (!block) return;
   const sessionId = block.dataset.sessionId;
-  selectLastActioned(sessionId);
   const note = pendingQuestionBySession.get(sessionId);
   if (note) {
-    openQuestion(note.session_id, note.form_id);
+    openQuestion(note.session_id, note.form_id, true);
     return;
   }
+  if (document.body.classList.contains("compact-question-active")) closeQuestion();
+  selectLastActioned(sessionId);
   const row = findSessionRow(sessionId);
   if (row && !row.deleted && row.status === "completed") {
     markSessionViewed(sessionId);
   }
 }
 
+function handleCompactDetailClick(event) {
+  const card = event.target.closest(".compact-session-detail .session-card[data-session-id]");
+  if (!card) return;
+  // Opening the selected detail is the compact view's explicit OpenCode
+  // action; keep the selection in place rather than replacing the detail.
+  markSessionViewed(card.dataset.sessionId);
+}
+
 /* One session card, shared by the merged panel. Stored history rows carry
  * created_ms/updated_ms/viewed_ms; live rows carry updated/viewed_ms. The
  * live overlay refreshes status, tokens, and cost in place. */
-function sessionCardHtml(s) {
+function sessionCardContentHtml(s) {
   const status = s.deleted ? "deleted" : (s.status || "idle");
   const updatedTs = s.updated_ms || s.updated || 0;
   const dir = (s.directory || "").split("/").filter(Boolean).pop() || "";
@@ -640,13 +733,24 @@ function sessionCardHtml(s) {
       <div class="session-title-line">
         <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
         ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
-      </div>
+  </div>
       <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
   const card = s.open_url
-    ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(s.title)} in OpenCode">${content}</a>`
+    ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Session: ${esc(s.title)}">${content}</a>`
     : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
+  return card;
+}
+
+function sessionCardHtml(s) {
+  const status = s.deleted ? "deleted" : (s.status || "idle");
+  const updatedTs = s.updated_ms || s.updated || 0;
+  const aged = isAgedCompleted({ ...s, updated: updatedTs });
   const hasQuestion = pendingQuestionBySession.has(s.id);
-  return `<li class="${status}${aged ? " aged" : ""}${hasQuestion ? " has-question" : ""}">${card}</li>`;
+  const selected = lastActioned && lastActioned.id === s.id ? " selected" : "";
+  return (
+    `<li class="${status}${aged ? " aged" : ""}${hasQuestion ? " has-question" : ""}${selected}">` +
+    `${sessionCardContentHtml(s)}</li>`
+  );
 }
 
 /* The main Agents & Sessions table pages through stored history, newest
@@ -1133,7 +1237,7 @@ function isTypingTarget(target) {
 }
 
 function notificationShortcutShouldFire(event) {
-  if ($("question-dialog").open) return false; // never steal keys mid-answer
+  if ($("question-dialog").open || activeQuestion) return false; // never steal keys mid-answer
   if (event.ctrlKey || event.altKey || event.metaKey) return false;
   if (event.repeat || event.isComposing) return false;
   if (typeof event.key !== "string" || event.key.toLowerCase() !== "n") return false;
@@ -1161,7 +1265,12 @@ function syncActiveQuestionStatus(notes) {
   );
   if (!note || !["answered", "cancelled", "closed"].includes(note.form_status)) return;
   const status = note.form_status;
-  activeQuestion = null;
+  const inline = Boolean(activeQuestion.inline);
+  if (inline) {
+    activeQuestion.settled = true;
+  } else {
+    activeQuestion = null;
+  }
   $("question-submit").disabled = true;
   $("question-title").textContent =
     status === "cancelled" ? "Question cancelled"
@@ -1177,6 +1286,11 @@ function syncActiveQuestionStatus(notes) {
   $("question-fields").querySelectorAll("input, button").forEach((element) => {
     element.disabled = true;
   });
+  updateCompactQuestionNavigation();
+  if (inline) {
+    window.clearTimeout(questionSettleTimer);
+    questionSettleTimer = window.setTimeout(closeQuestion, 1400);
+  }
 }
 
 function appendQuestionField(container, field, index) {
@@ -1365,6 +1479,24 @@ function chooseSingleCard(card) {
     setQuestionStatus("");
     return;
   }
+  if (activeQuestion && activeQuestion.inline) {
+    const pages = [...$("question-fields").querySelectorAll(".question-field:not([hidden])")];
+    const currentIndex = pages.indexOf(group);
+    if (currentIndex >= 0 && currentIndex < pages.length - 1) {
+      activeQuestion.currentFieldIndex = currentIndex + 1;
+      renderQuestionPage();
+      const firstControl = pages[currentIndex + 1].querySelector(".answer-card, input");
+      if (firstControl) firstControl.focus();
+      setQuestionStatus("");
+      return;
+    }
+    if (questionFormComplete()) {
+      submitCurrentQuestion();
+      return;
+    }
+    setQuestionStatus("Complete or correct the highlighted answers before submitting.");
+    return;
+  }
   const complete = questionFormComplete();
   if (!questionNeedsSubmitCard() && complete) {
     submitCurrentQuestion();
@@ -1425,6 +1557,10 @@ function currentQuestionAnswers() {
 }
 
 function questionFormComplete() {
+  return firstIncompleteQuestionIndex() < 0;
+}
+
+function firstIncompleteQuestionIndex() {
   const fields = activeQuestion && activeQuestion.fields ? activeQuestion.fields : [];
   const groups = $("question-fields").querySelectorAll(".question-field");
   for (const [index, field] of fields.entries()) {
@@ -1433,23 +1569,23 @@ function questionFormComplete() {
     if (field.type === "multiselect") {
       const minimum = field.minItems != null ? field.minItems : (field.required ? 1 : 0);
       const selected = group.querySelectorAll('.answer-card[aria-pressed="true"]').length;
-      if (selected < minimum) return false;
+      if (selected < minimum) return index;
       continue;
     }
     const cards = group.querySelector(".answer-cards");
     if (cards) {
       const value = cards.dataset.value || "";
-      if (field.required && value === "") return false;
+      if (field.required && value === "") return index;
       if (value === "__custom__") {
         const custom = group.querySelector(".custom-option");
-        if (!custom || !custom.value.trim()) return false;
+        if (!custom || !custom.value.trim()) return index;
       }
       continue;
     }
     const input = group.querySelector("input[data-field-key]");
-    if (input && field.required && !input.checkValidity()) return false;
+    if (input && !input.checkValidity()) return index;
   }
-  return true;
+  return -1;
 }
 
 function questionNeedsSubmitCard() {
@@ -1461,6 +1597,43 @@ function questionNeedsSubmitCard() {
     if (group.querySelector('.answer-cards[data-field-type="multiselect"]')) return true;
     return [...group.querySelectorAll("input")].some((input) => !input.hidden);
   });
+}
+
+function renderQuestionPage() {
+  if (!activeQuestion || !activeQuestion.inline) {
+    $("question-fields").querySelectorAll(".question-field").forEach((group) => {
+      group.classList.remove("question-page-inactive");
+    });
+    $("question-submit").hidden = !activeQuestion || !questionNeedsSubmitCard();
+    updateCompactQuestionNavigation();
+    return;
+  }
+
+  const allGroups = [...$("question-fields").querySelectorAll(".question-field")];
+  const visibleGroups = allGroups.filter((group) => !group.hidden);
+  if (visibleGroups.length) {
+    activeQuestion.currentFieldIndex = Math.min(
+      activeQuestion.currentFieldIndex || 0,
+      visibleGroups.length - 1
+    );
+  } else {
+    activeQuestion.currentFieldIndex = 0;
+  }
+  const currentGroup = visibleGroups[activeQuestion.currentFieldIndex];
+  allGroups.forEach((group) => {
+    group.classList.toggle(
+      "question-page-inactive",
+      !group.hidden && group !== currentGroup
+    );
+  });
+  const onLastPage = visibleGroups.length <= 1
+    || activeQuestion.currentFieldIndex >= visibleGroups.length - 1;
+  const hasExternalStep = visibleGroups.some(
+    (group) => group.__fieldSpec && group.__fieldSpec.type === "external"
+  );
+  $("question-submit").hidden =
+    !(questionNeedsSubmitCard() || hasExternalStep) || !onLastPage;
+  updateCompactQuestionNavigation();
 }
 
 function updateQuestionVisibility() {
@@ -1504,21 +1677,28 @@ function updateQuestionVisibility() {
     "has-multiple",
     container.querySelectorAll(".question-field:not([hidden])").length > 1
   );
-  $("question-submit").hidden = !activeQuestion || !questionNeedsSubmitCard();
+  renderQuestionPage();
 }
 
-async function openQuestion(sessionId, formId) {
+async function openQuestion(sessionId, formId, inlineMode = compactView) {
+  const inline = Boolean(inlineMode);
+  if (questionSettleTimer) {
+    window.clearTimeout(questionSettleTimer);
+    questionSettleTimer = null;
+  }
   const dialog = $("question-dialog");
   const request = ++questionRequest;
-  activeQuestion = { sessionId, formId };
+  activeQuestion = { sessionId, formId, inline };
   selectLastActioned(sessionId);
+  setQuestionPresentation(inline);
   $("question-title").textContent = "Loading OpenCode question…";
   $("question-description").textContent = "";
   $("question-fields").replaceChildren();
+  updateCompactQuestionNavigation();
   $("question-submit").hidden = true;
   $("question-submit").disabled = true;
   setQuestionStatus("Loading question…");
-  if (!dialog.open) dialog.showModal();
+  if (!inline && !dialog.open) dialog.showModal();
 
   try {
     const response = await fetch(questionEndpoint(sessionId, formId), { cache: "no-store" });
@@ -1533,7 +1713,7 @@ async function openQuestion(sessionId, formId) {
         ? form.state.status
         : "";
     if (settledStatus) {
-      // OpenCode still serves settled forms; the dashboard only links pending ones.
+      // OpenCode can still serve settled forms; show the final state briefly.
       $("question-title").textContent =
         settledStatus === "cancelled" ? "Question cancelled"
           : settledStatus === "answered" ? "Question answered"
@@ -1547,6 +1727,11 @@ async function openQuestion(sessionId, formId) {
         true
       );
       $("question-submit").disabled = true;
+      if (inline) {
+        activeQuestion.settled = true;
+        updateCompactQuestionNavigation();
+        questionSettleTimer = window.setTimeout(closeQuestion, 1400);
+      }
       return;
     }
     if (!form || !Array.isArray(form.fields) || !form.fields.length) {
@@ -1579,10 +1764,26 @@ function setQuestionInteractive(disabled) {
 
 async function submitCurrentQuestion() {
   if (!activeQuestion) return;
+  const submittedQuestion = activeQuestion;
   const form = $("question-form");
+  const incompleteIndex = firstIncompleteQuestionIndex();
+  if (submittedQuestion.inline && incompleteIndex >= 0) {
+    const visibleGroups = [
+      ...$("question-fields").querySelectorAll(".question-field:not([hidden])"),
+    ];
+    submittedQuestion.currentFieldIndex = visibleGroups.findIndex(
+      (group) => group === $("question-fields").querySelectorAll(".question-field")[incompleteIndex]
+    );
+    renderQuestionPage();
+    const currentGroup = visibleGroups[submittedQuestion.currentFieldIndex];
+    const control = currentGroup ? currentGroup.querySelector(".answer-card, input") : null;
+    if (control) control.focus();
+    setQuestionStatus("Complete or correct the highlighted answers before submitting.", true);
+    return;
+  }
   if (!form.reportValidity()) return;
 
-  for (const field of activeQuestion.fields || []) {
+  for (const field of submittedQuestion.fields || []) {
     if (field.type !== "multiselect" || field.hidden) continue;
     const group = [...$("question-fields").querySelectorAll(".question-field")]
       .find((item) => item.dataset.fieldKey === field.key);
@@ -1601,33 +1802,65 @@ async function submitCurrentQuestion() {
 
   const answer = currentQuestionAnswers();
 
+  submittedQuestion.submitting = true;
+  updateCompactQuestionNavigation();
   setQuestionInteractive(true);
   setQuestionStatus("Submitting answer…");
   try {
-    const response = await fetch(`${questionEndpoint(activeQuestion.sessionId, activeQuestion.formId)}/reply`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ answer }),
-    });
+    const response = await fetch(
+      `${questionEndpoint(submittedQuestion.sessionId, submittedQuestion.formId)}/reply`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answer }),
+      }
+    );
     const payload = await response.json();
+    if (activeQuestion !== submittedQuestion) return;
     if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(payload.error || "OpenCode could not accept this answer.");
+    const answeredId = submittedQuestion.sessionId;
+    const wasInline = Boolean(submittedQuestion.inline);
+    const entries = wasInline ? compactQuestionEntries() : [];
+    const currentIndex = wasInline
+      ? entries.findIndex((note) =>
+        note.session_id === submittedQuestion.sessionId && note.form_id === submittedQuestion.formId
+      )
+      : -1;
+    const nextQuestion = currentIndex >= 0
+      ? entries[currentIndex + 1]
+      : entries.find((note) =>
+        note.session_id !== submittedQuestion.sessionId || note.form_id !== submittedQuestion.formId
+      );
+    markSessionViewed(answeredId);
+    if (wasInline && nextQuestion) {
+      openQuestion(nextQuestion.session_id, nextQuestion.form_id);
+      return;
+    }
+
     setQuestionStatus("Answer submitted. OpenCode confirmed the reply.");
     $("question-title").textContent = "Question answered";
+    $("question-description").textContent = "";
     $("question-fields").replaceChildren();
     $("question-submit").hidden = true;
-    // An answered question counts as handled: the block greys and the
-    // Status Action card moves to the next session that needs attention.
-    const answeredId = activeQuestion.sessionId;
-    markSessionViewed(answeredId);
-    advanceLastActioned(answeredId);
-    activeQuestion = null;
-    window.setTimeout(() => {
-      if ($("question-dialog").open) $("question-dialog").close();
-    }, 900);
+    if (wasInline) {
+      activeQuestion = null;
+      updateCompactQuestionNavigation();
+      window.clearTimeout(questionSettleTimer);
+      questionSettleTimer = window.setTimeout(closeQuestion, 900);
+    } else {
+      advanceLastActioned(answeredId);
+      activeQuestion = null;
+      window.setTimeout(() => {
+        if ($("question-dialog").open) closeQuestion();
+      }, 900);
+    }
   } catch (error) {
+    if (activeQuestion !== submittedQuestion) return;
+    submittedQuestion.submitting = false;
     setQuestionStatus(error.message || "Could not submit this answer.", true);
     $("question-submit").disabled = false;
+    updateCompactQuestionNavigation();
     updateQuestionVisibility();
   }
 }
@@ -1639,9 +1872,13 @@ async function submitQuestion(event) {
 
 function closeQuestion() {
   questionRequest += 1;
+  window.clearTimeout(questionSettleTimer);
+  questionSettleTimer = null;
   activeQuestion = null;
   $("question-submit").hidden = true;
-  $("question-dialog").close();
+  setQuestionPresentation(false);
+  if ($("question-dialog").open) $("question-dialog").close();
+  renderCompactStatus();
 }
 
 function processAttentionAlerts(notes) {
@@ -2608,6 +2845,13 @@ function updateClock() {
 function applyViewMode(compact) {
   compactView = Boolean(compact);
   document.body.classList.toggle("compact-view", compactView);
+  if (activeQuestion) {
+    activeQuestion.inline = compactView;
+    setQuestionPresentation(compactView);
+    if (!compactView && !$("question-dialog").open) $("question-dialog").showModal();
+  } else if (!compactView && document.body.classList.contains("compact-question-active")) {
+    closeQuestion();
+  }
   const button = $("view-toggle");
   const label = compactView ? "Switch to full dashboard view" : "Switch to compact dashboard view";
   button.setAttribute("aria-pressed", String(compactView));
@@ -2697,9 +2941,11 @@ initializeSavedAlerts();
 initializeCollapsibleCards();
 initializeViewToggle();
 loadLastActioned();
-$("compact-sessions").addEventListener("click", handleCompactCardClick);
-$("status-detail").addEventListener("click", handleCompactCardClick);
+$("compact-sessions").addEventListener("click", handleCompactSessionSelectClick);
+$("compact-session-detail").addEventListener("click", handleCompactDetailClick);
 $("status-blocks").addEventListener("click", handleStatusBlockClick);
+$("compact-question-prev").addEventListener("click", () => navigateCompactQuestion(-1));
+$("compact-question-next").addEventListener("click", () => navigateCompactQuestion(1));
 initializeNewSession();
 $("sessions").addEventListener("click", (event) => {
   const card = event.target.closest(".session-card[data-session-id]");
@@ -2750,6 +2996,11 @@ $("question-fields").addEventListener("keydown", (event) => {
 $("question-form").addEventListener("submit", submitQuestion);
 $("question-close").addEventListener("click", closeQuestion);
 $("question-dialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeQuestion();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !activeQuestion || !activeQuestion.inline) return;
   event.preventDefault();
   closeQuestion();
 });
