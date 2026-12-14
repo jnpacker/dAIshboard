@@ -2786,7 +2786,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertNotIn("question-choices", body)
         self.assertIn('class="session-card"', body)
         self.assertIn('target="_blank" rel="noopener noreferrer"', body)
-        self.assertIn("Open ${esc(s.title)} in OpenCode", body)
+        self.assertIn('aria-label="Session: ${esc(s.title)}"', body)
         self.assertIn("session-open-hint", body)
         self.assertNotIn("session-open-link", body)
         self.assertIn('class="notification-session-link"', body)
@@ -3008,7 +3008,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("row.viewed_ms = viewedAt;", js)
         self.assertIn("renderCompactBlocks();\n  fetch(sessionViewedEndpoint(sessionId)", js)
         # The desktop completion pop-up opens the session, ages it, and
-        # passes the Status Action card along.
+        # advances the selected session.
         self.assertIn("if (note.session_id) {", js)
         self.assertIn(
             "markSessionViewed(note.session_id);\n        advanceLastActioned(note.session_id);", js
@@ -3037,15 +3037,20 @@ class TestDashboardServer(unittest.TestCase):
         # The main sections are grouped so compact mode can swap them out.
         self.assertIn('id="main-view"', body)
         self.assertIn('id="compact-view"', body)
-        # Status Action card: fifteen blocks, a legend, and the last action.
+        # The status graph replaces the old title/legend row and the detail
+        # pane exposes question navigation inside the left card.
         self.assertIn('id="status-blocks"', body)
         self.assertIn('aria-label="Fifteen most recent sessions by status"', body)
         self.assertIn('id="status-detail"', body)
+        self.assertIn('id="status-detail-heading"', body)
+        self.assertIn('id="compact-session-detail"', body)
+        self.assertIn('id="compact-question-host"', body)
+        self.assertIn('id="compact-question-navigation"', body)
+        self.assertIn('id="compact-question-prev"', body)
+        self.assertIn('id="compact-question-next"', body)
+        self.assertNotIn('class="status-legend"', body)
+        self.assertNotIn("<h2>Status Action</h2>", body)
         self.assertIn('id="compact-agent-count"', body)
-        # The legend names the precedence groups: complete (blue), done (grey).
-        self.assertIn('<span class="legend-dot completed"></span>complete</span>', body)
-        self.assertIn('<span class="legend-dot viewed"></span>done</span>', body)
-        self.assertIn('<span class="legend-dot failed"></span>failed</span>', body)
         # System card: hardware first, llama.cpp last, each its own section.
         self.assertIn('id="compact-hw"', body)
         self.assertIn('id="compact-today"', body)
@@ -3067,12 +3072,21 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('return "question"', js)
         self.assertIn("function updatePendingQuestionMap", js)
         self.assertIn("pendingQuestionBySession", js)
-        # The block behind the Last action card wears a selection ring.
+        # The block follows selected session details and carries status text
+        # in the tooltip instead of relying on a visible legend.
         self.assertIn('lastActioned && lastActioned.id === row.id ? " selected" : ""', js)
         self.assertIn("function handleStatusBlockClick", js)
-        self.assertIn("function handleCompactCardClick", js)
-        self.assertIn("event.preventDefault()", js)
-        self.assertIn("openQuestion(note.session_id, note.form_id)", js)
+        self.assertIn("function handleCompactSessionSelectClick", js)
+        self.assertIn('const label = `${status} - ${row.title || "(untitled)"}`', js)
+        self.assertIn("function compactQuestionEntries", js)
+        self.assertIn("compactSessionRows.map((row, index)", js)
+        self.assertIn("function navigateCompactQuestion", js)
+        self.assertIn("function renderQuestionPage", js)
+        self.assertIn("activeQuestion.currentFieldIndex = currentIndex + 1", js)
+        self.assertIn("const onLastPage = visibleGroups.length <= 1", js)
+        self.assertIn("function setQuestionPresentation", js)
+        self.assertIn("function renderCompactSessionSelection", js)
+        self.assertIn("renderCompactSessionSelection();\n  renderCompactStatus();", js)
         self.assertIn("markSessionViewed(sessionId)", js)
         # The last actioned session is tracked and persisted.
         self.assertIn("LAST_ACTIONED_PREFERENCE_KEY", js)
@@ -3104,22 +3118,59 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".status-block.question { background: var(--amber);", css)
         self.assertIn(".status-block.failed { background: var(--red);", css)
         self.assertIn(".status-block.empty { background: transparent;", css)
-        # The selected block carries a ring, and the failed legend dot exists.
+        # The selected block carries a ring and the session detail stays
+        # single-line while active questions get a wider pane.
         self.assertIn(".status-block.selected {", css)
         self.assertIn("box-shadow: inset 0 0 0 2px var(--text);", css)
-        self.assertIn(".legend-dot.failed { background: var(--red); }", css)
         # Session cards with pending questions read orange in compact containers.
         self.assertIn("#compact-sessions li.has-question", css)
-        self.assertIn("#status-detail li.has-question", css)
         # The lists scroll inside their cards, and the toggle mirrors its state.
         self.assertIn(".compact-sessions-list", css)
-        self.assertIn("#status-detail", css)
+        self.assertIn(".compact-detail {", css)
+        self.assertIn("white-space: nowrap;", css)
+        self.assertIn("body.compact-question-active .compact-grid", css)
+        self.assertIn("grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);", css)
+        self.assertIn("body.compact-question-active .compact-system-panel { display: none; }", css)
+        self.assertIn(".question-field.question-page-inactive { display: none; }", css)
         self.assertIn('.view-toggle[aria-pressed="true"] .toggle-line-2', css)
 
-    def test_status_action_advances_after_answering_or_launching(self):
-        """Acting on a session — answering its question or launching its web
-        UI — greys its block and moves the Last action card to the next
-        relevant one: questions, then complete, then done, oldest first."""
+    def test_compact_session_selection_and_inline_question_flow(self):
+        """The right list selects; left details launch, and compact questions
+        are paged inline with answer-driven forward navigation."""
+        _, js, _ = self.get("/app.js")
+        select = js[
+            js.index("function handleCompactSessionSelectClick") : js.index(
+                "function handleStatusBlockClick"
+            )
+        ]
+        self.assertIn("event.preventDefault();", select)
+        self.assertIn("openQuestion(note.session_id, note.form_id, true)", select)
+        self.assertIn("selectLastActioned(sessionId)", select)
+        self.assertNotIn("markSessionViewed", select)
+
+        detail = js[
+            js.index("function handleCompactDetailClick") : js.index(
+                "function sessionCardContentHtml"
+            )
+        ]
+        self.assertIn("markSessionViewed(card.dataset.sessionId)", detail)
+        self.assertNotIn("event.preventDefault()", detail)
+        self.assertNotIn("advanceLastActioned", detail)
+
+        submit = js[
+            js.index("async function submitCurrentQuestion") : js.index(
+                "async function submitQuestion"
+            )
+        ]
+        self.assertIn("const nextQuestion = currentIndex >= 0", submit)
+        self.assertIn("? entries[currentIndex + 1]", submit)
+        self.assertIn("openQuestion(nextQuestion.session_id, nextQuestion.form_id)", submit)
+        self.assertIn("questionSettleTimer = window.setTimeout(closeQuestion, 900)", submit)
+        self.assertIn("if (activeQuestion !== submittedQuestion) return", submit)
+
+    def test_full_view_actions_advance_selected_session(self):
+        """Full-dashboard session actions advance selection by attention
+        priority: questions, then complete, then done, oldest first."""
         _, js, _ = self.get("/app.js")
         # The advance walks the blocks, skipping the session just acted on.
         self.assertIn("function advanceLastActioned", js)
@@ -3136,13 +3187,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("const byQuestionAge = (a, b) =>", js)
         self.assertIn(".sort(byQuestionAge)", js)
         self.assertIn(".sort(byUpdatedAge)", js)
-        # Answering a question marks the session done and advances the card.
+        # Answering a question in the full-view dialog marks it done and
+        # advances selection.
         self.assertIn("markSessionViewed(answeredId);", js)
         self.assertIn("advanceLastActioned(answeredId);", js)
-        # Every web UI launch advances: compact cards, the main list,
-        # notification links, the latest-note shortcut, and the desktop
-        # completion pop-up.
-        self.assertIn("markSessionViewed(sessionId);\n  advanceLastActioned(sessionId);", js)
+        # Full-view session links, notification links, the latest-note
+        # shortcut, and the desktop completion pop-up advance selection.
+        self.assertIn(
+            "markSessionViewed(card.dataset.sessionId);\n"
+            "  advanceLastActioned(card.dataset.sessionId);",
+            js,
+        )
         self.assertIn("markSessionViewed(card.dataset.sessionId);", js)
         self.assertIn("advanceLastActioned(card.dataset.sessionId);", js)
         self.assertIn("markSessionViewed(viewed.dataset.viewSessionId);", js)
@@ -3207,7 +3262,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("Backend offline — notifications may be stale", js)
         self.assertIn("Connecting to the dashboard backend", js)
         # The key never fires while typing, holding modifiers, mid-IME, or
-        # while the question dialog is open.
+        # while a question dialog or inline answer pane is active.
         self.assertIn("event.ctrlKey || event.altKey || event.metaKey", js)
         self.assertIn("event.repeat || event.isComposing", js)
         self.assertIn('"INPUT" || tag === "TEXTAREA" || tag === "SELECT"', js)

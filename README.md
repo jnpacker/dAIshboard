@@ -63,26 +63,29 @@ A local, dependency-free dashboard that shows, in one page:
   little monitor that sits under a main one). A floating button at the
   bottom-right toggles between the main dashboard and a three-card strip:
   two horizontal lines on the button while the main view shows, one while
-  the compact view shows, and the choice persists across reloads. The
-  left **Status Action** card carries a bar of fifteen blocks — one per
-  most recent session — colored green (active), blue (complete: finished
-  within the last ten minutes and not yet viewed), grey (done: viewed or
-  timed-out completion), orange (waiting on a question; red for failed),
-  with empty slots dashed. The block behind
-  the **Last action** card below wears a ring so the pairing reads at a
-  glance. Tapping a block selects that session as the Last action card;
-  a question block also presents the question prompt at once, and
-  tapping a completed block greys it immediately. Acting on a session —
-  answering its question or opening it in the OpenCode web UI, from
-  either view — marks it done and moves the Last action card to the next
-  block that needs attention: pending questions first, then complete
-  sessions, then done ones, oldest first within each group. The middle
-  **System** card compresses Hardware, Today's usage, and llama.cpp (in
-  that order) into the collapsed-card summary lines, and omits the
-  llama.cpp section entirely while it is unreachable — no wasted space.
-  The right card is the same Agents & Sessions list as the main view,
-  scrolling inside its card, and session cards with a pending question
-  are outlined in the question orange.
+  the compact view shows, and the choice persists across reloads. The left
+  card puts the fifteen-session status graph in its heading area without a
+  legend; each block's tooltip gives an uppercase status label and session
+  title. Blocks use green for active, blue for recent unviewed completions,
+  grey for viewed or timed-out completions, orange for pending questions,
+  and red for failed sessions; empty slots are dashed. The selection ring
+  matches the selected row in the right-hand **Agents & Sessions** list.
+  Selecting a row shows its details in the left card without launching
+  OpenCode. Session details stay on one line and truncate to fit; clicking
+  the left detail opens that conversation in the OpenCode web UI and marks
+  it viewed. Selecting a pending question instead shows its details and
+  answer controls in the left card. Previous/next arrows page through the
+  form's individual questions; choosing a single-choice answer moves forward
+  automatically, and choosing an answer on the final page submits the form.
+  Multi-select and typed answers keep an explicit next/submit action so a
+  partial answer is not sent accidentally. After a form is answered, the
+  next pending question in session-list order appears automatically.
+  While a question is open, the left card expands to two-thirds of the
+  compact layout and the **System** card is hidden; closing or completing the
+  question restores the three-card layout. The middle **System** card
+  compresses Hardware, Today's usage, and llama.cpp (in that order) into
+  summary lines, and omits llama.cpp entirely while it is unreachable. The
+  right-hand session list scrolls independently inside its card.
 
 The **Today's usage**, **Hardware**, and **llama.cpp** cards are collapsible:
 click anywhere on a card to switch between the full view and a single-line
@@ -118,7 +121,8 @@ after ten minutes. Once a question is answered, cancelled, or closed, its
 notification mutes the same way: the `?` icon, the text, and the status label
 drop to the aged color so the panel no longer looks like something is waiting.
 Press **n** to open the newest notification that still needs attention: a
-pending question opens its answer dialog, and an unattended **Session
+pending question opens its inline answer pane in compact view or its answer
+dialog in the full dashboard, and an unattended **Session
 completed** notification opens that conversation in the OpenCode web UI in a
 new tab, marking the session viewed and muting the notification exactly like
 clicking its row. Newer notifications outrank older ones regardless of kind.
@@ -131,7 +135,8 @@ explains the **n** shortcut and question-answer keys: arrow keys move through
 choices, **Enter** selects a single choice or submits an answer, and **Space**
 toggles a multi-select choice. The **n** shortcut is enabled by default and
 does not have a separate toggle. Typing into the search box or an answer field
-never triggers it, and it stays inert while the question dialog is open.
+never triggers it, and it stays inert while a question is being answered in
+either view.
 The Notifications panel has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
@@ -163,18 +168,23 @@ the dashboard, changes are saved immediately. Green is the default; saved
 themes are remembered across reloads. Status colors remain distinct from each
 theme’s accent colors.
 
-Click anywhere on a pending question card in the dashboard (or its desktop
+Click anywhere on a pending question card in the full dashboard (or its desktop
 notification) to open the matching OpenCode form. The dialog grows to show
-every question and only scrolls once the form fills the screen. Forms with
-more than one visible question number each question and separate them with
-neutral dividers, so each reads as its own step; single-question forms keep
-the compact layout. Answers render as full cards that show the entire choice
+every question and only scrolls once the form fills the screen. In compact
+view, the form appears in the left card, which expands while the System card is
+hidden; previous/next arrows page through individual fields. Forms with more
+than one visible question number each question; single-question forms keep the
+compact layout. Answers render as full cards that show the entire choice
 — including its description when provided — with larger, higher-contrast
 text for quick scanning; no dropdowns. Selected cards show a checkmark
-alongside the green highlight. Picking a single-choice card submits
-immediately when it is the form's only question; forms with several
-questions, a multi-select list, or a typed value collect answers and submit
-them together with the **Submit answer** card or Enter. Multi-select
+alongside the green highlight. In compact view, choosing a single-choice
+answer advances to the next field; choosing an answer on the last page submits
+the form, then moves to the next pending question if one exists. Multi-select
+and typed answers use the page arrows and an explicit **Submit answer** action
+so a partial answer is not sent accidentally. In the full dashboard, picking
+a single-choice card submits immediately when it is the form's only question;
+forms with several questions, a multi-select list, or a typed value collect
+answers and submit them together with the **Submit answer** card or Enter. Multi-select
 choices toggle on click or Space. Arrow keys move between answer cards,
 and Enter selects the focused card. The dashboard submits answers through
 the local server; OpenCode credentials are never sent to the browser. A

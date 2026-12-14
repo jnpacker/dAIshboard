@@ -212,19 +212,25 @@
 
     <section id="compact-view" aria-label="Compact dashboard view">
       <div class="compact-grid">
-        <section class="panel compact-panel compact-status-panel">
-          <h2>Status Action</h2>
-          <div class="status-blocks" id="status-blocks" role="group"
-               aria-label="Fifteen most recent sessions by status"></div>
-          <p class="status-legend">
-            <span><span class="legend-dot working"></span>active</span>
-            <span><span class="legend-dot completed"></span>complete</span>
-            <span><span class="legend-dot viewed"></span>done</span>
-            <span><span class="legend-dot question"></span>question</span>
-            <span><span class="legend-dot failed"></span>failed</span>
-          </p>
-          <h3 class="status-detail-heading">Last action</h3>
-          <ul class="sessions" id="status-detail"></ul>
+        <section class="panel compact-panel compact-status-panel" aria-label="Session status and details">
+          <div class="compact-status-heading">
+            <div class="status-blocks" id="status-blocks" role="group"
+                 aria-label="Fifteen most recent sessions by status"></div>
+          </div>
+          <div class="status-detail-heading-row">
+            <h3 class="status-detail-heading" id="status-detail-heading">Selected session</h3>
+            <div class="compact-question-navigation" id="compact-question-navigation" hidden>
+              <button class="compact-question-arrow" id="compact-question-prev" type="button"
+                      aria-label="Previous question" title="Previous question">←</button>
+              <span id="compact-question-position" aria-live="polite"></span>
+              <button class="compact-question-arrow" id="compact-question-next" type="button"
+                      aria-label="Next question" title="Next question">→</button>
+            </div>
+          </div>
+          <div class="compact-detail" id="status-detail">
+            <div id="compact-session-detail"></div>
+            <div id="compact-question-host" hidden></div>
+          </div>
         </section>
         <section class="panel compact-panel compact-system-panel">
           <h2>System</h2>

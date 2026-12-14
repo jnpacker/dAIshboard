@@ -1171,6 +1171,7 @@ li.idle .status { color: var(--dim); }
 }
 
 .question-field[hidden] { display: none; }
+.question-field.question-page-inactive { display: none; }
 
 .question-field label {
   color: var(--text);
@@ -1825,8 +1826,12 @@ body.compact-view .dashboard-footer { display: none; }
 
 .compact-grid .panel h2 { flex: none; }
 
-/* Status Action: fifteen color-coded blocks, a legend, and the last session
-   the user acted on. */
+/* The status graph occupies the former card-title row. */
+.compact-status-heading {
+  flex: none;
+  min-width: 0;
+}
+
 .status-blocks {
   display: grid;
   grid-template-columns: repeat(15, minmax(0, 1fr));
@@ -1843,8 +1848,7 @@ body.compact-view .dashboard-footer { display: none; }
   cursor: pointer;
 }
 
-/* The block behind the Last action card wears a ring so the pairing reads
-   at a glance on a touch display. */
+/* The selected block pairs with the selected Agents & Sessions row. */
 .status-block.selected {
   border-color: var(--text);
   box-shadow: inset 0 0 0 2px var(--text);
@@ -1866,36 +1870,21 @@ body.compact-view .dashboard-footer { display: none; }
   .status-block { animation: none; }
 }
 
-.status-legend {
+.status-detail-heading-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin: 0 0 6px;
-  color: var(--dim);
-  font-size: 0.7857rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   flex: none;
+  min-width: 0;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border-soft);
 }
-
-.status-legend span { display: inline-flex; align-items: center; gap: 5px; }
-
-.legend-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
-  background: var(--dim);
-}
-
-.legend-dot.working { background: var(--green); }
-.legend-dot.completed { background: var(--blue); }
-.legend-dot.viewed { background: var(--aged); }
-.legend-dot.question { background: var(--amber); }
-.legend-dot.failed { background: var(--red); }
 
 .status-detail-heading {
-  flex: none;
+  min-width: 0;
   margin: 4px 0 0;
   padding-bottom: 4px;
-  border-bottom: 1px solid var(--border-soft);
   font-size: 0.7857rem;
   font-weight: 600;
   text-transform: uppercase;
@@ -1903,14 +1892,118 @@ body.compact-view .dashboard-footer { display: none; }
   color: var(--dim);
 }
 
-#status-detail {
+.compact-question-navigation {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding-bottom: 4px;
+  color: var(--dim);
+  font-size: 0.7857rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.compact-question-navigation[hidden] { display: none; }
+
+.compact-question-arrow {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+
+.compact-question-arrow:hover:not(:disabled) { background: var(--hover); }
+.compact-question-arrow:disabled { opacity: 0.4; cursor: default; }
+.compact-question-arrow:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.compact-detail {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   margin: 0;
 }
 
-#status-detail .compact-hint .ntext { color: var(--dim); font-style: italic; }
+.compact-detail [hidden] { display: none !important; }
+
+.compact-hint {
+  padding: 8px 2px;
+  color: var(--dim);
+  font-style: italic;
+}
+
+.compact-session-detail {
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.compact-session-detail.working .sdot { background: var(--green); }
+.compact-session-detail.completed .sdot { background: var(--blue); }
+.compact-session-detail.completed.aged .sdot { background: var(--aged); }
+.compact-session-detail.failed .sdot { background: var(--red); }
+.compact-session-detail.working .status { color: var(--green); }
+.compact-session-detail.completed .status { color: var(--blue); }
+.compact-session-detail.completed.aged .status { color: var(--aged); }
+.compact-session-detail.failed .status { color: var(--red); }
+.compact-session-detail.idle .status,
+.compact-session-detail.deleted .status { color: var(--dim); }
+
+.compact-session-detail.has-question {
+  border-left: 3px solid var(--amber);
+  padding-left: 6px;
+}
+
+.compact-session-detail.has-question .sdot { background: var(--amber); }
+.compact-session-detail.has-question .status { color: var(--amber); }
+
+/* Keep session metadata to one line in the compact detail pane; titles and
+   metadata truncate instead of pushing the system/list cards out of view. */
+#compact-session-detail .line1 {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+#compact-session-detail .agent,
+#compact-session-detail .model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#compact-session-detail .ago { flex: none; }
+#compact-session-detail .session-title-line,
+#compact-session-detail .sess-meta { white-space: nowrap; }
+#compact-session-detail .session-card { padding: 8px 2px; }
+
+#compact-question-host form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 100%;
+  margin: 0;
+}
+
+#compact-question-host .question-heading {
+  margin: 2px 0 10px;
+}
+
+#compact-question-host .question-heading h2 { color: var(--amber); }
+#compact-question-host .question-heading p,
+#compact-question-host .field-description { overflow-wrap: anywhere; }
+
+body.compact-question-active .compact-grid {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+body.compact-question-active .compact-system-panel { display: none; }
 
 /* System summary: one compact line per source, llama.cpp last. */
 .compact-system-panel { overflow-y: auto; }
@@ -1945,22 +2038,25 @@ body.compact-view .dashboard-footer { display: none; }
 
 .compact-sessions-list .session-card { padding: 9px 2px; }
 
-/* A pending question paints its card orange in the compact containers. */
-#compact-sessions li.has-question,
-#status-detail li.has-question {
+/* A pending question paints its row orange in Agents & Sessions. */
+#compact-sessions li.has-question {
   border-left: 3px solid var(--amber);
   padding-left: 6px;
 }
 
-#compact-sessions li.has-question .sdot,
-#status-detail li.has-question .sdot { background: var(--amber); }
+#compact-sessions li.has-question .sdot { background: var(--amber); }
 
-#compact-sessions li.has-question .status,
-#status-detail li.has-question .status { color: var(--amber); }
+#compact-sessions li.has-question .status { color: var(--amber); }
+
+#compact-sessions li.selected {
+  background: var(--hover);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 
 /* Narrow windows: stack the compact cards instead of squashing them. */
 @media (max-width: 980px) {
   .compact-grid { grid-template-columns: 1fr; height: auto; }
+  body.compact-question-active .compact-grid { grid-template-columns: 1fr; }
   body.compact-view { overflow: auto; }
   body.compact-view .wrap { height: auto; min-height: 100vh; }
   .compact-sessions-list, #status-detail { max-height: 45vh; }
