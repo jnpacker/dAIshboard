@@ -136,7 +136,10 @@
 
     <div class="cols">
       <section class="panel">
-        <h2>Agents &amp; Sessions <span class="count" id="agent-count"></span></h2>
+        <div class="sessions-panel-heading">
+          <h2>Agents &amp; Sessions <span class="count" id="agent-count"></span></h2>
+          <button class="new-session-button" id="new-session-button" type="button">New session</button>
+        </div>
         <div class="history-controls">
           <select id="history-status" aria-label="Filter sessions by status">
             <option value="">All statuses</option>
@@ -267,6 +270,33 @@
         <line class="toggle-line toggle-line-2" x1="4" y1="15" x2="20" y2="15"></line>
       </svg>
     </button>
+
+    <dialog id="new-session-dialog" class="session-picker-dialog" aria-labelledby="new-session-title">
+      <form id="new-session-form">
+        <div class="question-heading">
+          <div>
+            <h2 id="new-session-title">Start an OpenCode session</h2>
+            <p>Choose a project folder. A new empty session will open in OpenCode.</p>
+          </div>
+          <button id="new-session-close" class="dialog-close" type="button" aria-label="Close">×</button>
+        </div>
+        <div class="session-project-field">
+          <label for="new-session-project">Project</label>
+          <div class="project-combobox">
+            <input id="new-session-project" type="search" placeholder="Type to filter projects…"
+                   autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false"
+                   aria-controls="new-session-project-list" aria-autocomplete="list"
+                   aria-describedby="new-session-status">
+            <ul id="new-session-project-list" role="listbox" aria-label="Matching projects" hidden></ul>
+          </div>
+        </div>
+        <p id="new-session-status" class="session-picker-status" role="status" aria-live="polite"></p>
+        <div class="session-picker-actions">
+          <button id="new-session-cancel" class="pager-button" type="button">Cancel</button>
+          <button id="new-session-submit" class="auth-submit" type="submit" disabled>Create &amp; Open</button>
+        </div>
+      </form>
+    </dialog>
 
     <footer class="dashboard-footer">
       <div class="theme-controls">
