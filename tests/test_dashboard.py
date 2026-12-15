@@ -3435,12 +3435,54 @@ class TestDashboardServer(unittest.TestCase):
         # the collapsed summary shows the selected month's total spend
         self.assertIn("shortMonthLabel", js)
         self.assertIn("todaySummaryHtml(today, month)", js)
-        self.assertIn("monthly spend · ", js)
+        self.assertIn("monthly allotment ${fmtCost(MONTHLY_USAGE_TARGET)}", js)
+        self.assertIn("dailyUsageThresholdDetail", js)
+        self.assertIn("monthlyUsageThresholdDetail", js)
         _, css, _ = self.get("/style.css")
         self.assertIn(".cost-rows", css)
         self.assertIn("overflow-y: auto", css)
         self.assertIn("scrollbar-width: thin", css)
         self.assertIn(".cost-rows::-webkit-scrollbar", css)
+
+    def test_usage_budget_bar_thresholds(self):
+        """Usage bars use the daily and monthly budget boundaries."""
+        _, js, _ = self.get("/app.js")
+        self.assertIn("const DAILY_USAGE_TARGET = 13;", js)
+        self.assertIn("const MONTHLY_USAGE_TARGET = 300;", js)
+        self.assertIn("const DAILY_USAGE_AMBER_MIN = 11.7;", js)
+        self.assertIn("const DAILY_USAGE_RED_MIN = 14.3;", js)
+        self.assertIn("const MONTHLY_USAGE_AMBER_MIN = 270;", js)
+        self.assertIn("const MONTHLY_USAGE_RED_MIN = 285;", js)
+        self.assertIn("cost > DAILY_USAGE_RED_MIN", js)
+        self.assertIn("cost >= DAILY_USAGE_AMBER_MIN", js)
+        self.assertIn("cost >= MONTHLY_USAGE_RED_MIN", js)
+        self.assertIn("cost >= MONTHLY_USAGE_AMBER_MIN", js)
+        self.assertIn("dailyUsageTone(cost)", js)
+        self.assertIn("monthlyUsageTone(monthCost)", js)
+        self.assertIn("daily target ${fmtCost(DAILY_USAGE_TARGET)}", js)
+        self.assertIn("monthly allotment ${fmtCost(MONTHLY_USAGE_TARGET)}", js)
+        self.assertIn('k === "Total cost" ? " cost-budget-stat" : ""', js)
+        self.assertIn("monthlyBudgetHtml(totalCost)", js)
+
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".usage-day .mini-fill.warn", css)
+        self.assertIn(".usage-day .mini-fill.hot", css)
+        self.assertIn(".cost-budget-stat .mini-track", css)
+
+        fixture = (Path(__file__).parent / "browser" / "usage-budget.html").read_text()
+        for boundary in (
+            "dailyUsageTone(11.69)",
+            "dailyUsageTone(11.70)",
+            "dailyUsageTone(14.30)",
+            "dailyUsageTone(14.31)",
+            "monthlyUsageTone(269.99)",
+            "monthlyUsageTone(270)",
+            "monthlyUsageTone(284.99)",
+            "monthlyUsageTone(285)",
+            "monthlyBudgetHtml(270)",
+            "monthlyBudgetHtml(285)",
+        ):
+            self.assertIn(boundary, fixture)
 
     def test_static_assets(self):
         status, body, ctype = self.get("/app.js")
@@ -3648,7 +3690,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function llamaSummaryHtml", js)
         self.assertIn("const miniStat =", js)
         self.assertIn('class="mini-track"', js)
-        self.assertIn('class="mini-fill ${levelClass(pct)}"', js)
+        self.assertIn("const color = tone == null ? levelClass(pct) : tone;", js)
+        self.assertIn('class="mini-fill ${color}"', js)
         self.assertIn("GPU${gpu.index} VRAM", js)
         self.assertIn("slots ${llm.slots_processing}/${llm.slots_total}", js)
         self.assertIn("ctx ${fmtTok(llm.ctx_used)}/${fmtTok(llm.ctx_total)}", js)
@@ -3813,6 +3856,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-agent-menu"', body)
         self.assertIn('id="transcript-agent-options"', body)
         self.assertIn('<span class="transcript-choice-kind">Agent</span>', body)
+        self.assertEqual(
+            body.count('<span class="transcript-choice-caret" aria-hidden="true">⌃</span>'),
+            2,
+        )
         self.assertNotIn('id="transcript-agent"', body)
         self.assertIn('id="transcript-model-toggle"', body)
         self.assertEqual(body.count('id="transcript-model-toggle"'), 1)
@@ -4124,6 +4171,13 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".transcript-choice-menu {", css)
         self.assertIn(".transcript-agent-toggle:hover:not(:disabled)", css)
         self.assertIn("bottom: calc(100% + 5px);", css)
+        self.assertIn(".transcript-choice-menu.transcript-choice-menu-viewport", css)
+        self.assertIn("position: fixed;", css)
+        self.assertIn("overflow-y: auto;", css)
+        _, js, _ = self.get("/app.js")
+        self.assertIn("function transcriptChoiceMenuPosition(", js)
+        self.assertIn("function positionTranscriptChoiceMenu(kind)", js)
+        self.assertIn("repositionOpenTranscriptChoiceMenus", js)
         self.assertIn(".transcript-agent-option", css)
         self.assertIn(".transcript-model-option", css)
         self.assertIn(".transcript-context-row {", css)
@@ -4153,6 +4207,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertTrue(browser_test.exists())
         browser_test_source = browser_test.read_text()
         self.assertIn("inline-code link label remains visible", browser_test_source)
+        self.assertIn("model menu is clamped to the viewport", browser_test_source)
         self.assertIn("response usage aggregates available tokens and cost", browser_test_source)
         self.assertIn(
             "completed question prompts and answers appear in the conversation",

@@ -22,7 +22,9 @@ compaction without leaving the dashboard.
 - The default compact layout uses two columns: System statistics (Hardware,
   Today's usage, and llama.cpp when connected) occupy the left third, and
   Agents & Sessions occupy the right two-thirds. The separate transcript and
-  question workspace is hidden until a session is opened.
+  question workspace is hidden until a session is opened. Today's Usage
+  behavior and budget indicators are specified in
+  [PAGE_today-usage.md](PAGE_today-usage.md).
 - A session row or horizontal status square opens its pending question or
   transcript in one tap. The active workspace occupies the left two-thirds,
   Agents & Sessions occupies the right third, and System is hidden. Opening a
@@ -55,7 +57,8 @@ compaction without leaving the dashboard.
   selection changes only after API confirmation. Choices and the active
   agent/model are refreshed every 15 seconds; after changing the agent, the
   dashboard immediately refreshes choices so the displayed model stays
-  accurate. The menus open upward over the transcript.
+  accurate. The menus open upward over the transcript, their selector arrows
+  point upward, and their full contents stay inside the viewport.
 - One context line sits above the Agent/Model controls and combines the
   readiness/working state with relevant agent, model, or compaction notices;
   reply/queue status remains right-aligned on that line. When idle, it shows

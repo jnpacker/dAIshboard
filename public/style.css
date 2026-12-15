@@ -1479,11 +1479,9 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
 
 /* ---------- today's usage ---------- */
 
-/* 7-day cost trend: one mini bar per day, sized against the week's peak;
- * today's bar stays bright while past days fade. The month-to-date cost
- * total sits on the right of the same row and wraps below on narrow
- * viewports (it carries margin-left:auto, so it right-aligns whenever it
- * fits beside the bars). */
+/* 7-day cost trend: bars are sized against the week's peak and colored
+ * against the $13 daily target. The month-to-date cost sits on the right;
+ * the selected month's $300 budget meter appears with the monthly total. */
 
 .usage-row {
   display: flex;
@@ -1509,6 +1507,9 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
 }
 
 .usage-month {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
   flex: none;
   color: var(--text);
@@ -1519,8 +1520,26 @@ li.deleted .title { color: var(--dim); text-decoration: line-through; }
 .usage-month-cost { color: var(--green); }
 
 .usage-day .mini-fill { background: var(--dim); opacity: 0.55; }
-.usage-day.today .mini-fill { background: var(--green); opacity: 1; }
+.usage-day .mini-fill.warn { background: var(--amber); opacity: 1; }
+.usage-day .mini-fill.hot { background: var(--red); opacity: 1; }
+.usage-day.today .mini-fill:not(.warn):not(.hot) { background: var(--green); opacity: 1; }
 .usage-day.today .mini-label { color: var(--green); }
+.usage-day.warn .mini-label { color: var(--amber); }
+.usage-day.hot .mini-label { color: var(--red); }
+
+.cost-budget-stat .cost-budget-label {
+  display: block;
+  margin-top: 5px;
+  color: var(--dim);
+  font-size: 0.7143rem;
+}
+
+.cost-budget-stat .mini-track {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  margin-top: 5px;
+}
 
 .usage-note {
   margin-top: 8px;
@@ -2180,6 +2199,7 @@ body.compact-transcript-active .compact-detail {
 }
 
 .transcript-choice-menu {
+  --transcript-choice-menu-default-max-height: 42vh;
   position: absolute;
   top: auto;
   bottom: calc(100% + 5px);
@@ -2187,12 +2207,22 @@ body.compact-transcript-active .compact-detail {
   display: grid;
   gap: 6px;
   width: min(320px, 75vw);
-  max-height: 42vh;
+  max-height: var(
+    --transcript-choice-menu-max-height,
+    var(--transcript-choice-menu-default-max-height)
+  );
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--panel);
   box-shadow: 0 8px 24px var(--dialog-shadow);
+}
+
+.transcript-choice-menu.transcript-choice-menu-viewport {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  overflow-y: auto;
 }
 
 .transcript-agent-menu { left: 0; }
@@ -2251,7 +2281,15 @@ body.compact-transcript-active .compact-detail {
 
 #transcript-model-options {
   min-height: 0;
-  max-height: calc(42vh - 104px);
+  max-height: max(
+    0px,
+    calc(
+      var(
+        --transcript-choice-menu-max-height,
+        var(--transcript-choice-menu-default-max-height)
+      ) - 104px
+    )
+  );
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -2260,7 +2298,15 @@ body.compact-transcript-active .compact-detail {
 
 #transcript-agent-options {
   min-height: 0;
-  max-height: 42vh;
+  max-height: max(
+    0px,
+    calc(
+      var(
+        --transcript-choice-menu-max-height,
+        var(--transcript-choice-menu-default-max-height)
+      ) - 16px
+    )
+  );
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -3194,7 +3240,7 @@ body.mobile-compact .transcript-choice-menu {
   top: auto;
   bottom: calc(100% + 5px);
   width: min(320px, calc(100vw - 28px));
-  max-height: 40dvh;
+  --transcript-choice-menu-default-max-height: 40dvh;
 }
 
 body.mobile-compact .transcript-agent-menu {
