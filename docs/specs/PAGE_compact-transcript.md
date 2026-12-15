@@ -119,7 +119,9 @@ compaction without leaving the dashboard.
   command as prompt text. The dashboard reports that compaction was queued and
   disables another request until a new compaction message appears in refreshed
   transcript history. It does not claim completion based only on the HTTP
-  acknowledgement.
+  acknowledgement. After completion, the notice remains visible until a
+  subsequent reply is accepted, then clears; failed or unconfirmed sends do not
+  dismiss it.
 - A pending question continues to cover the transcript pane; returning to the
   transcript retains its scroll position and draft.
 - Stop/cancel, non-image attachments, other slash commands, and a full-dashboard
