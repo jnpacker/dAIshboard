@@ -2065,7 +2065,7 @@ body.compact-question-active .compact-grid {
 
 body.compact-question-active .compact-system-panel { display: none; }
 
-/* The read-only transcript uses the same two-thirds layout: Agents &
+/* The transcript uses the same two-thirds layout: Agents &
    Sessions stays on the right, System hides while reading. */
 body.compact-transcript-active .compact-grid {
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
@@ -2099,6 +2099,138 @@ body.compact-transcript-active .compact-detail {
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+.transcript-composer {
+  flex: none;
+  padding: 8px 2px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.transcript-agent-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--dim);
+  font-size: 0.82rem;
+}
+
+.transcript-agent-picker select {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.transcript-agent-picker select:focus-visible,
+#transcript-prompt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.transcript-agent-picker select:disabled,
+#transcript-prompt:disabled {
+  opacity: 0.65;
+}
+
+.transcript-agent-status,
+.transcript-compact-status,
+.transcript-compose-status {
+  min-height: 0;
+  margin: 3px 0;
+  color: var(--dim);
+  font-size: 0.78rem;
+}
+
+#transcript-prompt-form { margin: 0; }
+
+#transcript-prompt {
+  display: block;
+  width: 100%;
+  min-height: 58px;
+  max-height: 150px;
+  margin-top: 5px;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(
+    --font-prose,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif
+  );
+  font-size: 1rem;
+  line-height: 1.65;
+  letter-spacing: normal;
+  caret-color: var(--accent);
+}
+
+#transcript-prompt::placeholder { color: var(--dim); }
+
+.transcript-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.transcript-keyboard-hint {
+  color: var(--dim);
+  font-size: 0.75rem;
+}
+
+.transcript-send {
+  min-height: 38px;
+  padding: 6px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--bg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.transcript-send:hover:not(:disabled) { filter: brightness(1.08); }
+.transcript-send:disabled { opacity: 0.55; cursor: not-allowed; }
+.transcript-send:focus-visible,
+.transcript-compact-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.transcript-compact-button {
+  min-width: 74px;
+  min-height: 36px;
+  height: 36px;
+  padding-inline: 8px;
+  font-size: 0.8rem;
+}
+
+.transcript-compact-button:disabled { opacity: 0.6; cursor: wait; }
+
+.transcript-composer .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .transcript-body {
@@ -2436,4 +2568,9 @@ body.compact-transcript-active .compact-detail {
   body.compact-view .wrap { height: auto; min-height: 100vh; }
   .compact-sessions-list, #status-detail { max-height: 45vh; }
   .transcript-body { max-height: 45vh; }
+  body.compact-transcript-active #status-detail {
+    height: 65vh;
+    max-height: 65vh;
+  }
+  body.compact-transcript-active .transcript-body { max-height: none; }
 }
