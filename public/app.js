@@ -723,7 +723,8 @@ function advanceLastActioned(fromSessionId) {
 }
 
 /* One tap from either compact session affordance opens the question or
- * conversation. Completed sessions are marked viewed consistently. */
+ * conversation. Tapping the selected conversation again returns to the
+ * overview; completed sessions are marked viewed consistently. */
 function openCompactSession(sessionId) {
   if (!sessionId) return;
   const note = pendingQuestionBySession.get(sessionId);
@@ -733,13 +734,16 @@ function openCompactSession(sessionId) {
   }
   if (document.body.classList.contains("compact-question-active")) closeQuestion();
   const row = findSessionRow(sessionId);
+  if (transcript && transcript.sessionId === sessionId) {
+    closeTranscript();
+    return;
+  }
   selectLastActioned(sessionId);
   if (row && !row.deleted && row.status === "completed") markSessionViewed(sessionId);
   if (row && row.deleted) {
     if (transcript) closeTranscript();
     return;
   }
-  if (transcript && transcript.sessionId === sessionId) return;
   openTranscript(sessionId);
 }
 
@@ -969,6 +973,11 @@ function closeTranscript() {
   transcript = null;
   document.body.classList.remove("compact-transcript-active");
   renderCompactStatus();
+}
+
+function closeTranscriptFromControl() {
+  closeTranscript();
+  $("compact-sessions-title").focus();
 }
 
 function transcriptAgentModel(t, agentId = t.agentId) {
@@ -5115,7 +5124,7 @@ $("compact-sessions").addEventListener("click", handleCompactSessionSelectClick)
 $("status-blocks").addEventListener("click", handleStatusBlockClick);
 $("compact-question-prev").addEventListener("click", () => navigateCompactQuestion(-1));
 $("compact-question-next").addEventListener("click", () => navigateCompactQuestion(1));
-$("transcript-back").addEventListener("click", closeTranscript);
+$("transcript-close").addEventListener("click", closeTranscriptFromControl);
 $("transcript-agent-toggle").addEventListener("click", () => {
   if (!transcript) return;
   if (transcript.agentMenuOpen) closeTranscriptAgentMenu();

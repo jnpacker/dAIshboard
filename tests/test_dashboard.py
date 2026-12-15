@@ -3790,6 +3790,22 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="mobile-nav-usage"', body)
         self.assertIn('id="compact-agent-count"', body)
         self.assertIn('id="transcript-compact"', body)
+        self.assertIn('id="transcript-close"', body)
+        self.assertIn(">\u2039 Close</button>", body)
+        self.assertIn('aria-label="Close conversation and return to overview"', body)
+        self.assertIn(
+            'class="compact-question-arrow transcript-header-action transcript-open-link"',
+            body,
+        )
+        self.assertIn(
+            'class="compact-question-arrow transcript-header-action transcript-compact-button"',
+            body,
+        )
+        self.assertIn(
+            'class="compact-question-arrow transcript-header-action transcript-close-button"',
+            body,
+        )
+        self.assertNotIn(">Shrink</button>", body)
         self.assertIn('id="transcript-title-controls"', body)
         self.assertIn('id="transcript-agent-toggle"', body)
         self.assertEqual(body.count('id="transcript-agent-toggle"'), 1)
@@ -3877,7 +3893,26 @@ class TestDashboardServer(unittest.TestCase):
             'if (row && !row.deleted && row.status === "completed") markSessionViewed(sessionId)',
             js,
         )
-        self.assertIn("if (transcript && transcript.sessionId === sessionId) return", js)
+        self.assertIn(
+            "if (transcript && transcript.sessionId === sessionId) {\n"
+            "    closeTranscript();\n"
+            "    return;\n"
+            "  }",
+            js,
+        )
+        self.assertLess(
+            js.index("if (transcript && transcript.sessionId === sessionId)"),
+            js.index(
+                "markSessionViewed(sessionId)",
+                js.index("function openCompactSession"),
+            ),
+        )
+        self.assertIn(
+            '$("transcript-close").addEventListener("click", closeTranscriptFromControl)',
+            js,
+        )
+        self.assertIn("function closeTranscriptFromControl()", js)
+        self.assertIn('$("compact-sessions-title").focus()', js)
         self.assertIn("function fetchTranscriptChoices(t)", js)
         self.assertIn("function refreshTranscriptChoices(t)", js)
         self.assertIn("function changeTranscriptAgent(agentId)", js)
@@ -3972,6 +4007,20 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("compactEl.innerHTML = html", js)
         self.assertIn('" has-question"', js)
         _, css, _ = self.get("/style.css")
+        # Transcript header actions share a single box height in the wide
+        # layout, with the mobile touch-target override applying equally.
+        self.assertIn(
+            ".transcript-header-action {\n"
+            "  box-sizing: border-box;\n"
+            "  display: inline-flex;\n"
+            "  align-items: center;\n"
+            "  justify-content: center;\n"
+            "  width: auto;\n"
+            "  height: 36px;\n"
+            "  min-height: 36px;",
+            css,
+        )
+        self.assertIn("body.mobile-compact .compact-question-arrow,\n", css)
         # Compact mode swaps the views and becomes a fixed-height strip.
         self.assertIn("body.compact-view #main-view { display: none; }", css)
         self.assertIn("body.compact-view #compact-view { display: block; }", css)
@@ -4104,8 +4153,8 @@ class TestDashboardServer(unittest.TestCase):
 
     def test_compact_session_selection_and_inline_question_flow(self):
         """Session rows and status squares open chat/questions in one tap,
-        mark completed sessions viewed consistently, and return answered
-        questions to their own session conversation."""
+        toggle an open conversation closed, mark completed sessions viewed
+        consistently, and return answered questions to their own conversation."""
         _, js, _ = self.get("/app.js")
         select = js[
             js.index("function handleCompactSessionSelectClick") : js.index(

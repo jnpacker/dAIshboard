@@ -75,7 +75,9 @@ A local, dependency-free dashboard that shows, in one page:
   its conversation directly in the left two-thirds, with **Agents & Sessions**
   on the right third and System hidden; a pending question opens its inline
   answer controls instead. Both entry points mark completed sessions viewed
-  consistently. **Shrink chat** restores the default stats-and-sessions layout.
+  consistently. Selecting the open session again or choosing **‹ Close**
+  returns to the default stats-and-sessions layout without ending the session
+  or discarding its draft.
   Completion pop-ups and the latest-actionable shortcut open in-dashboard chat
   while compact mode is active; full view retains the OpenCode Web UI handoff,
   and pending-question notifications still open the answer form. The transcript
@@ -90,8 +92,9 @@ A local, dependency-free dashboard that shows, in one page:
   newest turn; **Load older…** pages back through earlier history without
   refetching what is already shown. It checks for new messages every four
   seconds, follows the end while the reader is there, and preserves the scroll
-  position when they have scrolled back. A **Shrink** control returns to the
-  default layout, while **Open in OpenCode ↗** hands off to the full UI.
+  position when they have scrolled back. The **‹ Close** control returns to
+  the default layout, while **Open in OpenCode ↗** hands off to the full UI.
+  The Open in OpenCode, Compact, and Close controls share a consistent height.
   Tapping another row or status square while a transcript is open switches
   directly to that session's conversation. Transcript pages are fetched
   through the dashboard's own authenticated proxy, rendered as untrusted input,
