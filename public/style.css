@@ -1900,6 +1900,8 @@ body.compact-view header .pills { gap: 5px; }
 .compact-grid .sessions-panel-heading h2 { flex: 1 1 auto; }
 
 .status-detail-heading-row {
+  position: relative;
+  z-index: 5;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2072,6 +2074,11 @@ body.compact-transcript-active .compact-grid {
 }
 
 body.compact-transcript-active .compact-system-panel { display: none; }
+body.compact-transcript-active .compact-status-panel {
+  position: relative;
+  z-index: 4;
+  overflow: visible;
+}
 
 /* Make the transcript's ancestors a constrained flex chain. Without this,
    the host sizes to its messages and the inner overflow area never scrolls. */
@@ -2107,55 +2114,241 @@ body.compact-transcript-active .compact-detail {
   border-top: 1px solid var(--border-soft);
 }
 
-.transcript-agent-picker {
+.transcript-title-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
+  flex: 0 1 auto;
   min-width: 0;
-  color: var(--dim);
-  font-size: 0.82rem;
+  padding: 0 4px;
 }
 
-.transcript-agent-picker select {
-  flex: 1 1 auto;
+.transcript-title-controls[hidden] { display: none !important; }
+.transcript-title-agent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  min-height: 36px;
-  padding: 5px 9px;
+  color: var(--dim);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.transcript-title-agent select {
+  width: clamp(82px, 10vw, 132px);
+  min-width: 72px;
+  min-height: 34px;
+  padding: 4px 7px;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--panel);
   color: var(--text);
   font: inherit;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
 }
 
-.transcript-agent-picker select:focus-visible,
-#transcript-prompt:focus-visible {
+.transcript-model-picker { position: relative; flex: none; }
+
+.transcript-model-toggle {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.transcript-model-toggle svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.transcript-model-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.transcript-model-toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.transcript-model-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: grid;
+  gap: 6px;
+  width: min(320px, 75vw);
+  max-height: 42vh;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px var(--dialog-shadow);
+}
+
+.transcript-model-menu[hidden] { display: none !important; }
+
+.transcript-model-menu-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
+#transcript-model-default {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+#transcript-model-default:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#transcript-model-default[hidden] { display: none !important; }
+
+#transcript-model-menu-status {
+  margin: 0;
+  color: var(--dim);
+  font-size: 0.74rem;
+}
+
+#transcript-model-search {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+#transcript-model-search:focus-visible,
+.transcript-title-agent select:focus-visible,
+#transcript-prompt:focus-visible,
+.transcript-model-option:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.transcript-agent-picker select:disabled,
-#transcript-prompt:disabled {
-  opacity: 0.65;
+#transcript-model-options {
+  min-height: 0;
+  max-height: calc(42vh - 104px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+#transcript-model-options li { margin: 0; }
+
+.transcript-model-option {
+  display: block;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.transcript-model-option:hover,
+.transcript-model-option[aria-selected="true"] {
+  background: var(--hover);
+}
+
+.transcript-model-option-name { display: block; font-size: 0.86rem; }
+.transcript-model-option-detail { display: block; color: var(--dim); font-size: 0.72rem; }
+.transcript-model-empty { padding: 8px; color: var(--dim); font-size: 0.82rem; }
+
+.transcript-context-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 5px;
+}
+
+.transcript-context-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 0.78rem;
+}
+
+#transcript-using-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transcript-compose-status {
+  flex: 0 1 auto;
+  margin: 0;
+  color: var(--dim);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.transcript-spinner {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: transcript-spin 0.8s linear infinite;
+}
+
+.transcript-spinner[hidden] { display: none !important; }
+
+@keyframes transcript-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .transcript-spinner { animation: none; border-top-color: var(--accent-soft); }
 }
 
 .transcript-agent-status,
-.transcript-compact-status,
-.transcript-compose-status {
+.transcript-compact-status {
   min-height: 0;
   margin: 3px 0;
   color: var(--dim);
   font-size: 0.78rem;
 }
 
+.transcript-agent-status[hidden] { display: none !important; }
 #transcript-prompt-form { margin: 0; }
 
 #transcript-prompt {
   display: block;
-  width: 100%;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
   min-height: 58px;
   max-height: 150px;
-  margin-top: 5px;
+  margin-top: 0;
   padding: 8px 10px;
   resize: vertical;
   border: 1px solid var(--border);
@@ -2178,29 +2371,34 @@ body.compact-transcript-active .compact-detail {
 
 #transcript-prompt::placeholder { color: var(--dim); }
 
-.transcript-composer-footer {
+.transcript-input-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-end;
   gap: 8px;
-  margin-top: 6px;
-}
-
-.transcript-keyboard-hint {
-  color: var(--dim);
-  font-size: 0.75rem;
 }
 
 .transcript-send {
-  min-height: 38px;
-  padding: 6px 14px;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  padding: 0;
   border: 1px solid var(--accent);
   border-radius: 8px;
   background: var(--accent);
   color: var(--bg);
-  font: inherit;
-  font-weight: 600;
   cursor: pointer;
+}
+
+.transcript-send svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .transcript-send:hover:not(:disabled) { filter: brightness(1.08); }
@@ -2245,6 +2443,45 @@ body.compact-transcript-active .compact-detail {
   display: block;
   width: 100%;
   margin: 0 0 8px;
+}
+
+.transcript-question-marker {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin: 10px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--amber);
+  border-radius: 7px;
+  background: var(--accent-bg);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.transcript-question-marker:hover { background: var(--hover); }
+.transcript-question-marker:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+.transcript-question-marker-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--amber);
+  color: var(--bg);
+  font-weight: 750;
+}
+
+.transcript-question-marker-action {
+  margin-left: auto;
+  color: var(--amber);
+  font-size: 0.8rem;
+  font-weight: 650;
 }
 
 /* ---------- transcript messages ---------- */
@@ -2730,27 +2967,35 @@ body.mobile-compact .new-session-button { min-height: 44px; }
 
 body.mobile-compact #transcript-back,
 body.mobile-compact #compact-question-host #question-close,
-body.mobile-compact .transcript-keyboard-hint {
+body.mobile-compact .transcript-send svg,
+body.mobile-compact.compact-transcript-active:not(.compact-question-active) .status-detail-heading {
   display: none;
 }
 
 body.mobile-compact .compact-question-arrow,
+body.mobile-compact .transcript-model-toggle,
+body.mobile-compact .transcript-title-agent select,
 body.mobile-compact .transcript-send {
   min-width: 44px;
   min-height: 44px;
 }
 
-body.mobile-compact .transcript-agent-picker select,
+body.mobile-compact .transcript-title-agent select,
+body.mobile-compact #transcript-model-search,
 body.mobile-compact #transcript-prompt,
 body.mobile-compact #question-fields input {
   font-size: max(16px, 1rem);
 }
 
-body.mobile-compact #transcript-prompt-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 4px 8px;
+body.mobile-compact .status-detail-heading-row { position: relative; }
+body.mobile-compact .transcript-model-picker { position: static; }
+body.mobile-compact .transcript-model-menu { left: 0; width: auto; }
+
+body.mobile-compact .transcript-send {
+  width: auto;
+  padding-inline: 10px;
+  font: inherit;
+  font-weight: 600;
 }
 
 body.mobile-compact #transcript-prompt {
@@ -2759,10 +3004,6 @@ body.mobile-compact #transcript-prompt {
   margin: 0;
   resize: none;
 }
-
-body.mobile-compact .transcript-composer-footer { margin: 0; }
-body.mobile-compact .transcript-compose-status { grid-column: 1 / -1; }
-body.mobile-compact .transcript-compose-status:empty { display: none; }
 
 body.mobile-compact #compact-question-host {
   display: flex;
@@ -2777,8 +3018,7 @@ body.mobile-compact #compact-question-host .question-content { flex: 1 1 auto; m
 body.mobile-compact #compact-question-host #question-submit { flex: none; min-height: 44px; }
 
 @media (max-height: 360px) {
-  body.mobile-compact:not(.compact-question-active) .status-detail-heading-row,
-  body.mobile-compact .transcript-agent-picker {
+  body.mobile-compact:has(#transcript-prompt:focus) .status-detail-heading-row {
     display: none;
   }
 }

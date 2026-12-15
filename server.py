@@ -117,7 +117,7 @@ TRANSCRIPT_MESSAGE_ID_RE = re.compile(r"^msg_[A-Za-z0-9_-]{1,190}$")
 # as a query value, so a generous charset just avoids rejecting valid tokens.
 TRANSCRIPT_ROUTE_RE = re.compile(r"^/api/opencode/session/([^/]+)/messages$")
 TRANSCRIPT_ACTION_ROUTE_RE = re.compile(
-    r"^/api/opencode/session/([^/]+)/(agents|agent|prompt|compact)$"
+    r"^/api/opencode/session/([^/]+)/(choices|agent|model|prompt|compact)$"
 )
 TRANSCRIPT_CURSOR_RE = re.compile(r"^[A-Za-z0-9_+=/:.-]{0,2000}$")
 TRANSCRIPT_PAGE_DEFAULT = 20
@@ -1662,13 +1662,48 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 )
                 return
 
+            agent_query = urllib.parse.urlencode({"location[directory]": directory})
+            try:
+                available_agents = unwrap(
+                    opencode_api_request(f"{url}/api/agent?{agent_query}", password, "GET")
+                )
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                self._send_json(502, {"error": "Could not load agents for this project."})
+                return
+            except NETWORK_ERRORS:
+                self._send_json(502, {"error": "Could not reach OpenCode to load agents."})
+                return
+            plan_agent = next(
+                (
+                    agent
+                    for agent in (available_agents if isinstance(available_agents, list) else [])
+                    if isinstance(agent, dict)
+                    and isinstance(agent.get("id"), str)
+                    and isinstance(agent.get("name"), str)
+                    and not agent.get("hidden", False)
+                    and agent.get("mode") in (None, "primary", "all")
+                    and (agent["id"].casefold() == "plan" or agent["name"].casefold() == "plan")
+                ),
+                None,
+            )
+            if plan_agent is None:
+                self._send_json(
+                    409,
+                    {"error": "This project does not have an available Plan agent."},
+                )
+                return
+
             try:
                 result = unwrap(
                     opencode_api_request(
                         f"{url}/api/session",
                         password,
                         "POST",
-                        {"location": {"directory": directory}},
+                        {
+                            "location": {"directory": directory},
+                            "agent": plan_agent["id"],
+                        },
                     )
                 )
             except urllib.error.HTTPError as exc:
@@ -1692,6 +1727,7 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 {
                     "session_id": session_id,
                     "title": result.get("title") if isinstance(result.get("title"), str) else "",
+                    "agent": plan_agent["id"],
                     "open_url": open_url,
                 },
             )
@@ -1795,10 +1831,18 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                     },
                 )
             else:
-                self._send_json(502, {"error": f"OpenCode could not {action}."})
+                description = {
+                    "agent": "switch the session agent",
+                    "model": "switch the session model",
+                    "prompt": "accept the reply",
+                    "compact": "compact the session",
+                    "load the session": "load the session",
+                    "load available agents": "load available agents",
+                }.get(action, action)
+                self._send_json(502, {"error": f"OpenCode could not {description}."})
 
-        def _serve_transcript_agents(self, session_id):
-            """Return visible primary agents for the selected session's project."""
+        def _serve_transcript_choices(self, session_id):
+            """Return the session's current choices and project agents/models."""
             url, password = opencode_auth()
             if not url:
                 self._send_json(503, {"error": "OpenCode is not available."})
@@ -1832,24 +1876,106 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             if not isinstance(result, list):
                 self._send_json(502, {"error": "OpenCode returned an invalid agent list."})
                 return
-            agents = [
-                {
+            agents = []
+            for agent in result:
+                if (
+                    not isinstance(agent, dict)
+                    or not isinstance(agent.get("id"), str)
+                    or not isinstance(agent.get("name"), str)
+                    or agent.get("hidden", False)
+                    or agent.get("mode") not in (None, "primary", "all")
+                ):
+                    continue
+                item = {
                     "id": agent["id"],
                     "name": agent["name"],
                     "mode": agent.get("mode"),
                 }
-                for agent in result
-                if isinstance(agent, dict)
-                and isinstance(agent.get("id"), str)
-                and isinstance(agent.get("name"), str)
-                and not agent.get("hidden", False)
-                and agent.get("mode") in (None, "primary", "all")
+                configured_model = agent.get("model")
+                configured_model_id = None
+                if isinstance(configured_model, dict):
+                    configured_model_id = configured_model.get("id")
+                    if not isinstance(configured_model_id, str):
+                        configured_model_id = configured_model.get("modelID")
+                if (
+                    isinstance(configured_model, dict)
+                    and isinstance(configured_model_id, str)
+                    and 1 <= len(configured_model_id) <= 200
+                    and isinstance(configured_model.get("providerID"), str)
+                    and 1 <= len(configured_model["providerID"]) <= 200
+                    and not any(
+                        ord(char) < 32
+                        for value in (configured_model_id, configured_model["providerID"])
+                        for char in value
+                    )
+                ):
+                    item["model"] = {
+                        "id": configured_model_id,
+                        "providerID": configured_model["providerID"],
+                        **(
+                            {"variant": configured_model["variant"]}
+                            if isinstance(configured_model.get("variant"), str)
+                            and len(configured_model["variant"]) <= 200
+                            and not any(ord(char) < 32 for char in configured_model["variant"])
+                            else {}
+                        ),
+                    }
+                agents.append(item)
+            model_error = ""
+            try:
+                model_result = unwrap(
+                    opencode_api_request(f"{url}/api/model?{query}", password, "GET")
+                )
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                model_result = []
+                model_error = "Could not load available models from OpenCode."
+            except NETWORK_ERRORS:
+                model_result = []
+                model_error = "Could not reach OpenCode to load models."
+            if not isinstance(model_result, list):
+                model_result = []
+                model_error = "OpenCode returned an invalid model list."
+            models = [
+                {
+                    "id": model["id"],
+                    "providerID": model["providerID"],
+                    "modelID": model.get("modelID", model["id"]),
+                    "name": model["name"],
+                    "status": model.get("status", "active"),
+                }
+                for model in model_result
+                if isinstance(model, dict)
+                and isinstance(model.get("id"), str)
+                and isinstance(model.get("providerID"), str)
+                and isinstance(model.get("name"), str)
+                and model.get("enabled") is not False
+                and model.get("status") != "deprecated"
             ]
+            current_model = session.get("model")
+            model_ref = (
+                {
+                    "id": current_model["id"],
+                    "providerID": current_model["providerID"],
+                    **(
+                        {"variant": current_model["variant"]}
+                        if isinstance(current_model.get("variant"), str)
+                        else {}
+                    ),
+                }
+                if isinstance(current_model, dict)
+                and isinstance(current_model.get("id"), str)
+                and isinstance(current_model.get("providerID"), str)
+                else None
+            )
             self._send_json(
                 200,
                 {
                     "agents": agents,
                     "agent": session.get("agent") if isinstance(session.get("agent"), str) else "",
+                    "models": models,
+                    "model": model_ref,
+                    "model_error": model_error,
                 },
             )
 
@@ -1891,6 +2017,27 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                     self._send_json(400, {"error": "A valid agent is required."})
                     return
                 body = {"agent": agent_id}
+            elif action == "model":
+                model = payload.get("model")
+                if (
+                    set(payload) != {"model"}
+                    or not isinstance(model, dict)
+                    or set(model) - {"id", "providerID", "variant"}
+                    or not isinstance(model.get("id"), str)
+                    or not 1 <= len(model["id"]) <= 200
+                    or not isinstance(model.get("providerID"), str)
+                    or not 1 <= len(model["providerID"]) <= 200
+                    or ("variant" in model and not isinstance(model["variant"], str))
+                    or ("variant" in model and len(model["variant"]) > 200)
+                    or any(
+                        ord(char) < 32
+                        for value in (model["id"], model["providerID"], model.get("variant", ""))
+                        for char in value
+                    )
+                ):
+                    self._send_json(400, {"error": "A valid model is required."})
+                    return
+                body = {"model": model}
             elif action == "compact":
                 message_id = payload.get("id")
                 if (
@@ -2048,10 +2195,10 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             transcript_route = self._transcript_route()
             if transcript_route:
                 session_id, action = transcript_route
-                if action != "agents":
+                if action != "choices":
                     self._send_json(405, {"error": "Method not allowed."})
                     return
-                self._serve_transcript_agents(session_id)
+                self._serve_transcript_choices(session_id)
                 return
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("GET")
@@ -2105,7 +2252,7 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             transcript_route = self._transcript_route()
             if transcript_route:
                 session_id, action = transcript_route
-                if action == "agents":
+                if action == "choices":
                     self._send_json(405, {"error": "Method not allowed."})
                     return
                 self._proxy_transcript_action(session_id, action)

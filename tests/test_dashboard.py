@@ -327,6 +327,7 @@ OC_SESSIONS_SAMPLE = [
 ]
 
 OC_AGENTS_SAMPLE = [
+    {"id": "plan", "name": "Plan"},
     {"id": "build", "name": "Build"},
     {"id": "Build-GLM", "name": "Build-GLM"},
     {"id": "explore", "name": "Explore"},
@@ -1144,9 +1145,12 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     projects: ClassVar[list] = []
     session_details: ClassVar[dict] = {}
     transcript_agents: ClassVar[list] = []
+    transcript_models: ClassVar[list] = []
     agent_queries: ClassVar[list] = []
+    model_queries: ClassVar[list] = []
     posted_prompt: ClassVar[object] = None
     switched_agent: ClassVar[object] = None
+    switched_model: ClassVar[object] = None
     compact_request: ClassVar[object] = None
     transcript_action_status: ClassVar[int] = 200
     created_session_payload: ClassVar[object] = None
@@ -1241,6 +1245,10 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
             self.__class__.agent_queries.append(query)
             self._reply({"location": {}, "data": self.transcript_agents or OC_AGENTS_SAMPLE})
             return
+        if parsed.path == "/api/model":
+            self.__class__.model_queries.append(query)
+            self._reply({"location": {}, "data": self.transcript_models})
+            return
         if parsed.path == "/api/session" and "order" in query:
             self._session_page(query)
             return
@@ -1291,18 +1299,20 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         parsed = urllib.parse.urlsplit(self.path)
-        if re.fullmatch(r"/api/session/([^/]+)/(prompt|agent|compact)", parsed.path):
+        if re.fullmatch(r"/api/session/([^/]+)/(prompt|agent|model|compact)", parsed.path):
             length = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(length)) if length else {}
             if parsed.path.endswith("/prompt"):
                 self.__class__.posted_prompt = payload
             elif parsed.path.endswith("/agent"):
                 self.__class__.switched_agent = payload
+            elif parsed.path.endswith("/model"):
+                self.__class__.switched_model = payload
             else:
                 self.__class__.compact_request = payload
             if self.transcript_action_status != 200:
                 self._reply({"error": "action rejected"}, self.transcript_action_status)
-            elif parsed.path.endswith("/agent"):
+            elif parsed.path.endswith(("/agent", "/model")):
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -2263,9 +2273,12 @@ class TestTranscriptProxy(ServiceTestCase):
         cls._orig_missing = set(FakeOpenCodeHandler.missing_message_sessions)
         cls._orig_session_details = FakeOpenCodeHandler.session_details
         cls._orig_agents = FakeOpenCodeHandler.transcript_agents
+        cls._orig_models = FakeOpenCodeHandler.transcript_models
         cls._orig_agent_queries = FakeOpenCodeHandler.agent_queries
+        cls._orig_model_queries = FakeOpenCodeHandler.model_queries
         cls._orig_posted_prompt = FakeOpenCodeHandler.posted_prompt
         cls._orig_switched_agent = FakeOpenCodeHandler.switched_agent
+        cls._orig_switched_model = FakeOpenCodeHandler.switched_model
         cls._orig_compact_request = FakeOpenCodeHandler.compact_request
         cls._orig_action_status = FakeOpenCodeHandler.transcript_action_status
         FakeOpenCodeHandler.session_messages = {
@@ -2276,19 +2289,72 @@ class TestTranscriptProxy(ServiceTestCase):
             "ses_transcript": {
                 "id": "ses_transcript",
                 "agent": "Build-GLM",
+                "model": {"id": "glm-5", "providerID": "zai"},
                 "location": {"directory": "/workspace/with spaces/project"},
             }
         }
         FakeOpenCodeHandler.transcript_agents = [
-            {"id": "plan", "name": "Plan", "mode": "primary", "hidden": False},
-            {"id": "build", "name": "Build", "mode": "primary", "hidden": False},
+            {
+                "id": "plan",
+                "name": "Plan",
+                "mode": "primary",
+                "hidden": False,
+                "model": {
+                    "providerID": "openai",
+                    "modelID": "gpt-5",
+                    "variant": "high",
+                },
+            },
+            {
+                "id": "build",
+                "name": "Build",
+                "mode": "primary",
+                "hidden": False,
+                "model": {"providerID": "zai", "modelID": "glm-5"},
+            },
             {"id": "Build-GLM", "name": "Build-GLM", "mode": "all", "hidden": False},
             {"id": "explore", "name": "Explore", "mode": "subagent", "hidden": False},
             {"id": "hidden", "name": "Hidden", "mode": "primary", "hidden": True},
         ]
+        FakeOpenCodeHandler.transcript_models = [
+            {
+                "id": "glm-5",
+                "modelID": "glm-5",
+                "providerID": "zai",
+                "name": "GLM 5",
+                "enabled": True,
+                "status": "active",
+            },
+            {
+                "id": "gpt-5",
+                "modelID": "gpt-5",
+                "providerID": "openai",
+                "name": "GPT 5",
+                "enabled": True,
+                "status": "active",
+            },
+            {
+                "id": "disabled-model",
+                "modelID": "disabled-model",
+                "providerID": "local",
+                "name": "Disabled",
+                "enabled": False,
+                "status": "active",
+            },
+            {
+                "id": "old-model",
+                "modelID": "old-model",
+                "providerID": "local",
+                "name": "Deprecated",
+                "enabled": True,
+                "status": "deprecated",
+            },
+        ]
         FakeOpenCodeHandler.agent_queries = []
+        FakeOpenCodeHandler.model_queries = []
         FakeOpenCodeHandler.posted_prompt = None
         FakeOpenCodeHandler.switched_agent = None
+        FakeOpenCodeHandler.switched_model = None
         FakeOpenCodeHandler.compact_request = None
         FakeOpenCodeHandler.transcript_action_status = 200
         cls.state = server.State()
@@ -2307,9 +2373,11 @@ class TestTranscriptProxy(ServiceTestCase):
     def setUp(self):
         FakeOpenCodeHandler.posted_prompt = None
         FakeOpenCodeHandler.switched_agent = None
+        FakeOpenCodeHandler.switched_model = None
         FakeOpenCodeHandler.compact_request = None
         FakeOpenCodeHandler.transcript_action_status = 200
         FakeOpenCodeHandler.agent_queries = []
+        FakeOpenCodeHandler.model_queries = []
 
     @classmethod
     def tearDownClass(cls):
@@ -2320,9 +2388,12 @@ class TestTranscriptProxy(ServiceTestCase):
         FakeOpenCodeHandler.missing_message_sessions = cls._orig_missing
         FakeOpenCodeHandler.session_details = cls._orig_session_details
         FakeOpenCodeHandler.transcript_agents = cls._orig_agents
+        FakeOpenCodeHandler.transcript_models = cls._orig_models
         FakeOpenCodeHandler.agent_queries = cls._orig_agent_queries
+        FakeOpenCodeHandler.model_queries = cls._orig_model_queries
         FakeOpenCodeHandler.posted_prompt = cls._orig_posted_prompt
         FakeOpenCodeHandler.switched_agent = cls._orig_switched_agent
+        FakeOpenCodeHandler.switched_model = cls._orig_switched_model
         FakeOpenCodeHandler.compact_request = cls._orig_compact_request
         FakeOpenCodeHandler.transcript_action_status = cls._orig_action_status
         server.OPENCODE_URL = cls._orig_url
@@ -2428,29 +2499,41 @@ class TestTranscriptProxy(ServiceTestCase):
                 {"error": "OpenCode is not available."},
             )
 
-    def test_agents_are_scoped_to_session_location_and_primary_modes(self):
-        status, payload = self.fetch_json("/api/opencode/session/ses_transcript/agents")
+    def test_choices_are_scoped_and_filter_agents_and_models(self):
+        status, payload = self.fetch_json("/api/opencode/session/ses_transcript/choices")
         self.assertEqual(status, 200)
         self.assertEqual(payload["agent"], "Build-GLM")
+        self.assertEqual(payload["model"], {"id": "glm-5", "providerID": "zai"})
         self.assertEqual(
             [(agent["id"], agent["name"]) for agent in payload["agents"]],
             [("plan", "Plan"), ("build", "Build"), ("Build-GLM", "Build-GLM")],
         )
         self.assertEqual(
-            FakeOpenCodeHandler.agent_queries[-1],
-            {"location[directory]": ["/workspace/with spaces/project"]},
+            payload["agents"][0]["model"],
+            {"id": "gpt-5", "providerID": "openai", "variant": "high"},
         )
+        self.assertEqual(
+            payload["agents"][1]["model"],
+            {"id": "glm-5", "providerID": "zai"},
+        )
+        self.assertEqual(
+            [(model["id"], model["name"]) for model in payload["models"]],
+            [("glm-5", "GLM 5"), ("gpt-5", "GPT 5")],
+        )
+        expected_query = {"location[directory]": ["/workspace/with spaces/project"]}
+        self.assertEqual(FakeOpenCodeHandler.agent_queries[-1], expected_query)
+        self.assertEqual(FakeOpenCodeHandler.model_queries[-1], expected_query)
 
-    def test_agents_require_sign_in_and_unknown_session_is_not_proxied(self):
+    def test_choices_require_sign_in_and_unknown_session_is_not_proxied(self):
         request = urllib.request.Request(
-            self.dashboard_base + "/api/opencode/session/ses_transcript/agents"
+            self.dashboard_base + "/api/opencode/session/ses_transcript/choices"
         )
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(ctx.exception.code, 401)
         ctx.exception.close()
         self.assert_http_error(
-            "/api/opencode/session/ses_missing/agents",
+            "/api/opencode/session/ses_missing/choices",
             404,
             {"error": "Session or OpenCode resource not found."},
         )
@@ -2523,7 +2606,7 @@ class TestTranscriptProxy(ServiceTestCase):
         ctx.exception.close()
         self.assertIsNone(FakeOpenCodeHandler.posted_prompt)
 
-    def test_agent_switch_and_compaction_are_native_session_actions(self):
+    def test_agent_model_switch_and_compaction_are_native_session_actions(self):
         self.assertEqual(
             self.post_json(
                 "/api/opencode/session/ses_transcript/agent",
@@ -2532,6 +2615,17 @@ class TestTranscriptProxy(ServiceTestCase):
             (200, {"ok": True}),
         )
         self.assertEqual(FakeOpenCodeHandler.switched_agent, {"agent": "Build-GLM"})
+        self.assertEqual(
+            self.post_json(
+                "/api/opencode/session/ses_transcript/model",
+                {"model": {"id": "gpt-5", "providerID": "openai", "variant": "high"}},
+            ),
+            (200, {"ok": True}),
+        )
+        self.assertEqual(
+            FakeOpenCodeHandler.switched_model,
+            {"model": {"id": "gpt-5", "providerID": "openai", "variant": "high"}},
+        )
         self.assertEqual(
             self.post_json(
                 "/api/opencode/session/ses_transcript/compact",
@@ -2546,9 +2640,13 @@ class TestTranscriptProxy(ServiceTestCase):
 
     def test_agent_and_compaction_payloads_are_validated(self):
         FakeOpenCodeHandler.switched_agent = None
+        FakeOpenCodeHandler.switched_model = None
         FakeOpenCodeHandler.compact_request = None
         for path, payload in (
             ("/agent", {"agent": " invalid"}),
+            ("/model", {"model": {"id": "gpt-5"}}),
+            ("/model", {"model": {"id": "gpt-5", "providerID": "openai", "extra": True}}),
+            ("/model", {"model": {"id": "gpt-5", "providerID": "openai", "variant": 1}}),
             ("/compact", {"id": "wrong"}),
         ):
             request = urllib.request.Request(
@@ -2562,6 +2660,7 @@ class TestTranscriptProxy(ServiceTestCase):
             self.assertEqual(ctx.exception.code, 400)
             ctx.exception.close()
         self.assertIsNone(FakeOpenCodeHandler.switched_agent)
+        self.assertIsNone(FakeOpenCodeHandler.switched_model)
         self.assertIsNone(FakeOpenCodeHandler.compact_request)
 
     def test_conflict_from_opencode_is_reported(self):
@@ -2749,6 +2848,11 @@ class TestOpenCodeSessionEndpoints(ServiceTestCase):
         cls._orig_url = server.OPENCODE_URL
         cls._orig_pw = server.OPENCODE_PASSWORD
         cls._orig_project_root = server.PROJECT_ROOT
+        cls._orig_session_agents = FakeOpenCodeHandler.transcript_agents
+        FakeOpenCodeHandler.transcript_agents = [
+            {"id": "plan", "name": "Plan", "mode": "primary", "hidden": False},
+            {"id": "build", "name": "Build", "mode": "primary", "hidden": False},
+        ]
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         cls.project_root = Path(directory.name) / "workspace_git"
@@ -2830,6 +2934,7 @@ class TestOpenCodeSessionEndpoints(ServiceTestCase):
         server.OPENCODE_PASSWORD = cls._orig_pw
         server.PROJECT_ROOT = cls._orig_project_root
         FakeOpenCodeHandler.projects = []
+        FakeOpenCodeHandler.transcript_agents = cls._orig_session_agents
         FakeOpenCodeHandler.created_session_payload = None
         FakeOpenCodeHandler.create_session_status = 201
         cls.stop_service()
@@ -2907,9 +3012,38 @@ class TestOpenCodeSessionEndpoints(ServiceTestCase):
         )
         self.assertEqual(
             FakeOpenCodeHandler.created_session_payload,
-            {"location": {"directory": str(self.workspace_repo.resolve())}},
+            {
+                "location": {"directory": str(self.workspace_repo.resolve())},
+                "agent": "plan",
+            },
         )
+        self.assertEqual(payload["agent"], "plan")
         self.assertNotIn(FakeOpenCodeHandler.password, json.dumps(payload))
+
+    def test_create_session_requires_an_available_plan_agent(self):
+        previous_agents = FakeOpenCodeHandler.transcript_agents
+        FakeOpenCodeHandler.transcript_agents = [
+            {"id": "build", "name": "Build", "mode": "primary", "hidden": False}
+        ]
+        FakeOpenCodeHandler.created_session_payload = None
+        try:
+            request = urllib.request.Request(
+                self.dashboard_base + "/api/opencode/session",
+                data=json.dumps({"directory": str(self.workspace_repo.resolve())}).encode(),
+                headers={"Content-Type": "application/json", "Cookie": self.cookie},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(ctx.exception.code, 409)
+            self.assertEqual(
+                json.loads(ctx.exception.read()),
+                {"error": "This project does not have an available Plan agent."},
+            )
+            ctx.exception.close()
+            self.assertIsNone(FakeOpenCodeHandler.created_session_payload)
+        finally:
+            FakeOpenCodeHandler.transcript_agents = previous_agents
 
     def test_create_session_rejects_arbitrary_and_noncanonical_paths(self):
         for directory in (
@@ -3585,10 +3719,21 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="compact-question-next"', body)
         self.assertIn('id="compact-agent-count"', body)
         self.assertIn('id="transcript-compact"', body)
+        self.assertIn('id="transcript-title-controls"', body)
         self.assertIn('id="transcript-agent"', body)
+        self.assertIn('id="transcript-model-toggle"', body)
+        self.assertIn('id="transcript-model-default"', body)
+        self.assertIn('id="transcript-model-search"', body)
+        self.assertIn('id="transcript-activity-spinner"', body)
+        self.assertIn('id="transcript-using-status"', body)
         self.assertIn('id="transcript-prompt"', body)
+        self.assertIn('class="transcript-input-row"', body)
         self.assertIn('id="transcript-send"', body)
+        self.assertIn("M12 19V5", body)
+        self.assertNotIn("Send ↵", body)
         self.assertIn('id="transcript-compose-status"', body)
+        self.assertIn('title="Enter to send · Shift+Enter for a new line"', body)
+        self.assertIn('aria-label="Send reply"', body)
         # System card: hardware first, llama.cpp last, each its own section.
         self.assertIn('id="compact-hw"', body)
         self.assertIn('id="compact-today"', body)
@@ -3599,7 +3744,11 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="compact-sessions"', body)
         self.assertIn("compact-sessions-list", body)
         self.assertIn('class="new-session-button" id="compact-new-session-button"', body)
+        self.assertIn("A new session will open in OpenCode with the Plan agent.", body)
         _, js, _ = self.get("/app.js")
+        self.assertIn("async function changeTranscriptAgent", js)
+        self.assertIn("Agent changes use their configured model when available.", js)
+        self.assertIn("function restoreTranscriptAgentModel", js)
         # The toggle swaps body classes and remembers the choice.
         self.assertIn("VIEW_MODE_PREFERENCE_KEY", js)
         self.assertIn("function applyViewMode", js)
@@ -3623,14 +3772,25 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function updatePendingQuestionMap", js)
         self.assertIn("pendingQuestionBySession", js)
         self.assertIn("function handleCompactSessionSelectClick", js)
-        self.assertIn("function fetchTranscriptAgents(t)", js)
-        self.assertIn("function refreshTranscriptAgent(t)", js)
+        self.assertIn("function fetchTranscriptChoices(t)", js)
+        self.assertIn("function refreshTranscriptChoices(t)", js)
         self.assertIn("function changeTranscriptAgent(agentId)", js)
+        self.assertIn("function changeTranscriptModel(model)", js)
+        self.assertIn("function renderTranscriptModelOptions(t)", js)
+        self.assertIn("function renderTranscriptActivity(t)", js)
+        self.assertIn('row.status === "working"', js)
+        self.assertIn("function transcriptQuestionMarkerHtml(t, note)", js)
+        self.assertIn('closest(".transcript-question-marker")', js)
+        self.assertIn("haystack.toLocaleLowerCase().includes(query)", js)
         self.assertIn("function sendTranscriptPrompt()", js)
         self.assertIn("function compactTranscriptContext(commandDraft = null)", js)
         self.assertIn('text.trim() === "/compact"', js)
         self.assertIn("body: JSON.stringify({ id: attempt.id, text: attempt.text })", js)
         self.assertIn("body: JSON.stringify({ id: attempt.id })", js)
+        self.assertIn("id: model.id,", js)
+        self.assertIn("providerID: model.providerID,", js)
+        self.assertIn('...(typeof model.variant === "string"', js)
+        self.assertIn('transcriptActionEndpoint(t.sessionId, "choices")', js)
         self.assertIn('event.key !== "Enter"', js)
         self.assertIn("event.shiftKey", js)
         self.assertIn("transcriptDrafts.set(transcript.sessionId", js)
@@ -3777,6 +3937,13 @@ class TestDashboardServer(unittest.TestCase):
         )
         self.assertIn("#compact-transcript-host", css)
         self.assertIn(".transcript-composer {", css)
+        self.assertIn(".transcript-title-controls {", css)
+        self.assertIn(".transcript-model-menu {", css)
+        self.assertIn(".transcript-context-row {", css)
+        self.assertIn(".transcript-input-row {", css)
+        self.assertIn(".transcript-spinner {", css)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+        self.assertIn(".transcript-question-marker {", css)
         self.assertIn("#transcript-prompt {", css)
         self.assertIn("--font-prose,", css)
         self.assertIn("font-size: 1rem;\n  line-height: 1.65;\n  letter-spacing: normal;", css)

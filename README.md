@@ -99,16 +99,22 @@ A local, dependency-free dashboard that shows, in one page:
   fetched through the dashboard's own authenticated proxy, rendered as
   untrusted input, and never written to the dashboard database. Selecting a
   pending question instead shows its details and answer controls in the left
-  card, with long question text wrapping the same way. The transcript composer
-  can send a multiline follow-up to the same session: Enter sends, Shift+Enter
-  inserts a newline, and the agent picker lists eligible primary agents
-  configured in OpenCode for that session's project rather than a dashboard
-  hardcoded list. The composer uses the transcript's readable prose typography.
-  Replies are queued through OpenCode, drafts are kept per
-  session in the current page only, and an ambiguous network result can be
-  retried with the same request ID. **Compact** invokes OpenCode's native
-  context-compaction action; entering `/compact` invokes that same action
-  instead of sending the command as prompt text. Stop/cancel and general
+  card, with long question text wrapping the same way. In the transcript title,
+  a compact, labeled Agent selector uses choices from OpenCode for that
+  session's project. Model selection is an advanced override behind a compact
+  icon that opens a searchable list; changing Agent applies its configured model
+  when available. The context line shows the current agent and model, plus an
+  OpenCode-style activity spinner while the session is running. A pending
+  question adds a clickable marker at the end of the transcript to reopen its
+  inline answer controls. The multiline composer uses
+  the transcript's readable prose typography: Enter sends, Shift+Enter inserts
+  a newline, and an icon-only Send button sits beside the text box with keyboard
+  instructions on hover. Reply status is right-aligned beside the current
+  context. Replies are queued through OpenCode, drafts are kept per session in
+  the current page only, and ambiguous delivery can be retried with the same
+  request ID. **Compact** invokes OpenCode's native context-compaction action;
+  entering `/compact` invokes that action instead of sending it as prompt text.
+  New sessions always start with OpenCode's Plan agent. Stop/cancel and general
   slash-command support are not included. See the
   [compact transcript interaction spec](docs/specs/PAGE_compact-transcript.md)
   for the API and behavior contract. The layout and keyboard shortcuts above
@@ -503,7 +509,7 @@ so switching between worktrees keeps one shared history.
 
 | Source        | Endpoints / files                                                     |
 | ------------- | --------------------------------------------------------------------- |
-| OpenCode      | `GET /api/info`, `/api/project`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/permission/request`, `/api/session/{id}/message` (paginated, usage metadata only), per-session form routes, SSE `/api/event`; `POST /api/session` creates a session at a selected location |
+| OpenCode      | `GET /api/info`, `/api/project`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/model`, `/api/permission/request`, `/api/session/{id}/message` (paginated, usage metadata only), per-session form routes, SSE `/api/event`; `POST /api/session` creates a session at a selected location with the Plan agent |
 | llama.cpp     | `GET /health`, `GET /slots`, `GET /props` (no `--metrics` needed)     |
 | CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
 | GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
@@ -511,7 +517,8 @@ so switching between worktrees keeps one shared history.
 The dashboard serves `GET /api/summary` (JSON snapshot of everything the
 collectors gathered), session-start routes `GET /api/opencode/projects`
 (OpenCode-known projects plus direct workspace folders) and
-`POST /api/opencode/session` (create an empty session at a listed directory),
+`POST /api/opencode/session` (create a session at a listed directory using
+OpenCode's Plan agent),
 server-side OpenCode form routes:
 `GET /api/opencode/session/{sessionID}/form/{formID}` and
 `POST /api/opencode/session/{sessionID}/form/{formID}/reply`, the read-only
@@ -519,10 +526,10 @@ transcript proxy
 `GET /api/opencode/session/{sessionID}/messages?limit&cursor` (one
 cursor-paginated page of OpenCode message history at a time; content passes
 straight to the browser and is never persisted), transcript interaction
-routes `GET /api/opencode/session/{sessionID}/agents` and
-`POST /api/opencode/session/{sessionID}/{agent|prompt|compact}` (agent choices
-are scoped to the session's OpenCode project, and prompt text is proxied but
-never persisted), and read-only
+routes `GET /api/opencode/session/{sessionID}/choices` and
+`POST /api/opencode/session/{sessionID}/{agent|model|prompt|compact}` (agent
+and model choices are scoped to the session's OpenCode project, and prompt text
+is proxied but never persisted), and read-only
 views over the persistent history:
 `GET /api/history/sessions?limit&offset&status&agent&model&project&q`,
 `GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`
@@ -531,8 +538,8 @@ current month, with `earliest_month` and `current_month` for the pager —
 plus a `today` section for the daily card). Session creation rechecks the
 selected directory against the current OpenCode project list and workspace
 folders before sending the request upstream. The server attaches local
-OpenCode credentials to upstream form, session, agent, prompt, and compaction
-requests.
+OpenCode credentials to upstream form, session, agent, model, prompt, and
+compaction requests.
 
 The sign-in API is the only part served without a session:
 `GET /api/auth/status` (what the gate should show), `POST /api/auth/setup`
