@@ -4149,24 +4149,16 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("if (activeQuestion !== submittedQuestion) return", submit)
 
         answered = js[
-            js.index("function updateQuestionStatusLocally") : js.index(
-                "function statusBlockClass"
-            )
+            js.index("function updateQuestionStatusLocally") : js.index("function statusBlockClass")
         ]
         self.assertIn("form_status: formStatus", answered)
         self.assertIn("updatePendingQuestionMap(liveNotifications)", answered)
-        close = js[
-            js.index("function closeQuestion") : js.index(
-                "function processAttentionAlerts"
-            )
-        ]
+        close = js[js.index("function closeQuestion") : js.index("function processAttentionAlerts")]
         self.assertIn("if (returnToChat || mobileRoute.fromChat)", close)
         self.assertIn("else if (mobileRoute.fromSessions)", close)
         self.assertIn("window.history.back()", close)
         self.assertIn("mobileRoute.questionOrigin", close)
-        route = js[
-            js.index("function openMobileRoute") : js.index("function showMobileChat")
-        ]
+        route = js[js.index("function openMobileRoute") : js.index("function showMobileChat")]
         self.assertIn("fromSessions: Boolean(route.formId && fromSessions)", route)
         self.assertIn("questionOrigin: route.formId ? { ...mobileRoute }", route)
 
