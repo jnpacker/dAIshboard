@@ -3792,15 +3792,31 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-compact"', body)
         self.assertIn('id="transcript-title-controls"', body)
         self.assertIn('id="transcript-agent-toggle"', body)
+        self.assertEqual(body.count('id="transcript-agent-toggle"'), 1)
         self.assertIn('id="transcript-agent-menu"', body)
         self.assertIn('id="transcript-agent-options"', body)
+        self.assertIn('<span class="transcript-choice-kind">Agent</span>', body)
         self.assertNotIn('id="transcript-agent"', body)
         self.assertIn('id="transcript-model-toggle"', body)
+        self.assertEqual(body.count('id="transcript-model-toggle"'), 1)
+        self.assertIn('<span class="transcript-choice-kind">Model</span>', body)
         self.assertIn('id="transcript-model-default"', body)
         self.assertIn('id="transcript-model-search"', body)
         self.assertIn('id="transcript-activity-spinner"', body)
         self.assertIn('id="transcript-using-status"', body)
         self.assertIn('id="transcript-prompt"', body)
+        self.assertLess(
+            body.index('id="status-detail-heading"'),
+            body.index('id="transcript-title-controls"'),
+        )
+        self.assertLess(
+            body.index('id="transcript-title-controls"'),
+            body.index('id="compact-transcript-navigation"'),
+        )
+        self.assertLess(
+            body.index('id="transcript-title-controls"'),
+            body.index('class="transcript-composer"'),
+        )
         self.assertLess(
             body.index('id="transcript-title-controls"'),
             body.index('id="transcript-prompt-form"'),
@@ -4048,6 +4064,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".transcript-composer {", css)
         self.assertIn(".transcript-title-controls {", css)
         self.assertIn(".transcript-choice-menu {", css)
+        self.assertIn(".transcript-agent-toggle:hover:not(:disabled)", css)
+        self.assertIn("top: calc(100% + 5px);", css)
         self.assertIn(".transcript-agent-option", css)
         self.assertIn(".transcript-model-option", css)
         self.assertIn(".transcript-context-row {", css)
