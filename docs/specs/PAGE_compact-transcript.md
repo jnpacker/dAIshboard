@@ -81,11 +81,13 @@ compaction without leaving the dashboard.
 - Completed OpenCode `question` tool calls render their prompts and submitted
   answers inline at the tool's chronological position in the assistant
   conversation. Each field shows its question and answer, including selected
-  option labels, multi-select values, and typed/custom text. Completed question
-  calls are shown as question/answer exchanges instead of being hidden inside
-  the collapsed **Tool calls** section. Pending or cancelled calls are not
-  presented as answered. This comes from OpenCode's session-message history;
-  the dashboard does not persist question or answer content.
+  option labels, multi-select values, and typed/custom text. The exchange title
+  uses the same amber attention color as pending questions in Agents & Sessions.
+  Completed question calls are shown as question/answer exchanges instead of
+  being hidden inside the collapsed **Tool calls** section. Pending or cancelled
+  calls are not presented as answered. This comes from OpenCode's
+  session-message history; the dashboard does not persist question or answer
+  content.
 - Answering from any compact question entry point (session row, status graph,
   transcript marker, notification, or the phone workspace) returns to the
   conversation for that same session. If its transcript was already open,
@@ -206,7 +208,8 @@ compaction content are not written to SQLite or server logs.
   returning preserves the transcript viewport and draft.
 - [ ] Verify completed question-tool prompts and answers appear inline in
   transcript order, including multiple questions, option labels, custom text,
-  refreshes, and safe rendering of untrusted content.
+  refreshes, and safe rendering of untrusted content; verify the exchange title
+  uses the same amber color as pending questions in Agents & Sessions.
 - [ ] Verify answering from session rows, status squares, transcript markers,
   and question notifications returns to the same session conversation without
   automatically opening another pending session; preserve an existing draft

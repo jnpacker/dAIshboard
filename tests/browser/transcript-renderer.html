@@ -136,6 +136,13 @@
       };
       rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([questionTurn]);
       const questionText = rendered.querySelector(".tmsg-content").textContent;
+      const questionTitle = rendered.querySelector(".tquestion-answers-title");
+      const amberProbe = document.createElement("span");
+      amberProbe.className = "transcript-question-marker-action";
+      document.body.append(amberProbe);
+      check("completed question title uses the pending-question amber",
+        questionTitle && getComputedStyle(questionTitle).color === getComputedStyle(amberProbe).color);
+      amberProbe.remove();
       check("completed question prompts and answers appear in the conversation",
         rendered.querySelectorAll(".tquestion-answer").length === 2 &&
         questionText.includes("Where should the change be deployed?") &&
