@@ -100,11 +100,13 @@ A local, dependency-free dashboard that shows, in one page:
   untrusted input, and never written to the dashboard database. Selecting a
   pending question instead shows its details and answer controls in the left
   card, with long question text wrapping the same way. In the transcript title,
-  a compact Agent selector and searchable Model picker use choices from
-  OpenCode for that session's project. The context line shows the current agent
-  and model, plus OpenCode's square-grid activity spinner while the session is
-  running. A pending question adds a clickable marker at the end of the
-  transcript to reopen its inline answer controls. The multiline composer uses
+  a compact, labeled Agent selector uses choices from OpenCode for that
+  session's project. Model selection is an advanced override behind a compact
+  icon that opens a searchable list; changing Agent applies its configured model
+  when available. The context line shows the current agent and model, plus an
+  OpenCode-style square-grid activity spinner while the session is running. A
+  pending question adds a clickable marker at the end of the transcript to
+  reopen its inline answer controls. The multiline composer uses
   the transcript's readable prose typography: Enter sends, Shift+Enter inserts
   a newline, and an icon-only Send button sits beside the text box with keyboard
   instructions on hover. Screenshots can be pasted into the composer, previewed,

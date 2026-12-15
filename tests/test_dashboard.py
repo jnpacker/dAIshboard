@@ -2294,8 +2294,24 @@ class TestTranscriptProxy(ServiceTestCase):
             }
         }
         FakeOpenCodeHandler.transcript_agents = [
-            {"id": "plan", "name": "Plan", "mode": "primary", "hidden": False},
-            {"id": "build", "name": "Build", "mode": "primary", "hidden": False},
+            {
+                "id": "plan",
+                "name": "Plan",
+                "mode": "primary",
+                "hidden": False,
+                "model": {
+                    "providerID": "openai",
+                    "modelID": "gpt-5",
+                    "variant": "high",
+                },
+            },
+            {
+                "id": "build",
+                "name": "Build",
+                "mode": "primary",
+                "hidden": False,
+                "model": {"providerID": "zai", "modelID": "glm-5"},
+            },
             {"id": "Build-GLM", "name": "Build-GLM", "mode": "all", "hidden": False},
             {"id": "explore", "name": "Explore", "mode": "subagent", "hidden": False},
             {"id": "hidden", "name": "Hidden", "mode": "primary", "hidden": True},
@@ -2493,6 +2509,14 @@ class TestTranscriptProxy(ServiceTestCase):
             [("plan", "Plan"), ("build", "Build"), ("Build-GLM", "Build-GLM")],
         )
         self.assertEqual(
+            payload["agents"][0]["model"],
+            {"id": "gpt-5", "providerID": "openai", "variant": "high"},
+        )
+        self.assertEqual(
+            payload["agents"][1]["model"],
+            {"id": "glm-5", "providerID": "zai"},
+        )
+        self.assertEqual(
             [(model["id"], model["name"]) for model in payload["models"]],
             [("glm-5", "GLM 5"), ("gpt-5", "GPT 5")],
         )
@@ -2658,13 +2682,13 @@ class TestTranscriptProxy(ServiceTestCase):
         self.assertEqual(
             self.post_json(
                 "/api/opencode/session/ses_transcript/model",
-                {"model": {"id": "gpt-5", "providerID": "openai"}},
+                {"model": {"id": "gpt-5", "providerID": "openai", "variant": "high"}},
             ),
             (200, {"ok": True}),
         )
         self.assertEqual(
             FakeOpenCodeHandler.switched_model,
-            {"model": {"id": "gpt-5", "providerID": "openai"}},
+            {"model": {"id": "gpt-5", "providerID": "openai", "variant": "high"}},
         )
         self.assertEqual(
             self.post_json(
@@ -2686,6 +2710,7 @@ class TestTranscriptProxy(ServiceTestCase):
             ("/agent", {"agent": " invalid"}),
             ("/model", {"model": {"id": "gpt-5"}}),
             ("/model", {"model": {"id": "gpt-5", "providerID": "openai", "extra": True}}),
+            ("/model", {"model": {"id": "gpt-5", "providerID": "openai", "variant": 1}}),
             ("/compact", {"id": "wrong"}),
         ):
             request = urllib.request.Request(
@@ -3761,6 +3786,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-title-controls"', body)
         self.assertIn('id="transcript-agent"', body)
         self.assertIn('id="transcript-model-toggle"', body)
+        self.assertIn('id="transcript-model-default"', body)
         self.assertIn('id="transcript-model-search"', body)
         self.assertIn('id="transcript-activity-spinner"', body)
         self.assertIn('id="transcript-using-status"', body)
@@ -3784,7 +3810,11 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="compact-sessions"', body)
         self.assertIn("compact-sessions-list", body)
         self.assertIn('class="new-session-button" id="compact-new-session-button"', body)
+        self.assertIn("A new session will open in OpenCode with the Plan agent.", body)
         _, js, _ = self.get("/app.js")
+        self.assertIn("async function changeTranscriptAgent", js)
+        self.assertIn("Agent changes use their configured model when available.", js)
+        self.assertIn("function restoreTranscriptAgentModel", js)
         # The toggle swaps body classes and remembers the choice.
         self.assertIn("VIEW_MODE_PREFERENCE_KEY", js)
         self.assertIn("function applyViewMode", js)
@@ -3826,10 +3856,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("transcriptDrafts.set(t.sessionId", js)
         self.assertIn("TRANSCRIPT_IMAGE_BYTES_MAX = 5 * 1024 * 1024", js)
         self.assertIn("body: JSON.stringify({ id: attempt.id })", js)
-        self.assertIn(
-            "body: JSON.stringify({ model: { id: model.id, providerID: model.providerID } })",
-            js,
-        )
+        self.assertIn("id: model.id,", js)
+        self.assertIn("providerID: model.providerID,", js)
+        self.assertIn('...(typeof model.variant === "string"', js)
         self.assertIn('transcriptActionEndpoint(t.sessionId, "choices")', js)
         self.assertIn('event.key !== "Enter"', js)
         self.assertIn("event.shiftKey", js)
