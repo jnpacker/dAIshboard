@@ -28,6 +28,7 @@ const TRANSCRIPT_TOOL_OUTPUT_MAX = 8000; // chars shown per expanded tool call
 const TRANSCRIPT_REFRESH_MS = 4000; // live-follow poll while a transcript is open
 const TRANSCRIPT_AGENT_REFRESH_MS = 15000; // sync agent selection with other OpenCode clients
 const TRANSCRIPT_FOLLOW_PX = 32; // "at the end" tolerance for following new messages
+const TRANSCRIPT_STATUS_NOTICE_MS = 4000; // keep success feedback brief
 const TRANSCRIPT_IMAGE_COUNT_MAX = 4;
 const TRANSCRIPT_IMAGE_BYTES_MAX = 5 * 1024 * 1024;
 const TRANSCRIPT_IMAGES_BYTES_MAX = 10 * 1024 * 1024;
@@ -605,7 +606,7 @@ function renderCompactStatus() {
     ? "Pending question"
     : "Conversation";
   transcriptHost.hidden = !transcriptActive;
-  $("transcript-title-controls").hidden = !transcriptActive;
+  $("transcript-choice-controls").hidden = !transcriptActive;
   if (!transcriptActive && transcript) {
     transcript.agentMenuOpen = false;
     transcript.modelMenuOpen = false;
@@ -893,6 +894,7 @@ function openTranscript(sessionId, openUrl = "") {
   if (!sessionId) return;
   if (transcript) {
     if (transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+    clearTranscriptStatusTimers(transcript);
     if (transcript.sessionId !== sessionId) {
       transcriptDraft(transcript);
     }
@@ -922,6 +924,7 @@ function openTranscript(sessionId, openUrl = "") {
     modelError: "",
     agentStatus: "",
     modelStatus: "",
+    statusErrors: {},
     agentMenuOpen: false,
     agentSwitching: false,
     modelSwitching: false,
@@ -967,6 +970,7 @@ function openTranscript(sessionId, openUrl = "") {
 function closeTranscript() {
   if (!transcript) return;
   if (transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+  clearTranscriptStatusTimers(transcript);
   transcriptDraft(transcript);
   transcript.agentMenuOpen = false;
   transcript.modelMenuOpen = false;
@@ -1087,13 +1091,52 @@ function renderTranscriptActivity(t) {
   const running = Boolean(
     row && row.status === "working" && !pendingQuestionBySession.has(t.sessionId)
   );
-  using.textContent = running
+  const notice = transcriptNoticeMessage(t);
+  const activity = running
     ? "OpenCode is working"
     : t.agentId
       ? "Ready to reply"
       : "Choose an agent";
+  using.textContent = notice
+    ? running
+      ? `${activity} · ${notice}`
+      : notice
+    : activity;
+  using.title = using.textContent;
   spinner.hidden = !running;
   spinner.title = running ? "OpenCode is working" : "";
+}
+
+function transcriptNoticeMessage(t) {
+  return t.modelSyncError || t.agentError || t.modelError ||
+    t.statusErrors.agentStatus || t.statusErrors.modelStatus ||
+    t.statusErrors.compactStatus ||
+    (t.modelSwitching && t.modelStatus) ||
+    (t.agentSwitching && t.agentStatus) ||
+    t.modelStatus || t.agentStatus || t.compactStatus || "";
+}
+
+function setTranscriptStatus(t, field, message, transient = false, error = false) {
+  const timerField = `${field}Timer`;
+  if (t[timerField]) clearTimeout(t[timerField]);
+  t[timerField] = null;
+  t[field] = message;
+  t.statusErrors[field] = error && message ? message : "";
+  if (!transient || !message) return;
+  t[timerField] = setTimeout(() => {
+    t[timerField] = null;
+    if (transcript !== t || t[field] !== message) return;
+    t[field] = "";
+    renderTranscriptComposer(t);
+  }, TRANSCRIPT_STATUS_NOTICE_MS);
+}
+
+function clearTranscriptStatusTimers(t) {
+  ["agentStatus", "modelStatus", "compactStatus"].forEach((field) => {
+    const timerField = `${field}Timer`;
+    if (t[timerField]) clearTimeout(t[timerField]);
+    t[timerField] = null;
+  });
 }
 
 function renderTranscriptAttachments(t) {
@@ -1223,12 +1266,6 @@ function renderTranscriptComposer(t) {
       : t.compactAttempt && t.compactAttempt.uncertain
         ? "Retry compact"
         : "Compact";
-  const notices = [t.agentError || t.agentStatus, t.modelError || t.modelStatus, t.modelSyncError]
-    .filter(Boolean);
-  const notice = $("transcript-agent-status");
-  notice.textContent = notices.join(" · ");
-  notice.hidden = !notices.length;
-  $("transcript-compact-status").textContent = t.compactStatus || "";
   $("transcript-compose-status").textContent = t.composeStatus || "";
   renderTranscriptActivity(t);
 }
@@ -1288,19 +1325,32 @@ async function fetchTranscriptChoices(t) {
     );
     t.agentError = "";
     t.modelError = typeof payload.model_error === "string" ? payload.model_error : "";
-    t.agentStatus = t.agents.length
-      ? t.agentId
-        ? ""
-        : "Choose an available primary agent before sending."
-      : "OpenCode has no selectable primary agents for this project.";
-    t.modelStatus = !t.modelError && !t.models.length
-      ? "No selectable models were found for this project."
-      : "";
+    setTranscriptStatus(
+      t,
+      "agentStatus",
+      t.agents.length
+        ? t.agentId
+          ? ""
+          : "Choose an available primary agent before sending."
+        : "OpenCode has no selectable primary agents for this project.",
+      false,
+      !t.agentId
+    );
+    const noSelectableModels = !t.modelError && !t.models.length;
+    setTranscriptStatus(
+      t,
+      "modelStatus",
+      noSelectableModels
+        ? "No selectable models were found for this project."
+        : "",
+      false,
+      noSelectableModels
+    );
   } catch (error) {
     if (transcript !== t) return;
     t.agentError = error.message || "Could not load session choices.";
     t.modelError = t.agentError;
-    t.agentStatus = "";
+    setTranscriptStatus(t, "agentStatus", "");
   } finally {
     if (transcript === t) {
       t.agentLoading = false;
@@ -1355,9 +1405,16 @@ async function refreshTranscriptChoices(t) {
       ) {
         t.agentId = selected ? t.currentAgentId : "";
         agentChanged = true;
-        t.agentStatus = selected
-          ? `Agent changed in OpenCode to ${selected.name}.`
-          : "OpenCode switched to an unavailable agent; choose an available primary agent.";
+        setTranscriptStatus(t, "modelStatus", "");
+        setTranscriptStatus(
+          t,
+          "agentStatus",
+          selected
+            ? `Agent changed in OpenCode to ${selected.name}.`
+            : "OpenCode switched to an unavailable agent; choose an available primary agent.",
+          Boolean(selected),
+          !selected
+        );
       }
     }
     const hasModelRef = payload.model && typeof payload.model.id === "string" &&
@@ -1368,11 +1425,16 @@ async function refreshTranscriptChoices(t) {
     if (modelChanged) {
       t.modelRef = nextModelRef;
       const selected = currentTranscriptModel(t);
-      t.modelStatus = selected
-        ? `Model changed in OpenCode to ${selected.name}.`
-        : nextModelRef
-          ? "Model changed in OpenCode."
-          : "OpenCode cleared the session model.";
+      setTranscriptStatus(
+        t,
+        "modelStatus",
+        selected
+          ? `Model changed in OpenCode to ${selected.name}.`
+          : nextModelRef
+            ? "Model changed in OpenCode."
+            : "OpenCode cleared the session model.",
+        true
+      );
     }
     if (agentChanged || modelChanged) {
       const configuredModel = transcriptAgentModel(t);
@@ -1403,7 +1465,8 @@ async function changeTranscriptAgent(agentId) {
   t.agentMenuOpen = false;
   t.agentSwitching = true;
   t.pendingAgentId = agentId;
-  t.agentStatus = `Switching to ${name}…`;
+  setTranscriptStatus(t, "modelStatus", "");
+  setTranscriptStatus(t, "agentStatus", `Switching to ${name}…`);
   renderTranscriptComposer(t);
   try {
     const response = await fetch(transcriptActionEndpoint(t.sessionId, "agent"), {
@@ -1419,13 +1482,13 @@ async function changeTranscriptAgent(agentId) {
     t.currentAgentId = agentId;
     t.pendingAgentId = "";
     t.modelSyncError = "";
-    t.modelStatus = "";
-    t.agentStatus = `Agent switched to ${name}.`;
+    setTranscriptStatus(t, "modelStatus", "");
+    setTranscriptStatus(t, "agentStatus", `Agent switched to ${name}.`, true);
     const configuredModel = transcriptAgentModel(t, agentId);
     if (configuredModel) {
       t.manualModelOverride = false;
       t.modelSwitching = true;
-      t.modelStatus = `Applying ${name}'s configured model…`;
+      setTranscriptStatus(t, "modelStatus", `Applying ${name}'s configured model…`);
       renderTranscriptComposer(t);
       try {
         const modelResponse = await fetch(transcriptActionEndpoint(t.sessionId, "model"), {
@@ -1449,13 +1512,13 @@ async function changeTranscriptAgent(agentId) {
         }
         t.modelRef = { ...configuredModel };
         t.modelSyncError = "";
-        t.modelStatus = `Using ${name}'s configured model.`;
+        setTranscriptStatus(t, "modelStatus", `Using ${name}'s configured model.`, true);
       } catch (error) {
         if (transcript !== t) return;
         t.modelSyncError =
           `Agent changed, but its configured model could not be applied. ${error.message || ""} ` +
           "Choose a model override before sending.";
-        t.modelStatus = "";
+        setTranscriptStatus(t, "modelStatus", "");
       } finally {
         if (transcript === t) t.modelSwitching = false;
       }
@@ -1465,7 +1528,13 @@ async function changeTranscriptAgent(agentId) {
     if (transcript !== t) return;
     t.agentId = previousAgent;
     t.pendingAgentId = "";
-    t.agentStatus = error.message || "Could not switch session agent.";
+    setTranscriptStatus(
+      t,
+      "agentStatus",
+      error.message || "Could not switch session agent.",
+      false,
+      true
+    );
   } finally {
     if (transcript === t) {
       t.agentSwitching = false;
@@ -1493,9 +1562,13 @@ async function changeTranscriptModel(model) {
   t.modelSwitching = true;
   t.modelMenuOpen = false;
   t.modelActiveIndex = -1;
-  t.modelStatus = useAgentDefault
-    ? "Restoring the agent's configured model…"
-    : `Switching to ${model.name || `${model.providerID}/${model.id}`}…`;
+  setTranscriptStatus(
+    t,
+    "modelStatus",
+    useAgentDefault
+      ? "Restoring the agent's configured model…"
+      : `Switching to ${model.name || `${model.providerID}/${model.id}`}…`
+  );
   renderTranscriptComposer(t);
   try {
     if (!unchanged || t.modelSyncError) {
@@ -1519,14 +1592,25 @@ async function changeTranscriptModel(model) {
     if (typeof model.variant === "string") t.modelRef.variant = model.variant;
     t.manualModelOverride = !useAgentDefault;
     t.modelSyncError = "";
-    t.modelStatus = useAgentDefault
-      ? "Using the agent's configured model."
-      : `Model override set to ${model.name || `${model.providerID}/${model.id}`}.`;
+    setTranscriptStatus(
+      t,
+      "modelStatus",
+      useAgentDefault
+        ? "Using the agent's configured model."
+        : `Model override set to ${model.name || `${model.providerID}/${model.id}`}.`,
+      true
+    );
   } catch (error) {
     if (transcript !== t) return;
     t.modelRef = previousModel;
     t.manualModelOverride = previousOverride;
-    t.modelStatus = error.message || "Could not switch session model.";
+    setTranscriptStatus(
+      t,
+      "modelStatus",
+      error.message || "Could not switch session model.",
+      false,
+      true
+    );
   } finally {
     if (transcript === t) {
       t.modelSwitching = false;
@@ -1781,7 +1865,7 @@ async function compactTranscriptContext(commandDraft = null) {
   }
   const attempt = t.compactAttempt;
   t.compacting = true;
-  t.compactStatus = "Requesting context compaction…";
+  setTranscriptStatus(t, "compactStatus", "Requesting context compaction…");
   renderTranscriptComposer(t);
   let definitiveFailure = false;
   try {
@@ -1811,7 +1895,7 @@ async function compactTranscriptContext(commandDraft = null) {
       since: t.compactQueuedSince,
       knownIds: Array.from(t.compactKnownIds),
     });
-    t.compactStatus = "Compaction queued in OpenCode.";
+    setTranscriptStatus(t, "compactStatus", "Compaction queued in OpenCode.", true);
     if (commandDraft && $("transcript-prompt").value === commandDraft) {
       $("transcript-prompt").value = "";
       transcriptDrafts.set(t.sessionId, "");
@@ -1822,7 +1906,13 @@ async function compactTranscriptContext(commandDraft = null) {
     if (!definitiveFailure && t.compactAttempt) {
       t.compactAttempt.uncertain = true;
     }
-    t.compactStatus = error.message || "Compaction delivery is unconfirmed; retry to check.";
+    setTranscriptStatus(
+      t,
+      "compactStatus",
+      error.message || "Compaction delivery is unconfirmed; retry to check.",
+      false,
+      true
+    );
   } finally {
     if (transcript === t) {
       t.compacting = false;
@@ -1845,7 +1935,7 @@ function acknowledgeTranscriptCompaction(t) {
   if (!completed) return;
   t.compactQueuedSince = 0;
   t.compactKnownIds = new Set();
-  t.compactStatus = "Context compacted in OpenCode.";
+  setTranscriptStatus(t, "compactStatus", "Context compacted in OpenCode.", true);
   transcriptCompactions.delete(t.sessionId);
   renderTranscriptComposer(t);
 }

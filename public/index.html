@@ -226,50 +226,6 @@
           </div>
           <div class="status-detail-heading-row">
             <h3 class="status-detail-heading" id="status-detail-heading">Conversation</h3>
-            <div class="transcript-title-controls" id="transcript-title-controls" hidden>
-              <div class="transcript-agent-picker" id="transcript-agent-picker">
-                <button class="transcript-agent-toggle" id="transcript-agent-toggle"
-                        type="button" aria-label="Choose session agent"
-                        aria-haspopup="listbox" aria-expanded="false"
-                        aria-controls="transcript-agent-options" disabled>
-                  <span class="transcript-choice-kind">Agent</span>
-                  <span id="transcript-agent-label">Loading…</span>
-                  <span class="transcript-choice-caret" aria-hidden="true">⌄</span>
-                </button>
-                <div class="transcript-choice-menu transcript-agent-menu"
-                     id="transcript-agent-menu" hidden>
-                  <ul id="transcript-agent-options" role="listbox"
-                      aria-label="Available agents"></ul>
-                </div>
-              </div>
-              <span class="transcript-choice-separator" aria-hidden="true">·</span>
-              <div class="transcript-model-picker" id="transcript-model-picker">
-                <button class="transcript-model-toggle" id="transcript-model-toggle"
-                        type="button" aria-label="Choose session model"
-                        aria-pressed="false"
-                        aria-haspopup="listbox" aria-expanded="false"
-                        aria-controls="transcript-model-options" disabled>
-                  <span class="transcript-choice-kind">Model</span>
-                  <span id="transcript-model-label">Loading…</span>
-                  <span class="transcript-choice-caret" aria-hidden="true">⌄</span>
-                </button>
-                <div class="transcript-choice-menu transcript-model-menu"
-                     id="transcript-model-menu" hidden>
-                  <div class="transcript-model-menu-heading">
-                    <strong>Model override</strong>
-                    <button id="transcript-model-default" type="button" hidden>
-                      Use agent default
-                    </button>
-                  </div>
-                  <p id="transcript-model-menu-status" role="status" aria-live="polite"></p>
-                  <label class="sr-only" for="transcript-model-search">Search models</label>
-                  <input id="transcript-model-search" type="search" autocomplete="off"
-                         placeholder="Search models…" aria-controls="transcript-model-options">
-                  <ul id="transcript-model-options" role="listbox"
-                      aria-label="Available models"></ul>
-                </div>
-              </div>
-            </div>
             <div class="compact-transcript-navigation" id="compact-transcript-navigation" hidden>
               <a class="compact-question-arrow transcript-header-action transcript-open-link" id="transcript-open" href="#"
                  target="_blank" rel="noopener noreferrer" aria-label="Open this session in OpenCode"
@@ -306,10 +262,50 @@
                   <p class="transcript-compose-status" id="transcript-compose-status"
                      role="status" aria-live="polite"></p>
                 </div>
-                <p class="transcript-agent-status" id="transcript-agent-status"
-                   role="status" aria-live="polite" hidden></p>
-                <p class="transcript-compact-status" id="transcript-compact-status"
-                   role="status" aria-live="polite"></p>
+                <div class="transcript-choice-controls" id="transcript-choice-controls" hidden>
+                  <div class="transcript-agent-picker" id="transcript-agent-picker">
+                    <button class="transcript-agent-toggle" id="transcript-agent-toggle"
+                            type="button" aria-label="Choose session agent"
+                            aria-haspopup="listbox" aria-expanded="false"
+                            aria-controls="transcript-agent-options" disabled>
+                      <span class="transcript-choice-kind">Agent</span>
+                      <span id="transcript-agent-label">Loading…</span>
+                      <span class="transcript-choice-caret" aria-hidden="true">⌄</span>
+                    </button>
+                    <div class="transcript-choice-menu transcript-agent-menu"
+                         id="transcript-agent-menu" hidden>
+                      <ul id="transcript-agent-options" role="listbox"
+                          aria-label="Available agents"></ul>
+                    </div>
+                  </div>
+                  <span class="transcript-choice-separator" aria-hidden="true">·</span>
+                  <div class="transcript-model-picker" id="transcript-model-picker">
+                    <button class="transcript-model-toggle" id="transcript-model-toggle"
+                            type="button" aria-label="Choose session model"
+                            aria-pressed="false"
+                            aria-haspopup="listbox" aria-expanded="false"
+                            aria-controls="transcript-model-options" disabled>
+                      <span class="transcript-choice-kind">Model</span>
+                      <span id="transcript-model-label">Loading…</span>
+                      <span class="transcript-choice-caret" aria-hidden="true">⌄</span>
+                    </button>
+                    <div class="transcript-choice-menu transcript-model-menu"
+                         id="transcript-model-menu" hidden>
+                      <div class="transcript-model-menu-heading">
+                        <strong>Model override</strong>
+                        <button id="transcript-model-default" type="button" hidden>
+                          Use agent default
+                        </button>
+                      </div>
+                      <p id="transcript-model-menu-status" role="status" aria-live="polite"></p>
+                      <label class="sr-only" for="transcript-model-search">Search models</label>
+                      <input id="transcript-model-search" type="search" autocomplete="off"
+                             placeholder="Search models…" aria-controls="transcript-model-options">
+                      <ul id="transcript-model-options" role="listbox"
+                          aria-label="Available models"></ul>
+                    </div>
+                  </div>
+                </div>
                 <div class="transcript-attachments" id="transcript-attachments" hidden
                      aria-label="Pasted screenshots"></div>
                 <form id="transcript-prompt-form">

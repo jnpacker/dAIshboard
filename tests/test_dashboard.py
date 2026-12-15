@@ -3806,7 +3806,7 @@ class TestDashboardServer(unittest.TestCase):
             body,
         )
         self.assertNotIn(">Shrink</button>", body)
-        self.assertIn('id="transcript-title-controls"', body)
+        self.assertIn('id="transcript-choice-controls"', body)
         self.assertIn('id="transcript-agent-toggle"', body)
         self.assertEqual(body.count('id="transcript-agent-toggle"'), 1)
         self.assertIn('id="transcript-agent-menu"', body)
@@ -3823,20 +3823,22 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-prompt"', body)
         self.assertLess(
             body.index('id="status-detail-heading"'),
-            body.index('id="transcript-title-controls"'),
-        )
-        self.assertLess(
-            body.index('id="transcript-title-controls"'),
             body.index('id="compact-transcript-navigation"'),
         )
         self.assertLess(
-            body.index('id="transcript-title-controls"'),
             body.index('class="transcript-composer"'),
+            body.index('class="transcript-context-row"'),
         )
         self.assertLess(
-            body.index('id="transcript-title-controls"'),
+            body.index('class="transcript-context-row"'),
+            body.index('id="transcript-choice-controls"'),
+        )
+        self.assertLess(
+            body.index('id="transcript-choice-controls"'),
             body.index('id="transcript-prompt-form"'),
         )
+        self.assertNotIn('id="transcript-agent-status"', body)
+        self.assertNotIn('id="transcript-compact-status"', body)
         self.assertIn('id="transcript-attachments"', body)
         self.assertIn("paste a screenshot", body)
         self.assertIn('class="transcript-input-row"', body)
@@ -3860,6 +3862,12 @@ class TestDashboardServer(unittest.TestCase):
         _, js, _ = self.get("/app.js")
         self.assertIn("async function changeTranscriptAgent", js)
         self.assertIn("Agent changes use their configured model when available.", js)
+        self.assertIn("function transcriptNoticeMessage", js)
+        self.assertIn("function setTranscriptStatus", js)
+        self.assertIn("TRANSCRIPT_STATUS_NOTICE_MS = 4000", js)
+        self.assertIn('t.statusErrors[field] = error && message ? message : "";', js)
+        self.assertIn("t.statusErrors.agentStatus || t.statusErrors.modelStatus", js)
+        self.assertIn("clearTranscriptStatusTimers(transcript)", js)
         self.assertIn("function restoreTranscriptAgentModel", js)
         # The toggle swaps body classes and remembers the choice.
         self.assertIn("VIEW_MODE_PREFERENCE_KEY", js)
@@ -4111,10 +4119,10 @@ class TestDashboardServer(unittest.TestCase):
         )
         self.assertIn("#compact-transcript-host", css)
         self.assertIn(".transcript-composer {", css)
-        self.assertIn(".transcript-title-controls {", css)
+        self.assertIn(".transcript-choice-controls {", css)
         self.assertIn(".transcript-choice-menu {", css)
         self.assertIn(".transcript-agent-toggle:hover:not(:disabled)", css)
-        self.assertIn("top: calc(100% + 5px);", css)
+        self.assertIn("bottom: calc(100% + 5px);", css)
         self.assertIn(".transcript-agent-option", css)
         self.assertIn(".transcript-model-option", css)
         self.assertIn(".transcript-context-row {", css)
