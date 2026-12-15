@@ -443,9 +443,8 @@ function renderLlama(llm) {
 
 /* ---------- compact view (short, wide touch displays) ---------- */
 
-/* The compact view is a three-card strip for a secondary touch display:
- * the currently selected session's detail (or inline question), a system
- * summary, and the same Agents & Sessions list rendered above. */
+/* The compact view shows system stats and Agents & Sessions by default,
+ * replacing stats with the active transcript or question workspace. */
 
 function questionKey(sessionId, formId) {
   return `${sessionId}\u0000${formId}`;
@@ -582,35 +581,6 @@ function setQuestionPresentation(inline) {
   renderQuestionPage();
 }
 
-function statusDetailHtml() {
-  if (!lastActioned) {
-    return (
-      `<div class="compact-hint">Select a session from Agents &amp; Sessions.</div>`
-    );
-  }
-  const row = findSessionRow(lastActioned.id) || lastActioned.row;
-  if (!row) {
-    return (
-      `<div class="compact-hint">Waiting for this session to appear…</div>`
-    );
-  }
-  const status = row.deleted ? "deleted" : row.status || "idle";
-  const aged = isAgedCompleted({ ...row, updated: row.updated_ms || row.updated || 0 });
-  const hasQuestion = pendingQuestionBySession.has(row.id);
-  // The left detail is tappable: it opens the read-only transcript (or the
-  // pending question) instead of launching OpenCode, so the card renders
-  // without its launch link.
-  const hint = row.deleted
-    ? ""
-    : hasQuestion
-      ? '<div class="compact-detail-hint">Tap to answer the pending question</div>'
-      : '<div class="compact-detail-hint">Tap to read the conversation</div>';
-  return (
-    `<div class="compact-session-detail ${status}${aged ? " aged" : ""}${hasQuestion ? " has-question" : ""}">` +
-    `${sessionCardContentHtml(row, false)}${hint}</div>`
-  );
-}
-
 function renderCompactStatus() {
   const questionActive = Boolean(activeQuestion && activeQuestion.inline);
   renderCompactBlocks();
@@ -620,17 +590,14 @@ function renderCompactStatus() {
     (!isMobileCompact() || mobileRoute.screen === "workspace"));
   $("status-detail-heading").textContent = questionActive
     ? "Pending question"
-    : transcriptActive
-      ? "Conversation"
-      : "Selected session";
-  $("compact-session-detail").hidden = questionActive || transcriptActive;
-  if (!questionActive && !transcriptActive) {
-    $("compact-session-detail").innerHTML = statusDetailHtml();
-  }
+    : "Conversation";
   transcriptHost.hidden = !transcriptActive;
   $("transcript-title-controls").hidden = !transcriptActive;
   if (!transcriptActive && transcript) {
+    transcript.agentMenuOpen = false;
     transcript.modelMenuOpen = false;
+    $("transcript-agent-menu").hidden = true;
+    $("transcript-agent-toggle").setAttribute("aria-expanded", "false");
     $("transcript-model-menu").hidden = true;
     $("transcript-model-toggle").setAttribute("aria-expanded", "false");
   }
@@ -667,8 +634,7 @@ function renderCompactSystem(hw, llm) {
   if (connected) $("compact-llm").innerHTML = llamaSummaryHtml(llm);
 }
 
-/* The left card shows the session selected from the right-hand list and
- * remembers that selection across reloads. */
+/* Remember the most recently opened session across reloads. */
 function loadLastActioned() {
   try {
     const saved = JSON.parse(window.localStorage.getItem(LAST_ACTIONED_PREFERENCE_KEY));
@@ -743,10 +709,27 @@ function advanceLastActioned(fromSessionId) {
   // Nothing else to act on: keep the current selection.
 }
 
-/* The right-hand list only selects. Pending questions switch the left pane
- * into its inline answer view; other sessions show their detail there.
- * While a transcript is open, selection follows: tapping another row or
- * block reloads the pane with that session's conversation. */
+/* One tap from either compact session affordance opens the question or
+ * conversation. Completed sessions are marked viewed consistently. */
+function openCompactSession(sessionId) {
+  if (!sessionId) return;
+  const note = pendingQuestionBySession.get(sessionId);
+  if (note) {
+    openQuestion(note.session_id, note.form_id, true);
+    return;
+  }
+  if (document.body.classList.contains("compact-question-active")) closeQuestion();
+  const row = findSessionRow(sessionId);
+  selectLastActioned(sessionId);
+  if (row && !row.deleted && row.status === "completed") markSessionViewed(sessionId);
+  if (row && row.deleted) {
+    if (transcript) closeTranscript();
+    return;
+  }
+  if (transcript && transcript.sessionId === sessionId) return;
+  openTranscript(sessionId);
+}
+
 function handleCompactSessionSelectClick(event) {
   const card = event.target.closest(".session-card[data-session-id]");
   if (!card) return;
@@ -757,60 +740,19 @@ function handleCompactSessionSelectClick(event) {
     openMobileRoute({ screen: "workspace", sessionId, formId: pending && pending.form_id });
     return;
   }
-  const note = pendingQuestionBySession.get(sessionId);
-  if (note) {
-    openQuestion(note.session_id, note.form_id, true);
-    return;
-  }
-  if (document.body.classList.contains("compact-question-active")) closeQuestion();
-  selectLastActioned(sessionId);
-  followTranscriptSelection(sessionId);
+  openCompactSession(sessionId);
 }
 
-/* A status-block tap selects its session; pending questions open inline, and
- * completed sessions are marked viewed so their block changes to grey. */
 function handleStatusBlockClick(event) {
   const block = event.target.closest(".status-block[data-session-id]");
   if (!block) return;
-  const sessionId = block.dataset.sessionId;
-  const note = pendingQuestionBySession.get(sessionId);
-  if (note) {
-    openQuestion(note.session_id, note.form_id, true);
-    return;
-  }
-  if (document.body.classList.contains("compact-question-active")) closeQuestion();
-  selectLastActioned(sessionId);
-  followTranscriptSelection(sessionId);
-  const row = findSessionRow(sessionId);
-  if (row && !row.deleted && row.status === "completed") {
-    markSessionViewed(sessionId);
-  }
-}
-
-function handleCompactDetailClick(event) {
-  const host = event.target.closest(".compact-session-detail");
-  if (!host) return;
-  const card = host.querySelector(".session-card[data-session-id]");
-  if (!card) return;
-  event.preventDefault();
-  const sessionId = card.dataset.sessionId;
-  const note = pendingQuestionBySession.get(sessionId);
-  if (note) {
-    // A pending question outranks reading: open the answer controls.
-    openQuestion(note.session_id, note.form_id, true);
-    return;
-  }
-  // Tapping the selected detail opens its conversation inline (read-only);
-  // the transcript header keeps an Open in OpenCode escape hatch. Opening
-  // the conversation counts as attending to the session, so it ages at once.
-  markSessionViewed(sessionId);
-  openTranscript(sessionId);
+  openCompactSession(block.dataset.sessionId);
 }
 
 /* ---------- compact view: session transcript and reply composer ---------- */
 
-/* Tapping the selected session's detail opens its OpenCode conversation in
- * the left card (the same two-thirds layout the inline question uses).
+/* Tapping a session row or status square opens its OpenCode conversation in
+ * the left two-thirds (the same workspace used for inline questions).
  * Messages are fetched one page at a time through the dashboard proxy and
  * rendered as untrusted input; nothing is stored in the dashboard. Replies
  * and context actions also go through narrow authenticated proxies. Load
@@ -930,9 +872,14 @@ async function pasteTranscriptImages(event) {
   }
 }
 
-function openTranscript(sessionId) {
+function openTranscript(sessionId, openUrl = "") {
   if (!sessionId) return;
-  if (transcript && transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+  if (transcript) {
+    if (transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+    if (transcript.sessionId !== sessionId) {
+      transcriptDraft(transcript);
+    }
+  }
   const compactState = transcriptCompactions.get(sessionId);
   const draft = transcriptDrafts.get(sessionId) || { text: "", images: [] };
   const sendAttempt = transcriptSendAttempts.get(sessionId) || null;
@@ -948,6 +895,7 @@ function openTranscript(sessionId) {
     error: "",
     agents: [],
     agentId: "",
+    currentAgentId: "",
     models: [],
     modelRef: null,
     manualModelOverride: false,
@@ -957,6 +905,7 @@ function openTranscript(sessionId) {
     modelError: "",
     agentStatus: "",
     modelStatus: "",
+    agentMenuOpen: false,
     agentSwitching: false,
     modelSwitching: false,
     refreshingChoices: false,
@@ -964,6 +913,7 @@ function openTranscript(sessionId) {
     pendingAgentId: "",
     modelSearch: "",
     modelMenuOpen: false,
+    modelActiveIndex: -1,
     sending: Boolean(sendAttempt && sendAttempt.inFlight),
     pasting: false,
     sendAttempt,
@@ -980,8 +930,9 @@ function openTranscript(sessionId) {
   if (openLink) {
     // Sessions without a web URL (e.g. deleted rows) keep the escape hatch
     // out of the header rather than pointing it at the dashboard root.
-    openLink.hidden = !(row && row.open_url);
-    openLink.href = row && row.open_url ? row.open_url : "#";
+    const sessionUrl = (row && row.open_url) || openUrl;
+    openLink.hidden = !sessionUrl;
+    openLink.href = sessionUrl || "#";
   }
   $("transcript-body").innerHTML = '<div class="compact-hint">Loading conversation…</div>';
   $("transcript-prompt").value = typeof draft === "string" ? draft : draft.text || "";
@@ -1000,16 +951,11 @@ function closeTranscript() {
   if (!transcript) return;
   if (transcript.refreshTimer) clearInterval(transcript.refreshTimer);
   transcriptDraft(transcript);
+  transcript.agentMenuOpen = false;
+  transcript.modelMenuOpen = false;
   transcript = null;
   document.body.classList.remove("compact-transcript-active");
   renderCompactStatus();
-}
-
-/* Selection follows an open transcript: tapping another row or block swaps
- * the pane to that session's conversation. */
-function followTranscriptSelection(sessionId) {
-  if (!transcript || transcript.sessionId === sessionId) return;
-  openTranscript(sessionId);
 }
 
 function transcriptAgentModel(t, agentId = t.agentId) {
@@ -1037,6 +983,28 @@ function currentTranscriptModel(t) {
   return t.models.find((model) =>
     model.id === ref.id && model.providerID === ref.providerID
   ) || null;
+}
+
+function renderTranscriptAgentOptions(t) {
+  const list = $("transcript-agent-options");
+  if (!list) return;
+  if (!t.agents.length) {
+    list.innerHTML = '<li class="transcript-choice-empty" role="option" aria-disabled="true">' +
+      (t.agentLoading ? "Loading agents…" : t.agentError || "No agents available") +
+      "</li>";
+    return;
+  }
+  list.innerHTML = t.agents.map((agent, index) => {
+    const selected = t.agentId === agent.id;
+    const detail = agent.mode || "primary";
+    return (
+      `<li role="presentation"><button type="button" class="transcript-agent-option"` +
+      ` role="option" aria-selected="${selected ? "true" : "false"}"` +
+      ` data-agent-index="${index}"><span class="transcript-agent-option-name">` +
+      `${esc(agent.name)}</span><span class="transcript-agent-option-detail">` +
+      `${esc(detail)}</span></button></li>`
+    );
+  }).join("");
 }
 
 function renderTranscriptModelOptions(t) {
@@ -1097,15 +1065,10 @@ function renderTranscriptActivity(t) {
   const running = Boolean(
     row && row.status === "working" && !pendingQuestionBySession.has(t.sessionId)
   );
-  const agent = t.agents.find((item) => item.id === t.agentId);
-  const modelRef = currentTranscriptModelRef(t);
-  const model = currentTranscriptModel(t);
-  const modelName = model ? model.name : modelRef && `${modelRef.providerID}/${modelRef.id}`;
-  const context = [agent ? agent.name : t.agentId, modelName].filter(Boolean);
-  using.textContent = context.length
-    ? `Using ${context.join(" · ")}${t.manualModelOverride ? " · Override" : ""}${running ? " · Working" : ""}`
-    : running
-      ? "OpenCode is working"
+  using.textContent = running
+    ? "OpenCode is working"
+    : t.agentId
+      ? "Ready to reply"
       : "Choose an agent";
   spinner.hidden = !running;
   spinner.title = running ? "OpenCode is working" : "";
@@ -1139,8 +1102,11 @@ function renderTranscriptAttachments(t) {
 
 function renderTranscriptComposer(t) {
   if (transcript !== t) return;
-  const select = $("transcript-agent");
+  const agentToggle = $("transcript-agent-toggle");
+  const agentLabel = $("transcript-agent-label");
+  const agentMenu = $("transcript-agent-menu");
   const modelToggle = $("transcript-model-toggle");
+  const modelLabel = $("transcript-model-label");
   const modelMenu = $("transcript-model-menu");
   const modelSearch = $("transcript-model-search");
   const modelDefault = $("transcript-model-default");
@@ -1148,30 +1114,30 @@ function renderTranscriptComposer(t) {
   const textarea = $("transcript-prompt");
   const send = $("transcript-send");
   const compact = $("transcript-compact");
-  if (!select || !modelToggle || !modelMenu || !textarea || !send || !compact) return;
+  if (
+    !agentToggle || !agentLabel || !agentMenu || !modelToggle || !modelLabel ||
+    !modelMenu || !modelDefault || !modelMenuStatus || !textarea || !send || !compact
+  ) return;
 
-  let options = "";
-  if (t.agentLoading) {
-    options = '<option value="">Loading…</option>';
-  } else if (t.agentError) {
-    options = '<option value="">Agents unavailable</option>';
-  } else if (!t.agents.length) {
-    options = '<option value="">No agents</option>';
-  } else {
-    options = t.agentId ? "" : '<option value="" disabled>Select agent</option>';
-    options += t.agents.map((agent) =>
-      `<option value="${esc(agent.id)}">${esc(agent.name)}</option>`
-    ).join("");
-  }
-  const optionsKey = `${t.sessionId}:${options}`;
-  if (select.dataset.optionsKey !== optionsKey) {
-    select.innerHTML = options;
-    select.dataset.optionsKey = optionsKey;
-  }
-  select.value = (t.agentSwitching && t.pendingAgentId) || t.agentId || "";
-  select.disabled =
+  const selectedAgent = t.agents.find(
+    (agent) => agent.id === (t.agentId || t.currentAgentId)
+  );
+  if (t.agentSwitching) agentLabel.textContent = "Switching…";
+  else if (selectedAgent) agentLabel.textContent = selectedAgent.name;
+  else if (t.currentAgentId) agentLabel.textContent = t.currentAgentId;
+  else if (t.agentLoading) agentLabel.textContent = "Loading…";
+  else if (t.agentError) agentLabel.textContent = "Unavailable";
+  else agentLabel.textContent = "Select agent";
+  agentToggle.setAttribute("aria-label", `Session agent: ${agentLabel.textContent}. Choose agent`);
+  agentToggle.title = selectedAgent
+    ? `${selectedAgent.name} (${selectedAgent.id})`
+    : agentLabel.textContent;
+  agentToggle.disabled =
     t.agentLoading || Boolean(t.agentError) || !t.agents.length ||
     t.agentSwitching || t.modelSwitching || t.sending || t.compacting;
+  agentToggle.setAttribute("aria-expanded", String(t.agentMenuOpen));
+  agentMenu.hidden = !t.agentMenuOpen;
+  renderTranscriptAgentOptions(t);
 
   const selectedModel = currentTranscriptModel(t);
   const agentDefaultModel = transcriptAgentModel(t);
@@ -1179,18 +1145,25 @@ function renderTranscriptComposer(t) {
   const canRestoreAgentModel = Boolean(
     agentDefaultModel && (t.manualModelOverride || t.modelSyncError)
   );
-  const modelLabel = selectedModel
+  const modelDisplay = selectedModel
     ? selectedModel.name
-    : modelRef
-      ? `${modelRef.providerID}/${modelRef.id}`
-      : "No model selected";
+      : modelRef
+        ? `${modelRef.providerID}/${modelRef.id}`
+        : "No model selected";
+  modelLabel.textContent = t.modelSwitching
+    ? "Switching…"
+    : modelDisplay;
+  modelToggle.setAttribute("aria-label", `Session model: ${modelLabel.textContent}. Choose model`);
+  const modelDetails = selectedModel
+    ? `${selectedModel.providerID}/${selectedModel.modelID || selectedModel.id}`
+    : modelDisplay;
   modelToggle.disabled =
     t.agentLoading ||
     ((Boolean(t.modelError) || !t.models.length) && !canRestoreAgentModel) ||
     t.agentSwitching || t.modelSwitching || t.sending || t.compacting;
   modelToggle.title = t.manualModelOverride
-    ? `Model override: ${modelLabel}`
-    : `Override model (currently ${modelLabel})`;
+    ? `Model override: ${modelDetails}`
+    : `Override model (currently ${modelDetails})`;
   modelToggle.setAttribute("aria-pressed", String(t.manualModelOverride));
   modelToggle.setAttribute("aria-expanded", String(t.modelMenuOpen));
   modelMenu.hidden = !t.modelMenuOpen;
@@ -1202,10 +1175,10 @@ function renderTranscriptComposer(t) {
   if (modelMenuStatus) {
     modelMenuStatus.textContent = t.modelStatus ||
       (t.manualModelOverride
-        ? `Override active: ${modelLabel}`
+        ? `Override active: ${modelDisplay}`
         : agentDefaultModel
-          ? `Agent changes use their configured model when available. Current: ${modelLabel}.`
-          : `This agent has no configured model. Current: ${modelLabel}; choose an override if needed.`);
+          ? `Agent changes use their configured model when available. Current: ${modelDisplay}.`
+          : `This agent has no configured model. Current: ${modelDisplay}; choose an override if needed.`);
   }
   renderTranscriptModelOptions(t);
 
@@ -1271,10 +1244,10 @@ async function fetchTranscriptChoices(t) {
         agent && typeof agent.id === "string" && typeof agent.name === "string"
       )
       : [];
+    t.currentAgentId = typeof payload.agent === "string" ? payload.agent : "";
     t.agentId =
-      typeof payload.agent === "string" &&
-      t.agents.some((agent) => agent.id === payload.agent)
-        ? payload.agent
+      t.currentAgentId && t.agents.some((agent) => agent.id === t.currentAgentId)
+        ? t.currentAgentId
         : "";
     t.models = Array.isArray(payload.models)
       ? payload.models.filter((model) =>
@@ -1287,6 +1260,10 @@ async function fetchTranscriptChoices(t) {
       typeof payload.model.providerID === "string"
         ? payload.model
         : null;
+    const configuredModel = transcriptAgentModel(t);
+    t.manualModelOverride = Boolean(
+      t.modelRef && configuredModel && !sameTranscriptModel(t.modelRef, configuredModel)
+    );
     t.agentError = "";
     t.modelError = typeof payload.model_error === "string" ? payload.model_error : "";
     t.agentStatus = t.agents.length
@@ -1318,6 +1295,8 @@ async function refreshTranscriptChoices(t) {
     t.agentSwitching ||
     t.modelSwitching ||
     t.refreshingChoices ||
+    t.agentMenuOpen ||
+    t.modelMenuOpen ||
     Date.now() - t.lastChoicesRefresh < TRANSCRIPT_AGENT_REFRESH_MS
   ) {
     return;
@@ -1343,13 +1322,21 @@ async function refreshTranscriptChoices(t) {
       );
     }
     let agentChanged = false;
-    if (typeof payload.agent === "string" && payload.agent && payload.agent !== t.agentId) {
-      const selected = t.agents.find((agent) => agent.id === payload.agent);
-      t.agentId = selected ? payload.agent : "";
-      agentChanged = true;
-      t.agentStatus = selected
-        ? `Agent changed in OpenCode to ${selected.name}.`
-        : "OpenCode switched to an unavailable agent; choose an available primary agent.";
+    if (typeof payload.agent === "string") {
+      const previousCurrentAgentId = t.currentAgentId;
+      t.currentAgentId = payload.agent;
+      const selected = t.agents.find((agent) => agent.id === t.currentAgentId);
+      if (
+        t.currentAgentId !== previousCurrentAgentId ||
+        (selected && t.agentId !== t.currentAgentId) ||
+        (!selected && t.agentId)
+      ) {
+        t.agentId = selected ? t.currentAgentId : "";
+        agentChanged = true;
+        t.agentStatus = selected
+          ? `Agent changed in OpenCode to ${selected.name}.`
+          : "OpenCode switched to an unavailable agent; choose an available primary agent.";
+      }
     }
     const hasModelRef = payload.model && typeof payload.model.id === "string" &&
       typeof payload.model.providerID === "string";
@@ -1383,10 +1370,15 @@ async function refreshTranscriptChoices(t) {
 
 async function changeTranscriptAgent(agentId) {
   const t = transcript;
-  if (!t || !agentId || agentId === t.agentId || t.agentSwitching || t.modelSwitching || t.sending) return;
+  if (!t || !agentId || t.agentSwitching || t.modelSwitching || t.sending) return;
+  if (agentId === t.agentId) {
+    closeTranscriptAgentMenu(true);
+    return;
+  }
   const previousAgent = t.agentId;
   const selected = t.agents.find((agent) => agent.id === agentId);
   const name = selected ? selected.name : agentId;
+  t.agentMenuOpen = false;
   t.agentSwitching = true;
   t.pendingAgentId = agentId;
   t.agentStatus = `Switching to ${name}…`;
@@ -1402,6 +1394,7 @@ async function changeTranscriptAgent(agentId) {
     if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(payload.error || "Could not switch session agent.");
     t.agentId = agentId;
+    t.currentAgentId = agentId;
     t.pendingAgentId = "";
     t.modelSyncError = "";
     t.modelStatus = "";
@@ -1445,6 +1438,7 @@ async function changeTranscriptAgent(agentId) {
         if (transcript === t) t.modelSwitching = false;
       }
     }
+    t.lastChoicesRefresh = 0;
   } catch (error) {
     if (transcript !== t) return;
     t.agentId = previousAgent;
@@ -1455,6 +1449,8 @@ async function changeTranscriptAgent(agentId) {
       t.agentSwitching = false;
       t.pendingAgentId = "";
       renderTranscriptComposer(t);
+      $("transcript-agent-toggle").focus();
+      if (t.agentId === agentId) void refreshTranscriptChoices(t);
     }
   }
 }
@@ -1467,14 +1463,14 @@ async function changeTranscriptModel(model) {
   const currentModel = currentTranscriptModelRef(t);
   const unchanged = sameTranscriptModel(model, currentModel);
   if (unchanged && useAgentDefault === !t.manualModelOverride && !t.modelSyncError) {
-    t.modelMenuOpen = false;
-    renderTranscriptComposer(t);
+    closeTranscriptModelMenu(true);
     return;
   }
   const previousModel = t.modelRef;
   const previousOverride = t.manualModelOverride;
   t.modelSwitching = true;
   t.modelMenuOpen = false;
+  t.modelActiveIndex = -1;
   t.modelStatus = useAgentDefault
     ? "Restoring the agent's configured model…"
     : `Switching to ${model.name || `${model.providerID}/${model.id}`}…`;
@@ -1513,6 +1509,7 @@ async function changeTranscriptModel(model) {
     if (transcript === t) {
       t.modelSwitching = false;
       renderTranscriptComposer(t);
+      $("transcript-model-toggle").focus();
     }
   }
 }
@@ -1528,6 +1525,118 @@ function closeTranscriptModelMenu(restoreFocus = false) {
   transcript.modelMenuOpen = false;
   renderTranscriptComposer(transcript);
   if (restoreFocus) $("transcript-model-toggle").focus();
+}
+
+function closeTranscriptAgentMenu(restoreFocus = false) {
+  if (!transcript || !transcript.agentMenuOpen) return;
+  transcript.agentMenuOpen = false;
+  renderTranscriptComposer(transcript);
+  if (restoreFocus) $("transcript-agent-toggle").focus();
+}
+
+function optionButtons(list) {
+  return list ? [...list.querySelectorAll('button[role="option"]')] : [];
+}
+
+function focusOption(buttons, index) {
+  if (!buttons.length) return;
+  const next = Math.max(0, Math.min(buttons.length - 1, index));
+  buttons[next].focus();
+  buttons[next].scrollIntoView({ block: "nearest" });
+}
+
+function selectedOptionPosition(buttons) {
+  const selected = buttons.findIndex((button) => button.getAttribute("aria-selected") === "true");
+  return selected >= 0 ? selected : 0;
+}
+
+function openTranscriptAgentMenu() {
+  if (!transcript || $("transcript-agent-toggle").disabled) return;
+  transcript.modelMenuOpen = false;
+  transcript.agentMenuOpen = true;
+  renderTranscriptComposer(transcript);
+  window.setTimeout(() => {
+    if (!transcript || !transcript.agentMenuOpen) return;
+    const buttons = optionButtons($("transcript-agent-options"));
+    focusOption(buttons, selectedOptionPosition(buttons));
+  }, 0);
+}
+
+function openTranscriptModelMenu() {
+  if (!transcript || $("transcript-model-toggle").disabled) return;
+  transcript.agentMenuOpen = false;
+  transcript.modelMenuOpen = true;
+  transcript.modelSearch = "";
+  transcript.modelActiveIndex = -1;
+  renderTranscriptComposer(transcript);
+  window.setTimeout(() => {
+    if (transcript && transcript.modelMenuOpen) $("transcript-model-search").focus();
+  }, 0);
+}
+
+function handleTranscriptAgentPickerKeydown(event) {
+  if (!transcript || !transcript.agentMenuOpen) return;
+  handleChoiceListKeydown(
+    event,
+    optionButtons($("transcript-agent-options")),
+    (action) => {
+      if (action === "close") closeTranscriptAgentMenu(true);
+    },
+  );
+}
+
+function handleTranscriptModelPickerKeydown(event) {
+  if (!transcript || !transcript.modelMenuOpen) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeTranscriptModelMenu(true);
+    return;
+  }
+  const buttons = optionButtons($("transcript-model-options"));
+  if (event.target === $("transcript-model-search")) {
+    if (event.key === "ArrowDown" && buttons.length) {
+      event.preventDefault();
+      focusOption(buttons, 0);
+    } else if (event.key === "Enter" && buttons.length) {
+      event.preventDefault();
+      const match = buttons.find((button) =>
+        Number(button.dataset.modelIndex) === transcript.modelActiveIndex
+      );
+      (match || buttons[0]).click();
+    }
+    return;
+  }
+  handleChoiceListKeydown(
+    event,
+    buttons,
+    (action) => {
+      if (action === "close") closeTranscriptModelMenu(true);
+    },
+  );
+}
+
+function handleChoiceListKeydown(event, buttons, onChoose) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    onChoose("close");
+    return true;
+  }
+  const current = buttons.indexOf(document.activeElement);
+  let next = current;
+  if (event.key === "ArrowDown") next = current < 0 ? 0 : current + 1;
+  else if (event.key === "ArrowUp") next = current < 0 ? buttons.length - 1 : current - 1;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = buttons.length - 1;
+  else if (event.key === "Enter" && current >= 0) {
+    event.preventDefault();
+    buttons[current].click();
+    return true;
+  } else {
+    return false;
+  }
+  event.preventDefault();
+  focusOption(buttons, next);
+  return true;
 }
 
 async function sendTranscriptPrompt() {
@@ -2416,10 +2525,10 @@ function renderMarkdownInline(raw, spans = []) {
 /* One session card, shared by the merged panel. Stored history rows carry
  * created_ms/updated_ms/viewed_ms; live rows carry updated/viewed_ms. The
  * live overlay refreshes status, tokens, and cost in place. `link` renders
- * the OpenCode launch anchor; compact detail passes false. Pending questions
- * outrank status: the label reads Question and the dot becomes an amber ? in
- * both dashboard views. */
-function sessionCardContentHtml(s, link = true) {
+ * the OpenCode launch anchor. Compact mode intercepts the row click and opens
+ * its inline conversation instead. Pending questions outrank status: the
+ * label reads Question and the dot becomes an amber ? in both dashboard views. */
+function sessionCardContentHtml(s) {
   const status = s.deleted ? "deleted" : (s.status || "idle");
   const updatedTs = s.updated_ms || s.updated || 0;
   const dir = (s.directory || "").split("/").filter(Boolean).pop() || "";
@@ -2448,10 +2557,10 @@ function sessionCardContentHtml(s, link = true) {
       </div>
       <div class="session-title-line">
         <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
-        ${link && s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
+        ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
   </div>
       <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
-  const card = link && s.open_url
+  const card = s.open_url
     ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Session: ${esc(s.title)}">${content}</a>`
     : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
   return card;
@@ -2802,11 +2911,15 @@ function recordDesktopNotification() {
 function openSessionInCurrentView(sessionId, openUrl) {
   if (compactView) {
     if (!sessionId) return;
-    if (activeQuestion) closeQuestion();
+    if (activeQuestion) closeQuestion(false);
+    if (isMobileCompact()) {
+      openMobileRoute({ screen: "workspace", sessionId, openUrl });
+      return;
+    }
     selectLastActioned(sessionId);
     if (transcript && transcript.sessionId === sessionId) return;
     if (transcript) closeTranscript();
-    openTranscript(sessionId);
+    openTranscript(sessionId, openUrl || "");
     return;
   }
   if (openUrl) window.open(openUrl, "_blank", "noopener");
@@ -4487,14 +4600,13 @@ async function createAndOpenSession(event) {
     ) {
       throw new Error("OpenCode created the session but did not return a session link.");
     }
+    $("new-session-dialog").close();
+    fetchSessionHistory(0);
     if (compactView) {
-      if (sessionTab) sessionTab.close();
       openSessionInCurrentView(payload.session_id, payload.open_url);
     } else {
       sessionTab.location.replace(payload.open_url);
     }
-    $("new-session-dialog").close();
-    fetchSessionHistory(0);
   } catch (err) {
     if (sessionTab) sessionTab.close();
     setNewSessionStatus(err.message || "Could not create the OpenCode session.", true);
@@ -4705,7 +4817,7 @@ function applyMobileRoute(route, focus = true) {
       selectLastActioned(route.sessionId);
       const needsTranscript = !transcript || transcript.sessionId !== route.sessionId;
       if (leavingList || needsTranscript) markSessionViewed(route.sessionId);
-      if (needsTranscript) openTranscript(route.sessionId);
+      if (needsTranscript) openTranscript(route.sessionId, route.openUrl || "");
     }
   }
   renderCompactStatus();
@@ -4894,34 +5006,36 @@ initializeCollapsibleCards();
 initializeViewToggle();
 loadLastActioned();
 $("compact-sessions").addEventListener("click", handleCompactSessionSelectClick);
-$("compact-session-detail").addEventListener("click", handleCompactDetailClick);
 $("status-blocks").addEventListener("click", handleStatusBlockClick);
 $("compact-question-prev").addEventListener("click", () => navigateCompactQuestion(-1));
 $("compact-question-next").addEventListener("click", () => navigateCompactQuestion(1));
 $("transcript-back").addEventListener("click", closeTranscript);
-$("transcript-agent").addEventListener("change", (event) => {
-  void changeTranscriptAgent(event.currentTarget.value);
+$("transcript-agent-toggle").addEventListener("click", () => {
+  if (!transcript) return;
+  if (transcript.agentMenuOpen) closeTranscriptAgentMenu();
+  else openTranscriptAgentMenu();
+});
+$("transcript-agent-picker").addEventListener("keydown", handleTranscriptAgentPickerKeydown);
+$("transcript-agent-options").addEventListener("click", (event) => {
+  const option = event.target.closest(".transcript-agent-option[data-agent-index]");
+  if (!transcript || !option) return;
+  const agent = transcript.agents[Number(option.dataset.agentIndex)];
+  if (agent) void changeTranscriptAgent(agent.id);
 });
 $("transcript-model-toggle").addEventListener("click", () => {
   if (!transcript || $("transcript-model-toggle").disabled) return;
-  transcript.modelMenuOpen = !transcript.modelMenuOpen;
-  renderTranscriptComposer(transcript);
-  if (transcript.modelMenuOpen) {
-    window.setTimeout(() => $("transcript-model-search").focus(), 0);
-  }
+  if (transcript.modelMenuOpen) closeTranscriptModelMenu();
+  else openTranscriptModelMenu();
 });
 $("transcript-model-default").addEventListener("click", restoreTranscriptAgentModel);
 $("transcript-model-search").addEventListener("input", (event) => {
   if (!transcript) return;
   transcript.modelSearch = event.currentTarget.value;
   renderTranscriptModelOptions(transcript);
+  const first = optionButtons($("transcript-model-options"))[0];
+  transcript.modelActiveIndex = first ? Number(first.dataset.modelIndex) : -1;
 });
-$("transcript-model-picker").addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && transcript && transcript.modelMenuOpen) {
-    event.preventDefault();
-    closeTranscriptModelMenu(true);
-  }
-});
+$("transcript-model-picker").addEventListener("keydown", handleTranscriptModelPickerKeydown);
 $("transcript-model-options").addEventListener("click", (event) => {
   const option = event.target.closest(".transcript-model-option[data-model-index]");
   if (!transcript || !option) return;
@@ -4934,6 +5048,12 @@ document.addEventListener("click", (event) => {
     !event.target.closest("#transcript-model-picker")
   ) {
     closeTranscriptModelMenu();
+  }
+  if (
+    transcript && transcript.agentMenuOpen &&
+    !event.target.closest("#transcript-agent-picker")
+  ) {
+    closeTranscriptAgentMenu();
   }
 });
 $("transcript-compact").addEventListener("click", () => {
