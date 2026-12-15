@@ -1876,19 +1876,51 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             if not isinstance(result, list):
                 self._send_json(502, {"error": "OpenCode returned an invalid agent list."})
                 return
-            agents = [
-                {
+            agents = []
+            for agent in result:
+                if (
+                    not isinstance(agent, dict)
+                    or not isinstance(agent.get("id"), str)
+                    or not isinstance(agent.get("name"), str)
+                    or agent.get("hidden", False)
+                    or agent.get("mode") not in (None, "primary", "all")
+                ):
+                    continue
+                item = {
                     "id": agent["id"],
                     "name": agent["name"],
                     "mode": agent.get("mode"),
                 }
-                for agent in result
-                if isinstance(agent, dict)
-                and isinstance(agent.get("id"), str)
-                and isinstance(agent.get("name"), str)
-                and not agent.get("hidden", False)
-                and agent.get("mode") in (None, "primary", "all")
-            ]
+                configured_model = agent.get("model")
+                configured_model_id = None
+                if isinstance(configured_model, dict):
+                    configured_model_id = configured_model.get("id")
+                    if not isinstance(configured_model_id, str):
+                        configured_model_id = configured_model.get("modelID")
+                if (
+                    isinstance(configured_model, dict)
+                    and isinstance(configured_model_id, str)
+                    and 1 <= len(configured_model_id) <= 200
+                    and isinstance(configured_model.get("providerID"), str)
+                    and 1 <= len(configured_model["providerID"]) <= 200
+                    and not any(
+                        ord(char) < 32
+                        for value in (configured_model_id, configured_model["providerID"])
+                        for char in value
+                    )
+                ):
+                    item["model"] = {
+                        "id": configured_model_id,
+                        "providerID": configured_model["providerID"],
+                        **(
+                            {"variant": configured_model["variant"]}
+                            if isinstance(configured_model.get("variant"), str)
+                            and len(configured_model["variant"]) <= 200
+                            and not any(ord(char) < 32 for char in configured_model["variant"])
+                            else {}
+                        ),
+                    }
+                agents.append(item)
             model_error = ""
             try:
                 model_result = unwrap(
@@ -1990,14 +2022,16 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 if (
                     set(payload) != {"model"}
                     or not isinstance(model, dict)
-                    or set(model) - {"id", "providerID"}
+                    or set(model) - {"id", "providerID", "variant"}
                     or not isinstance(model.get("id"), str)
                     or not 1 <= len(model["id"]) <= 200
                     or not isinstance(model.get("providerID"), str)
                     or not 1 <= len(model["providerID"]) <= 200
+                    or ("variant" in model and not isinstance(model["variant"], str))
+                    or ("variant" in model and len(model["variant"]) > 200)
                     or any(
                         ord(char) < 32
-                        for value in (model["id"], model["providerID"])
+                        for value in (model["id"], model["providerID"], model.get("variant", ""))
                         for char in value
                     )
                 ):

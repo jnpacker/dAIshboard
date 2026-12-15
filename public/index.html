@@ -219,18 +219,28 @@
             <h3 class="status-detail-heading" id="status-detail-heading">Selected session</h3>
             <div class="transcript-title-controls" id="transcript-title-controls" hidden>
               <label class="transcript-title-agent" for="transcript-agent">
-                <span class="sr-only">Agent</span>
+                <span class="transcript-title-agent-label">Agent</span>
                 <select id="transcript-agent" disabled aria-label="Session agent">
                   <option value="">Loading…</option>
                 </select>
               </label>
               <div class="transcript-model-picker" id="transcript-model-picker">
                 <button class="transcript-model-toggle" id="transcript-model-toggle" type="button"
-                        aria-haspopup="listbox" aria-expanded="false"
+                        aria-label="Model override options" title="Model override"
+                        aria-pressed="false" aria-haspopup="listbox" aria-expanded="false"
                         aria-controls="transcript-model-options" disabled>
-                  <span id="transcript-model-label">Model…</span><span aria-hidden="true">⌄</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M4 7h9m4 0h3M4 17h3m4 0h9M13 4v6M7 14v6" />
+                    <circle cx="15" cy="7" r="2" />
+                    <circle cx="9" cy="17" r="2" />
+                  </svg>
                 </button>
                 <div class="transcript-model-menu" id="transcript-model-menu" hidden>
+                  <div class="transcript-model-menu-heading">
+                    <strong>Model override</strong>
+                    <button id="transcript-model-default" type="button" hidden>Use agent default</button>
+                  </div>
+                  <p id="transcript-model-menu-status" role="status" aria-live="polite"></p>
                   <label class="sr-only" for="transcript-model-search">Search models</label>
                   <input id="transcript-model-search" type="search" autocomplete="off"
                          placeholder="Search models…" aria-controls="transcript-model-options">
@@ -348,7 +358,7 @@
         <div class="question-heading">
           <div>
             <h2 id="new-session-title">Start an OpenCode session</h2>
-            <p>Choose a project folder. A new empty session will open in OpenCode.</p>
+            <p>Choose a project folder. A new session will open in OpenCode with the Plan agent.</p>
           </div>
           <button id="new-session-close" class="dialog-close" type="button" aria-label="Close">×</button>
         </div>
