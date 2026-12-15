@@ -2594,7 +2594,7 @@ class TestTranscriptProxy(ServiceTestCase):
                     "uri": f"data:image/png;base64,{png}",
                     "mime": "image/png",
                     "name": "x",
-                    "path": "/tmp/x",
+                    "path": "unexpected-path",
                 }
             ],
             [
@@ -3824,7 +3824,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("files: attempt.files.map(({ data, mime, name })", js)
         self.assertIn("function pasteTranscriptImages(event)", js)
         self.assertIn("transcriptDrafts.set(t.sessionId", js)
-        self.assertIn('TRANSCRIPT_IMAGE_BYTES_MAX = 5 * 1024 * 1024', js)
+        self.assertIn("TRANSCRIPT_IMAGE_BYTES_MAX = 5 * 1024 * 1024", js)
         self.assertIn("body: JSON.stringify({ id: attempt.id })", js)
         self.assertIn(
             "body: JSON.stringify({ model: { id: model.id, providerID: model.providerID } })",
