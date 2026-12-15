@@ -57,7 +57,8 @@ compaction without leaving the dashboard.
   selection changes only after API confirmation. Choices and the active
   agent/model are refreshed every 15 seconds; after changing the agent, the
   dashboard immediately refreshes choices so the displayed model stays
-  accurate. The menus open upward over the transcript.
+  accurate. The menus open upward over the transcript, their selector arrows
+  point upward, and their full contents stay inside the viewport.
 - One context line sits above the Agent/Model controls and combines the
   readiness/working state with relevant agent, model, or compaction notices;
   reply/queue status remains right-aligned on that line. When idle, it shows

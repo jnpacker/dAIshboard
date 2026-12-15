@@ -3855,6 +3855,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-agent-menu"', body)
         self.assertIn('id="transcript-agent-options"', body)
         self.assertIn('<span class="transcript-choice-kind">Agent</span>', body)
+        self.assertEqual(
+            body.count('<span class="transcript-choice-caret" aria-hidden="true">⌃</span>'),
+            2,
+        )
         self.assertNotIn('id="transcript-agent"', body)
         self.assertIn('id="transcript-model-toggle"', body)
         self.assertEqual(body.count('id="transcript-model-toggle"'), 1)
@@ -4166,6 +4170,13 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".transcript-choice-menu {", css)
         self.assertIn(".transcript-agent-toggle:hover:not(:disabled)", css)
         self.assertIn("bottom: calc(100% + 5px);", css)
+        self.assertIn(".transcript-choice-menu.transcript-choice-menu-viewport", css)
+        self.assertIn("position: fixed;", css)
+        self.assertIn("overflow-y: auto;", css)
+        _, js, _ = self.get("/app.js")
+        self.assertIn("function transcriptChoiceMenuPosition(", js)
+        self.assertIn("function positionTranscriptChoiceMenu(kind)", js)
+        self.assertIn("repositionOpenTranscriptChoiceMenus", js)
         self.assertIn(".transcript-agent-option", css)
         self.assertIn(".transcript-model-option", css)
         self.assertIn(".transcript-context-row {", css)
@@ -4195,6 +4206,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertTrue(browser_test.exists())
         browser_test_source = browser_test.read_text()
         self.assertIn("inline-code link label remains visible", browser_test_source)
+        self.assertIn("model menu is clamped to the viewport", browser_test_source)
         self.assertIn("response usage aggregates available tokens and cost", browser_test_source)
         self.assertIn(
             "completed question prompts and answers appear in the conversation",

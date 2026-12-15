@@ -113,7 +113,8 @@ A local, dependency-free dashboard that shows, in one page:
   Tapping the Agent opens a custom pop-up of the eligible agents configured in
   OpenCode for that project; changing agents applies its configured model when
   available. Tapping the Model opens a custom searchable override list; **Use
-  agent default** restores the configured model. Both pop-ups open upward and
+  agent default** restores the configured model. Both pop-ups open upward, the
+  selector arrows point upward, and the menus stay within the viewport. They
   support arrow-key navigation, Enter to select, and Escape to dismiss. Reply
   and queue status remains right-aligned on the context line. A pending
   question adds a clickable marker at the end of

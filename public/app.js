@@ -1307,6 +1307,8 @@ function renderTranscriptComposer(t) {
         : "Compact";
   $("transcript-compose-status").textContent = t.composeStatus || "";
   renderTranscriptActivity(t);
+  if (t.agentMenuOpen) positionTranscriptChoiceMenu("agent");
+  if (t.modelMenuOpen) positionTranscriptChoiceMenu("model");
 }
 
 function renderTranscriptSendLabel(t) {
@@ -1679,6 +1681,64 @@ function closeTranscriptAgentMenu(restoreFocus = false) {
   if (restoreFocus) $("transcript-agent-toggle").focus();
 }
 
+function transcriptChoiceMenuPosition({
+  anchor,
+  menuWidth,
+  menuHeight,
+  viewportWidth,
+  align = "left",
+  gutter = 24,
+  gap = 5,
+}) {
+  const safeGutter = Math.min(gutter, Math.max(0, viewportWidth / 2));
+  const maxLeft = Math.max(safeGutter, viewportWidth - safeGutter - menuWidth);
+  const preferredLeft = align === "right" ? anchor.right - menuWidth : anchor.left;
+  return {
+    left: Math.max(safeGutter, Math.min(preferredLeft, maxLeft)),
+    top: Math.max(safeGutter, anchor.top - menuHeight - gap),
+  };
+}
+
+function positionTranscriptChoiceMenu(kind) {
+  const toggle = $(`transcript-${kind}-toggle`);
+  const menu = $(`transcript-${kind}-menu`);
+  if (!toggle || !menu || menu.hidden) return;
+
+  const anchor = toggle.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const gutter = Math.min(24, Math.max(8, viewportWidth / 2));
+  const gap = 5;
+  menu.classList.add("transcript-choice-menu-viewport");
+  menu.style.width = `${Math.min(320, Math.max(0, viewportWidth - gutter * 2))}px`;
+
+  menu.style.removeProperty("--transcript-choice-menu-max-height");
+  const defaultMaxHeight = Number.parseFloat(getComputedStyle(menu).maxHeight);
+  const availableHeight = Math.max(0, anchor.top - gutter - gap);
+  const maxHeight = Number.isFinite(defaultMaxHeight)
+    ? Math.min(defaultMaxHeight, availableHeight)
+    : availableHeight;
+  menu.style.setProperty("--transcript-choice-menu-max-height", `${maxHeight}px`);
+
+  const menuRect = menu.getBoundingClientRect();
+  const position = transcriptChoiceMenuPosition({
+    anchor,
+    menuWidth: menuRect.width,
+    menuHeight: menuRect.height,
+    viewportWidth,
+    align: kind === "model" ? "right" : "left",
+    gutter,
+    gap,
+  });
+  menu.style.left = `${position.left}px`;
+  menu.style.top = `${position.top}px`;
+}
+
+function repositionOpenTranscriptChoiceMenus() {
+  if (!transcript) return;
+  if (transcript.agentMenuOpen) positionTranscriptChoiceMenu("agent");
+  if (transcript.modelMenuOpen) positionTranscriptChoiceMenu("model");
+}
+
 function optionButtons(list) {
   return list ? [...list.querySelectorAll('button[role="option"]')] : [];
 }
@@ -1704,6 +1764,7 @@ function openTranscriptAgentMenu() {
     if (!transcript || !transcript.agentMenuOpen) return;
     const buttons = optionButtons($("transcript-agent-options"));
     focusOption(buttons, selectedOptionPosition(buttons));
+    positionTranscriptChoiceMenu("agent");
   }, 0);
 }
 
@@ -1715,7 +1776,9 @@ function openTranscriptModelMenu() {
   transcript.modelActiveIndex = -1;
   renderTranscriptComposer(transcript);
   window.setTimeout(() => {
-    if (transcript && transcript.modelMenuOpen) $("transcript-model-search").focus();
+    if (!transcript || !transcript.modelMenuOpen) return;
+    $("transcript-model-search").focus();
+    positionTranscriptChoiceMenu("model");
   }, 0);
 }
 
@@ -5303,6 +5366,7 @@ $("transcript-model-search").addEventListener("input", (event) => {
   if (!transcript) return;
   transcript.modelSearch = event.currentTarget.value;
   renderTranscriptModelOptions(transcript);
+  positionTranscriptChoiceMenu("model");
   const first = optionButtons($("transcript-model-options"))[0];
   transcript.modelActiveIndex = first ? Number(first.dataset.modelIndex) : -1;
 });
@@ -5327,6 +5391,11 @@ document.addEventListener("click", (event) => {
     closeTranscriptAgentMenu();
   }
 });
+window.addEventListener("resize", repositionOpenTranscriptChoiceMenus);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", repositionOpenTranscriptChoiceMenus);
+  window.visualViewport.addEventListener("scroll", repositionOpenTranscriptChoiceMenus);
+}
 $("transcript-compact").addEventListener("click", () => {
   void compactTranscriptContext();
 });
