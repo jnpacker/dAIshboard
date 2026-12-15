@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Usage budget browser regression</title>
+  <link rel="stylesheet" href="../../public/style.css">
+  <style>
+    body { padding: 24px; }
+    main { max-width: 920px; margin: 0 auto; }
+    #results { padding-left: 20px; }
+    .pass { color: #16834a; }
+    .fail { color: #c43d49; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Usage budget browser regression</h1>
+    <p>
+      From the repository root, run <code>python3 -m http.server 8000</code>,
+      then open <code>http://127.0.0.1:8000/tests/browser/usage-budget.html</code>.
+      The fixture evaluates the production budget thresholds and collapsed summary.
+    </p>
+    <ul id="results"></ul>
+  </main>
+  <script>
+    const results = document.getElementById("results");
+
+    function check(name, condition) {
+      const item = document.createElement("li");
+      item.className = condition ? "pass" : "fail";
+      item.textContent = `${condition ? "PASS" : "FAIL"} ${name}`;
+      results.append(item);
+    }
+
+    async function run() {
+      const source = await fetch("../../public/app.js").then((response) => response.text());
+      const bootstrapAt = source.indexOf("\ntick();\nsetInterval(tick, POLL_MS);");
+      if (bootstrapAt < 0) throw new Error("Could not find app.js startup boundary");
+
+      const script = document.createElement("script");
+      script.textContent =
+        source.slice(0, bootstrapAt) +
+        "\nwindow.usageBudgetTest = { dailyUsageTone, monthlyUsageTone, monthlyBudgetHtml, todaySummaryHtml };";
+      document.head.append(script);
+
+      const { dailyUsageTone, monthlyUsageTone, monthlyBudgetHtml, todaySummaryHtml } =
+        window.usageBudgetTest;
+      check("daily $11.69 is below warning", dailyUsageTone(11.69) === "");
+      check("daily $11.70 starts amber", dailyUsageTone(11.70) === "warn");
+      check("daily $14.30 remains amber", dailyUsageTone(14.30) === "warn");
+      check("daily above $14.30 is red", dailyUsageTone(14.31) === "hot");
+      check("monthly $269.99 is below warning", monthlyUsageTone(269.99) === "");
+      check("monthly $270 starts amber", monthlyUsageTone(270) === "warn");
+      check("monthly $284.99 remains amber", monthlyUsageTone(284.99) === "warn");
+      check("monthly $285 starts red", monthlyUsageTone(285) === "hot");
+      check("over-budget month remains red", monthlyUsageTone(325) === "hot");
+      check("monthly $270 renders amber", monthlyBudgetHtml(270).includes("mini-fill warn"));
+      check("monthly $285 renders red", monthlyBudgetHtml(285).includes("mini-fill hot"));
+
+      const summary = todaySummaryHtml(
+        {
+          cost: 13,
+          recent_days: [{ cost: 14.3 }],
+          tokens_in: 100,
+          tokens_out: 50,
+          sessions: 1,
+          complete: true,
+        },
+        { label: "Jun", title: "June 2026", cost: 285 },
+      );
+      check("daily summary exposes its $13 target", summary.includes("daily target $13.00"));
+      check("monthly summary shows $300 budget and red status", summary.includes("$300.00") &&
+        summary.includes('mini-fill hot'));
+    }
+
+    run().catch((error) => {
+      check(error.message, false);
+    });
+  </script>
+</body>
+</html>

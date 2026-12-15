@@ -265,6 +265,44 @@ const isAgedCompleted = (s) => {
 
 const levelClass = (pct) => (pct == null ? "" : pct >= 90 ? "hot" : pct >= 75 ? "warn" : "");
 
+const DAILY_USAGE_TARGET = 13;
+const MONTHLY_USAGE_TARGET = 300;
+const DAILY_USAGE_AMBER_MIN = 11.7;
+const DAILY_USAGE_RED_MIN = 14.3;
+const MONTHLY_USAGE_AMBER_MIN = 270;
+const MONTHLY_USAGE_RED_MIN = 285;
+
+const dailyUsageTone = (cost) =>
+  cost > DAILY_USAGE_RED_MIN ? "hot" : cost >= DAILY_USAGE_AMBER_MIN ? "warn" : "";
+
+const monthlyUsageTone = (cost) =>
+  cost >= MONTHLY_USAGE_RED_MIN ? "hot" : cost >= MONTHLY_USAGE_AMBER_MIN ? "warn" : "";
+
+const monthlyUsageDetail = (cost) => {
+  const amount = Number(cost) || 0;
+  return amount <= MONTHLY_USAGE_TARGET
+    ? `${fmtCost(MONTHLY_USAGE_TARGET - amount)} remaining`
+    : `${fmtCost(amount - MONTHLY_USAGE_TARGET)} over budget`;
+};
+
+const dailyUsageThresholdDetail =
+  `daily target ${fmtCost(DAILY_USAGE_TARGET)} · amber ${fmtCost(DAILY_USAGE_AMBER_MIN)}–` +
+  `${fmtCost(DAILY_USAGE_RED_MIN)} · red above ${fmtCost(DAILY_USAGE_RED_MIN)}`;
+
+const monthlyUsageThresholdDetail =
+  `amber at ${fmtCost(MONTHLY_USAGE_AMBER_MIN)} spent (10% remaining) · ` +
+  `red at ${fmtCost(MONTHLY_USAGE_RED_MIN)} spent (5% remaining)`;
+
+const monthlyBudgetHtml = (cost) => {
+  const amount = Number(cost) || 0;
+  const detail =
+    `${fmtCost(MONTHLY_USAGE_TARGET)} monthly allotment · ${monthlyUsageDetail(amount)}`;
+  const tooltip = `${detail} · ${monthlyUsageThresholdDetail}`;
+  return `<span class="cost-budget-label" title="${esc(tooltip)}">` +
+    `${esc(detail)}</span>` +
+    miniBar((100 * amount) / MONTHLY_USAGE_TARGET, monthlyUsageTone(amount));
+};
+
 const bar = (pct) => {
   const width = pct == null ? 0 : Math.min(100, Math.max(0, pct));
   return `<div class="track"><div class="fill ${levelClass(pct)}" style="width:${width}%"></div></div>`;
@@ -284,14 +322,15 @@ const setPill = (id, ok, label, offlineText) => {
  * summary is a row of small bar graphs that shares the heading's single
  * line with the card title and the always right-aligned chevron. */
 
-const miniBar = (pct) => {
+const miniBar = (pct, tone = null) => {
   const width = pct == null ? 0 : Math.min(100, Math.max(0, pct));
-  return `<span class="mini-track"><span class="mini-fill ${levelClass(pct)}" style="width:${width}%"></span></span>`;
+  const color = tone == null ? levelClass(pct) : tone;
+  return `<span class="mini-track"><span class="mini-fill ${color}" style="width:${width}%"></span></span>`;
 };
 
-const miniStat = (label, pct, title) =>
+const miniStat = (label, pct, title, tone = null) =>
   `<span class="mini-stat"${title ? ` title="${esc(title)}"` : ""}>` +
-  `<span class="mini-label">${label}</span>${miniBar(pct)}</span>`;
+  `<span class="mini-label">${label}</span>${miniBar(pct, tone)}</span>`;
 
 const miniText = (text, title) =>
   `<span class="mini-text"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
@@ -4405,7 +4444,12 @@ function todaySummaryHtml(today, month) {
   const cost = Number(today.cost) || 0;
   const pct = peak > 0 ? (100 * cost) / peak : null;
   const parts = [
-    miniStat(fmtCost(cost), pct, `today · 7-day high ${fmtCost(peak)}`),
+    miniStat(
+      fmtCost(cost),
+      pct,
+      `today · ${dailyUsageThresholdDetail} · 7-day high ${fmtCost(peak)}`,
+      dailyUsageTone(cost),
+    ),
     miniText(`${fmtTok(today.tokens_in)} in`),
     miniText(`${fmtTok(today.tokens_out)} out`),
     miniText(`${today.sessions} session${today.sessions === 1 ? "" : "s"}`),
@@ -4413,8 +4457,16 @@ function todaySummaryHtml(today, month) {
   // The collapsed line also carries the selected month's spend, labeled
   // with that month so paging back reads correctly.
   if (month && month.label) {
+    const monthCost = Number(month.cost) || 0;
+    const monthPct = (100 * monthCost) / MONTHLY_USAGE_TARGET;
     parts.push(
-      miniText(`${month.label} · ${fmtCost(month.cost)}`, `monthly spend · ${month.title || month.label}`),
+      miniStat(
+        `${month.label} ${fmtCost(monthCost)}`,
+        monthPct,
+        `monthly allotment ${fmtCost(MONTHLY_USAGE_TARGET)} · ${monthlyUsageDetail(monthCost)} · ` +
+        `${monthlyUsageThresholdDetail} · ${month.title || month.label}`,
+        monthlyUsageTone(monthCost),
+      ),
     );
   }
   if (!today.complete) parts.push(miniText("syncing history…"));
@@ -4434,12 +4486,14 @@ function renderToday(today, month) {
     .map((d) => {
       const cost = Number(d.cost) || 0;
       const pct = peak > 0 ? (100 * cost) / peak : 0;
+      const tone = dailyUsageTone(cost);
       const title =
-        `${d.day} · ${fmtCost(cost)} · ${fmtTok(d.tokens_in)} in · ` +
+        `${d.day} · ${fmtCost(cost)} · ${dailyUsageThresholdDetail} · ` +
+        `${fmtTok(d.tokens_in)} in · ` +
         `${fmtTok(d.tokens_out)} out · ${d.sessions} session${d.sessions === 1 ? "" : "s"}`;
       return (
-        `<span class="usage-day${d.day === today.day ? " today" : ""}" title="${esc(title)}">` +
-        `${miniStat(dayLabel(d.day), pct)}</span>`
+        `<span class="usage-day${d.day === today.day ? " today" : ""}${tone ? ` ${tone}` : ""}" ` +
+        `title="${esc(title)}">${miniStat(dayLabel(d.day), pct, null, tone)}</span>`
       );
     })
     .join("");
@@ -4451,12 +4505,15 @@ function renderToday(today, month) {
     </div>`;
   const sessions = today.sessions || 0;
   const monthToDate = today.month;
+  const monthCost = Number(monthToDate && monthToDate.cost) || 0;
   const monthHtml = monthToDate
     ? `<span class="usage-month" title="${esc(
-        `month to date · ${fmtCost(monthToDate.cost)} · ${monthToDate.sessions} session` +
+        `month to date · ${fmtCost(monthCost)} of ${fmtCost(MONTHLY_USAGE_TARGET)} · ` +
+        `${monthlyUsageDetail(monthCost)} · ${monthlyUsageThresholdDetail} · ` +
+        `${monthToDate.sessions} session` +
         `${monthToDate.sessions === 1 ? "" : "s"} · ${fmtTok(monthToDate.tokens_in)} in · ` +
         `${fmtTok(monthToDate.tokens_out)} out · resets on the 1st`,
-      )}">Month · <span class="usage-month-cost">${esc(fmtCost(monthToDate.cost))}</span></span>`
+      )}">Month · <span class="usage-month-cost">${esc(fmtCost(monthCost))}</span></span>`
     : "";
   el.innerHTML = `
     <div class="llm-grid">
@@ -4516,6 +4573,7 @@ function renderCosts(summary) {
   const isCurrentMonth = Boolean(summary.current_month) && costs.month === summary.current_month;
   $("cost-sessions").textContent =
     count && isCurrentMonth ? `· ${count} session${count === 1 ? "" : "s"} this month` : "";
+  const totalCost = Number(summary.total_cost) || 0;
   const cards = [
     ["Total cost", fmtCost(summary.total_cost), label],
     ["Tokens in", fmtTok(summary.total_tokens_in), "input incl. reasoning"],
@@ -4524,10 +4582,11 @@ function renderCosts(summary) {
   el.innerHTML = `
     <div class="llm-grid">
       ${cards.map(([k, v, sub]) => `
-        <div class="stat">
+        <div class="stat${k === "Total cost" ? " cost-budget-stat" : ""}">
           <div class="k">${esc(k)}</div>
           <div class="v">${esc(v)}</div>
           <div class="sub">${esc(sub)}</div>
+          ${k === "Total cost" ? monthlyBudgetHtml(totalCost) : ""}
         </div>`).join("")}
     </div>
     <div class="cost-cols">
