@@ -1756,9 +1756,7 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             )
 
         def _transcript_route(self):
-            match = TRANSCRIPT_ACTION_ROUTE_RE.fullmatch(
-                urllib.parse.urlsplit(self.path).path
-            )
+            match = TRANSCRIPT_ACTION_ROUTE_RE.fullmatch(urllib.parse.urlsplit(self.path).path)
             if not match:
                 return None
             session_id, action = match.groups()
@@ -1805,9 +1803,7 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             if not url:
                 self._send_json(503, {"error": "OpenCode is not available."})
                 return
-            session_endpoint = (
-                f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}"
-            )
+            session_endpoint = f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}"
             try:
                 session = unwrap(opencode_api_request(session_endpoint, password, "GET"))
             except urllib.error.HTTPError as exc:
@@ -1913,9 +1909,7 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             if not url:
                 self._send_json(503, {"error": "OpenCode is not available."})
                 return
-            endpoint = (
-                f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}/{action}"
-            )
+            endpoint = f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}/{action}"
             try:
                 opencode_api_request(endpoint, password, "POST", body)
             except urllib.error.HTTPError as exc:

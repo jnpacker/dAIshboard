@@ -2577,9 +2577,7 @@ class TestTranscriptProxy(ServiceTestCase):
         self.assertEqual(ctx.exception.code, 409)
         self.assertEqual(
             json.loads(ctx.exception.read()),
-            {
-                "error": "OpenCode could not apply this action in the session's current state."
-            },
+            {"error": "OpenCode could not apply this action in the session's current state."},
         )
         ctx.exception.close()
 
@@ -3631,8 +3629,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function sendTranscriptPrompt()", js)
         self.assertIn("function compactTranscriptContext(commandDraft = null)", js)
         self.assertIn('text.trim() === "/compact"', js)
-        self.assertIn('body: JSON.stringify({ id: attempt.id, text: attempt.text })', js)
-        self.assertIn('body: JSON.stringify({ id: attempt.id })', js)
+        self.assertIn("body: JSON.stringify({ id: attempt.id, text: attempt.text })", js)
+        self.assertIn("body: JSON.stringify({ id: attempt.id })", js)
         self.assertIn('event.key !== "Enter"', js)
         self.assertIn("event.shiftKey", js)
         self.assertIn("transcriptDrafts.set(transcript.sessionId", js)
