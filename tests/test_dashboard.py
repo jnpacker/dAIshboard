@@ -3393,6 +3393,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function isMarkdownTable(lines, index)", js)
         self.assertIn('html = esc(text).replace(/\\n/g, " ")', js)
         self.assertIn('.replace(/~~(?=\\S)([\\s\\S]*?\\S)~~/g, "<del>$1</del>")', js)
+        self.assertIn("function transcriptUsageHtml(messages)", js)
+        self.assertIn("`${transcriptUsageHtml(messages)}</div>`", js)
+        self.assertIn("function renderMarkdownInline(raw, spans = [])", js)
+        self.assertIn("renderMarkdownInline(label, spans)", js)
         self.assertIn("function safeMarkdownHref(href)", js)
         self.assertIn('messages[index].type !== "user"', js)
         self.assertIn('return [{ type: "transcript-system", message }]', js)
@@ -3512,6 +3516,14 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".tcode", css)
         self.assertIn(".tmd-table-wrap", css)
         self.assertIn(".tmd-task input", css)
+        self.assertIn("font-family: var(--font-prose);", css)
+        self.assertIn("font-family: var(--font-mono);", css)
+        self.assertIn(".tmsg-usage", css)
+        browser_test = Path(__file__).parent / "browser" / "transcript-renderer.html"
+        self.assertTrue(browser_test.exists())
+        browser_test_source = browser_test.read_text()
+        self.assertIn("inline-code link label remains visible", browser_test_source)
+        self.assertIn("response usage aggregates available tokens and cost", browser_test_source)
 
     def test_compact_session_selection_and_inline_question_flow(self):
         """The right list selects; left details open the read-only

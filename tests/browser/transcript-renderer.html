@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transcript renderer browser regression</title>
+  <link rel="stylesheet" href="../../public/style.css">
+  <style>
+    body { padding: 24px; }
+    main { max-width: 920px; margin: 0 auto; }
+    #results { padding-left: 20px; }
+    .pass { color: #16834a; }
+    .fail { color: #c43d49; }
+    #rendered { margin-top: 20px; padding: 16px; border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Transcript renderer browser regression</h1>
+    <p>
+      From the repository root, run
+      <code>python3 -m http.server 8000</code>, then open
+      <code>http://127.0.0.1:8000/tests/browser/transcript-renderer.html</code>.
+      This page loads the production transcript renderer and checks the actual DOM.
+    </p>
+    <ul id="results"></ul>
+    <section id="rendered" aria-label="Rendered assistant reply"></section>
+  </main>
+  <script>
+    const results = document.getElementById("results");
+    const rendered = document.getElementById("rendered");
+
+    function check(name, condition) {
+      const item = document.createElement("li");
+      item.className = condition ? "pass" : "fail";
+      item.textContent = `${condition ? "PASS" : "FAIL"} ${name}`;
+      results.append(item);
+    }
+
+    async function run() {
+      const source = await fetch("../../public/app.js").then((response) => response.text());
+      const bootstrapAt = source.indexOf("\ntick();\nsetInterval(tick, POLL_MS);");
+      if (bootstrapAt < 0) throw new Error("Could not find app.js startup boundary");
+
+      const script = document.createElement("script");
+      script.textContent =
+        source.slice(0, bootstrapAt) +
+        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml };";
+      document.head.append(script);
+
+      const first = {
+        type: "assistant",
+        agent: "Plan-Sol",
+        time: { created: Date.now() },
+        cost: 0.0123,
+        tokens: {
+          input: 1200,
+          output: 800,
+          reasoning: 100,
+          cache: { read: 50, write: 0 },
+        },
+        content: [{
+          type: "text",
+          text: "A key point is **bold emphasis**. See [`marked-base.tsx`](https://example.test/marked-base.tsx).",
+        }],
+      };
+      const second = {
+        type: "assistant",
+        agent: "Plan-Sol",
+        time: { created: Date.now() },
+        cost: 0.004,
+        tokens: {
+          input: 300,
+          output: 100,
+          reasoning: 50,
+          cache: { read: 20, write: 10 },
+        },
+        content: [{ type: "text", text: "The filename should be visible and clickable." }],
+      };
+      rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([first, second]);
+
+      const content = rendered.querySelector(".tmsg-content");
+      const strong = rendered.querySelector(".tmsg-content strong");
+      const link = rendered.querySelector(".tmsg-content a");
+      const codeLabel = link && link.querySelector("code");
+      const usage = rendered.querySelector(".tmsg-usage");
+      check("bold emphasis renders as strong text", Boolean(strong));
+      check("inline-code link label remains visible", codeLabel && codeLabel.textContent === "marked-base.tsx");
+      check("inline-code link remains a safe clickable anchor", link && link.href === "https://example.test/marked-base.tsx");
+      check("prose uses a different family from inline code", getComputedStyle(content).fontFamily !== getComputedStyle(codeLabel).fontFamily);
+      check("bold emphasis has visible weight", Number(getComputedStyle(strong).fontWeight) >= 700);
+      check("response usage aggregates available tokens and cost", usage &&
+        usage.textContent.includes("1.5k in") &&
+        usage.textContent.includes("900 out") &&
+        usage.textContent.includes("150 reasoning") &&
+        usage.textContent.includes("cost $0.02"));
+
+      const noMetadata = {
+        type: "assistant",
+        agent: "Plan-Sol",
+        time: { created: Date.now() },
+        content: [{ type: "text", text: "No usage data is available here." }],
+      };
+      rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([noMetadata]);
+      check("usage footer is omitted when metadata is absent", !rendered.querySelector(".tmsg-usage"));
+
+      const untrusted = {
+        type: "assistant",
+        agent: "Plan-Sol",
+        time: { created: Date.now() },
+        content: [{ type: "text", text: '<img src=x onerror="alert(1)">' }],
+      };
+      rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([untrusted]);
+      check("raw HTML stays escaped", !rendered.querySelector("img"));
+    }
+
+    run().catch((error) => {
+      check(`browser regression page initializes (${error.message})`, false);
+    });
+  </script>
+</body>
+</html>
