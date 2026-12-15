@@ -3858,8 +3858,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function openMobileRoute(route)", js)
         self.assertIn("function renderMobileSessions(list, rows, liveRows)", js)
         self.assertIn(
-            'if (row && !row.deleted && row.status === "completed") '
-            "markSessionViewed(sessionId)",
+            'if (row && !row.deleted && row.status === "completed") markSessionViewed(sessionId)',
             js,
         )
         self.assertIn("if (transcript && transcript.sessionId === sessionId) return", js)
@@ -3873,7 +3872,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function handleTranscriptModelPickerKeydown(event)", js)
         self.assertIn('event.key === "ArrowDown"', js)
         self.assertIn('event.key === "Enter"', js)
-        self.assertIn("currentAgentId: \"\"", js)
+        self.assertIn('currentAgentId: ""', js)
         self.assertIn("if (t.agentId === agentId) void refreshTranscriptChoices(t)", js)
         self.assertIn("function renderTranscriptActivity(t)", js)
         self.assertIn('row.status === "working"', js)
@@ -4010,8 +4009,7 @@ class TestDashboardServer(unittest.TestCase):
         )
         self.assertIn("grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);", css)
         self.assertIn(
-            "body.compact-view:not(.mobile-compact).compact-question-active "
-            ".compact-system-panel",
+            "body.compact-view:not(.mobile-compact).compact-question-active .compact-system-panel",
             css,
         )
         self.assertIn(".question-field.question-page-inactive { display: none; }", css)
@@ -4093,7 +4091,7 @@ class TestDashboardServer(unittest.TestCase):
         ]
         self.assertIn("event.preventDefault();", select)
         self.assertIn("openCompactSession(sessionId)", select)
-        self.assertIn("openMobileRoute({ screen: \"workspace\"", select)
+        self.assertIn('openMobileRoute({ screen: "workspace"', select)
 
         compact_open = js[
             js.index("function openCompactSession") : js.index(
@@ -4187,11 +4185,11 @@ class TestDashboardServer(unittest.TestCase):
         ]
         self.assertIn("if (compactView)", compact_open)
         self.assertIn("selectLastActioned(sessionId)", compact_open)
-        self.assertIn("openTranscript(sessionId, openUrl || \"\")", compact_open)
+        self.assertIn('openTranscript(sessionId, openUrl || "")', compact_open)
         self.assertIn("if (activeQuestion) closeQuestion(false)", compact_open)
         self.assertIn("if (isMobileCompact())", compact_open)
         self.assertIn(
-            "openMobileRoute({ screen: \"workspace\", sessionId, openUrl })",
+            'openMobileRoute({ screen: "workspace", sessionId, openUrl })',
             compact_open,
         )
         self.assertIn('if (openUrl) window.open(openUrl, "_blank", "noopener")', compact_open)
