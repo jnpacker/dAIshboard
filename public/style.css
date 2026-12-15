@@ -2606,6 +2606,60 @@ body.compact-transcript-active .compact-detail {
   background: var(--hover);
 }
 
+.tquestion-answers {
+  margin: 5px 0 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.tquestion-answers-title {
+  margin-bottom: 6px;
+  color: var(--text-soft);
+  font-size: 0.7857rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tquestion-answer + .tquestion-answer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.tquestion-header {
+  color: var(--dim);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.tquestion-prompt { color: var(--text); }
+
+.tquestion-response {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 3px;
+  color: var(--text-soft);
+}
+
+.tquestion-response-label {
+  flex: none;
+  color: var(--dim);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.tquestion-response-value { min-width: 0; overflow-wrap: anywhere; }
+
+.tquestion-response-list {
+  margin: 0;
+  padding-left: 20px;
+}
+
 .tmsg-assistant .tmsg-content {
   padding-left: 10px;
   border-left: 2px solid var(--border);
