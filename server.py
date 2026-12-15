@@ -12,9 +12,13 @@ Run:
 
 Configuration (environment variables):
     DASH_PORT               dashboard port             (default 7860)
-    DASH_HOST               bind address               (default 127.0.0.1)
-    DASH_TLS_CERT           TLS certificate path       (HTTPS when set, with DASH_TLS_KEY)
-    DASH_TLS_KEY            TLS private key path       (HTTPS when set, with DASH_TLS_CERT)
+    DASH_HOST               bind address               (default 0.0.0.0)
+    DASH_TLS_CERT           TLS certificate path       (optional signed certificate)
+    DASH_TLS_KEY            TLS private key path       (optional signed certificate key)
+    DASH_TLS_DIR            generated certificate dir
+                            (default ~/.local/state/llamacpp-dashboard/certs)
+    DASH_TLS_HOSTNAMES      extra generated-cert DNS names (comma-separated)
+    DASH_TLS_IPS            extra generated-cert IP addresses (comma-separated)
     DASH_POLL               poll interval, seconds     (default 2)
     DASH_SYNC_INTERVAL      full session sync interval (default 1800)
     DASH_SESSION_SECONDS    sign-in session length     (default 28800 = 8h)
@@ -37,17 +41,21 @@ Python 3.9+, standard library only.
 import base64
 import binascii
 import csv
+import fcntl
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import math
 import os
 import re
 import secrets
 import shutil
+import socket
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -66,7 +74,7 @@ from store import MONTH_RE, DashboardStore, default_db_path, local_day, local_mo
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
 
-DASH_HOST = os.environ.get("DASH_HOST", "127.0.0.1")
+DASH_HOST = os.environ.get("DASH_HOST", "0.0.0.0")  # noqa: S104 — intentional network access
 DASH_PORT = int(os.environ.get("DASH_PORT", "7860"))
 POLL_SECONDS = float(os.environ.get("DASH_POLL", "2"))
 
@@ -1440,15 +1448,18 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             return None
 
         def _session_cookie(self, token: str, max_age: int):
+            secure = "; Secure" if isinstance(self.connection, ssl.SSLSocket) else ""
             return (
                 "Set-Cookie",
-                f"{AUTH_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}",
+                f"{AUTH_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; "
+                f"Max-Age={max_age}{secure}",
             )
 
         def _cleared_cookie(self):
+            secure = "; Secure" if isinstance(self.connection, ssl.SSLSocket) else ""
             return (
                 "Set-Cookie",
-                f"{AUTH_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+                f"{AUTH_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{secure}",
             )
 
         def _same_origin(self) -> bool:
@@ -2334,34 +2345,194 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
 
 
 # --------------------------------------------------------------------------
-# HTTPS (opt-in)
+# HTTPS
 # --------------------------------------------------------------------------
 
 
 class TlsConfigError(RuntimeError):
-    """HTTPS was requested but cannot be set up; never serve plain HTTP instead."""
+    """HTTPS cannot be set up; never serve plain HTTP instead."""
+
+
+def _tls_subject_alt_names(env) -> str:
+    """Return OpenSSL SAN entries for local names/IPs and configured aliases."""
+    dns_names = {"localhost"}
+    ip_addresses = {"127.0.0.1", "::1"}
+
+    def add_dns_name(value: str, *, configured: bool = False) -> None:
+        name = value.strip().rstrip(".")
+        labels = name.split(".")
+        valid = len(name) <= 253 and all(
+            label
+            and len(label) <= 63
+            and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+            for label in labels
+        )
+        if not valid:
+            if configured:
+                raise TlsConfigError(f"invalid DNS name in DASH_TLS_HOSTNAMES: {value!r}")
+            return
+        dns_names.add(name.lower())
+
+    hostname = socket.gethostname()
+    if hostname:
+        add_dns_name(hostname)
+        try:
+            # A UDP connect selects the local route without sending a packet;
+            # include the primary interface address in the certificate SANs.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))
+                local_ip = str(ipaddress.ip_address(probe.getsockname()[0]))
+                if not ipaddress.ip_address(local_ip).is_unspecified:
+                    ip_addresses.add(local_ip)
+        except OSError:
+            pass
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as probe:
+                probe.connect(("2001:db8::1", 9))
+                local_ip = str(ipaddress.ip_address(probe.getsockname()[0].split("%", 1)[0]))
+                if not ipaddress.ip_address(local_ip).is_unspecified:
+                    ip_addresses.add(local_ip)
+        except OSError:
+            pass
+
+    for name in env.get("DASH_TLS_HOSTNAMES", "").split(","):
+        if name.strip():
+            add_dns_name(name, configured=True)
+    for value in env.get("DASH_TLS_IPS", "").split(","):
+        if not value.strip():
+            continue
+        try:
+            address = value.strip()
+            if "%" in address:
+                raise ValueError("scoped addresses are not valid certificate SANs")
+            ip_addresses.add(str(ipaddress.ip_address(address)))
+        except ValueError as exc:
+            raise TlsConfigError(f"invalid IP address in DASH_TLS_IPS: {value!r}") from exc
+
+    entries = [f"DNS:{name}" for name in sorted(dns_names)]
+    entries.extend(f"IP:{address}" for address in sorted(ip_addresses))
+    return ",".join(entries)
+
+
+def _generate_self_signed_tls_pair(cert_path: Path, key_path: Path, env) -> None:
+    """Create a persistent self-signed TLS certificate and private key."""
+    try:
+        cert_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cert_path.parent.chmod(0o700)
+    except OSError as exc:
+        raise TlsConfigError(
+            f"cannot create TLS certificate directory {cert_path.parent}: {exc}"
+        ) from exc
+
+    lock_path = cert_path.parent / ".certificate-generation.lock"
+    try:
+        with lock_path.open("a+b") as lock_file:
+            os.chmod(lock_path, 0o600)
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            cert_exists = cert_path.is_file()
+            key_exists = key_path.is_file()
+            if cert_exists and key_exists:
+                os.chmod(key_path, 0o600)
+                return
+            if cert_exists or key_exists:
+                raise TlsConfigError(
+                    f"incomplete generated TLS certificate pair in {cert_path.parent}; "
+                    "remove both generated files to regenerate them"
+                )
+            openssl = shutil.which("openssl")
+            if not openssl:
+                raise TlsConfigError(
+                    "OpenSSL is required to generate a default HTTPS certificate; "
+                    "install OpenSSL or configure DASH_TLS_CERT and DASH_TLS_KEY"
+                )
+
+            with tempfile.TemporaryDirectory(prefix=".tls-", dir=cert_path.parent) as tmp:
+                tmp_dir = Path(tmp)
+                tmp_cert = tmp_dir / "dashboard-cert.pem"
+                tmp_key = tmp_dir / "dashboard-key.pem"
+                command = [
+                    openssl,
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-sha256",
+                    "-days",
+                    "3650",
+                    "-keyout",
+                    str(tmp_key),
+                    "-out",
+                    str(tmp_cert),
+                    "-subj",
+                    "/CN=llamacpp-dashboard",
+                    "-addext",
+                    f"subjectAltName={_tls_subject_alt_names(env)}",
+                    "-addext",
+                    "basicConstraints=critical,CA:TRUE",
+                    "-addext",
+                    "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign,cRLSign",
+                    "-addext",
+                    "extendedKeyUsage=serverAuth",
+                ]
+                try:
+                    subprocess.run(  # noqa: S603 — fixed OpenSSL command, arguments are validated
+                        command,
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                except subprocess.CalledProcessError as exc:
+                    detail = (exc.stderr or exc.stdout or str(exc)).strip()
+                    raise TlsConfigError(
+                        f"OpenSSL could not generate a TLS certificate: {detail}"
+                    ) from exc
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    raise TlsConfigError(
+                        f"OpenSSL could not generate a TLS certificate: {exc}"
+                    ) from exc
+
+                os.chmod(tmp_key, 0o600)
+                os.chmod(tmp_cert, 0o644)
+                os.replace(tmp_key, key_path)
+                os.replace(tmp_cert, cert_path)
+    except TlsConfigError:
+        raise
+    except OSError as exc:
+        raise TlsConfigError(
+            f"cannot save generated TLS certificate in {cert_path.parent}: {exc}"
+        ) from exc
 
 
 def load_tls_context(env=None):
-    """Build an ssl.SSLContext for the dashboard from DASH_TLS_CERT/DASH_TLS_KEY.
+    """Build the dashboard SSL context from a configured or generated keypair.
 
-    Reads the two variables from env (defaults to os.environ). Empty or
-    whitespace-only values count as unset. Returns None when neither is set —
-    plain HTTP, the default. Raises TlsConfigError when HTTPS is requested but
-    misconfigured, so startup can fail with a clear message instead of quietly
-    serving unencrypted traffic.
+    Configured certificate/key paths are used when provided together. Otherwise
+    a persistent self-signed pair is generated under DASH_TLS_DIR. Empty or
+    whitespace-only values count as unset. Startup fails on every TLS error;
+    the server never silently falls back to plain HTTP.
     """
     if env is None:
         env = os.environ
     cert = env.get("DASH_TLS_CERT", "").strip()
     key = env.get("DASH_TLS_KEY", "").strip()
-    if not cert and not key:
-        return None
-    if not cert or not key:
+    if bool(cert) != bool(key):
         missing = "DASH_TLS_CERT" if not cert else "DASH_TLS_KEY"
         raise TlsConfigError(f"HTTPS needs both DASH_TLS_CERT and DASH_TLS_KEY; {missing} is unset")
-    cert_path = Path(os.path.expanduser(cert))
-    key_path = Path(os.path.expanduser(key))
+    if cert and key:
+        cert_path = Path(os.path.expanduser(cert))
+        key_path = Path(os.path.expanduser(key))
+    else:
+        configured_dir = env.get("DASH_TLS_DIR", "").strip()
+        cert_dir = (
+            Path(os.path.expanduser(configured_dir))
+            if configured_dir
+            else Path.home() / ".local" / "state" / "llamacpp-dashboard" / "certs"
+        )
+        cert_path = cert_dir / "dashboard-cert.pem"
+        key_path = cert_dir / "dashboard-key.pem"
+        _generate_self_signed_tls_pair(cert_path, key_path, env)
     for label, path in (("certificate", cert_path), ("key", key_path)):
         if not path.is_file():
             raise TlsConfigError(f"TLS {label} does not exist: {path}")

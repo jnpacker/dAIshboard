@@ -286,7 +286,7 @@ independently so the list is not clipped by the dialog.
 
 ```sh
 python3 server.py
-# open http://127.0.0.1:7860
+# open https://localhost:7860
 ```
 
 When the database has no saved password, the first visit shows a **setup
@@ -297,56 +297,96 @@ Every later visit asks for the password, and each sign-in grants access for
 end the session immediately. Five consecutive wrong passwords lock the
 dashboard until it is restarted (the saved password keeps working afterwards).
 
-Plain HTTP is the default; HTTPS is opt-in (next section).
+The dashboard binds to all network interfaces and serves HTTPS by default.
+On first start it generates a self-signed certificate and stores it outside
+the checkout at
+`~/.local/state/llamacpp-dashboard/certs/dashboard-cert.pem` (with its
+private key alongside it). OpenSSL 1.1.1 or newer is required when creating
+the generated certificate; no Python packages are needed. The certificate is
+valid for 10 years. Its directory is restricted to the service user (`0700`),
+and the private key is readable only by that user (`0600`).
 
-## HTTPS (opt-in)
+## HTTPS and network access
 
-To serve `https://localhost:7860` instead of plain HTTP, set both
-`DASH_TLS_CERT` and `DASH_TLS_KEY` (paths may start with `~`):
+The generated certificate includes `localhost`, the machine's hostname, the
+primary local network address when detectable, and loopback addresses. If
+clients connect using other names or additional interface IP addresses, add
+them to the generated certificate configuration:
 
 ```sh
-export DASH_TLS_CERT=~/.local/share/llamacpp-dashboard/certs/localhost.pem
-export DASH_TLS_KEY=~/.local/share/llamacpp-dashboard/certs/localhost-key.pem
+export DASH_TLS_HOSTNAMES=dashboard.home.example
+export DASH_TLS_IPS=192.168.1.25
 python3 server.py
-# open https://localhost:7860
+# open https://dashboard.home.example:7860 or https://192.168.1.25:7860
 ```
 
-The easiest locally trusted certificate comes from
-[mkcert](https://github.com/FiloSottile/mkcert):
+The certificate is self-signed, so browsers and other client devices will
+show a trust warning until you install the generated **certificate** (never
+the private key) as a trusted certificate authority on each device. Transfer
+the certificate securely from the server, for example:
 
 ```sh
-mkcert -install            # one-time: add the local CA to your trust stores
-mkdir -p ~/.local/share/llamacpp-dashboard/certs
-cd ~/.local/share/llamacpp-dashboard/certs
-mkcert localhost 127.0.0.1 ::1
-# writes localhost+2.pem and localhost+2-key.pem
+scp user@dashboard-host:~/.local/state/llamacpp-dashboard/certs/dashboard-cert.pem .
 ```
 
-Both variables must be set together. When only one is set, or the files are
-missing or unreadable, the server refuses to start and prints the reason — it
-never silently falls back to plain HTTP. When neither is set, everything works
-exactly as before: llstart and a plain `python3 server.py` are unaffected, and
-a shell that exports the two variables carries them into llstart too. A TLS
-listener serves the same port the HTTP one would — there is no dual-stack
-listener and no redirect.
+On each client, import that certificate using the operating system or browser's
+trusted-CA settings. The exact steps differ by device. Do not copy or install
+`dashboard-key.pem`. To avoid manual certificate installation, provide a
+certificate signed by a CA already trusted by your devices, together with its
+matching private key:
+
+```sh
+export DASH_TLS_CERT=~/.local/share/llamacpp-dashboard/certs/dashboard.pem
+export DASH_TLS_KEY=~/.local/share/llamacpp-dashboard/certs/dashboard-key.pem
+python3 server.py
+```
+
+Both certificate variables must be set together. If either is incomplete or
+invalid, startup fails; the server never falls back to plaintext HTTP. With no
+custom pair, the generated certificate is reused across restarts; after it has
+been created, OpenSSL is not needed to reuse it. `DASH_TLS_DIR` only changes
+the location of the generated pair and is ignored when a custom certificate
+pair is configured. To apply changed `DASH_TLS_HOSTNAMES` or `DASH_TLS_IPS`
+values, stop the dashboard, remove both `dashboard-cert.pem` and
+`dashboard-key.pem` from the generated certificate directory, and start it
+again. This creates a new certificate that client devices must trust again.
+If only one generated file remains, startup fails closed; remove both to
+regenerate the pair.
+
+`DASH_HOST` defaults to `0.0.0.0`, allowing devices on reachable networks to
+connect. Set it to `127.0.0.1` to restrict access to the local machine, or
+choose another bind address. Binding all interfaces can expose the dashboard
+outside your intended network depending on firewall and router configuration;
+restrict access to trusted networks and retain the dashboard password gate.
+A TLS listener serves the configured port only; it does not also serve HTTP
+or redirect HTTP requests.
+
+The listener and certificate lifecycle are specified in
+[Dashboard transport and TLS](docs/specs/SPEC_dashboard-transport.md).
 
 For the installed systemd user service (which does not read your shell
 environment), put the variables in `~/.config/llamacpp-dashboard/env` and
-reinstall:
+restart. This is only needed when using a custom certificate or changing
+the generated certificate directory/SANs. The service user must be able to
+read both custom certificate files:
 
 ```sh
 mkdir -p ~/.config/llamacpp-dashboard
 cat > ~/.config/llamacpp-dashboard/env <<EOF
-DASH_TLS_CERT=$HOME/.local/share/llamacpp-dashboard/certs/localhost+2.pem
-DASH_TLS_KEY=$HOME/.local/share/llamacpp-dashboard/certs/localhost+2-key.pem
+# For an operator-provided signed certificate:
+DASH_TLS_CERT=$HOME/.local/share/llamacpp-dashboard/certs/dashboard.pem
+DASH_TLS_KEY=$HOME/.local/share/llamacpp-dashboard/certs/dashboard-key.pem
+# Or configure the generated certificate:
+# DASH_TLS_DIR=$HOME/.local/state/llamacpp-dashboard/certs
+# DASH_TLS_HOSTNAMES=dashboard.home.example
+# DASH_TLS_IPS=192.168.1.25
 EOF
-make install
 systemctl --user restart llamacpp-dashboard
 ```
 
-The unit reads that file through `EnvironmentFile`; a missing file means plain
-HTTP, as before. Certificates live outside the checkout, like the SQLite
-database, so they are never committed.
+The unit reads that file through `EnvironmentFile`; a missing file uses the
+generated HTTPS certificate and the default all-interface bind. Certificates
+and private keys live outside the checkout, so they are never committed.
 
 To install and start the dashboard as a user-level systemd service:
 
@@ -366,7 +406,8 @@ Control the service with `make start`, `make stop`, `make restart`, and
 service, removes the unit, reloads systemd, and restores `llstart` to start
 only llama.cpp.
 
-Python 3.9+ standard library only; no packages to install.
+Python 3.9+ standard library only; no Python packages to install. OpenSSL
+1.1.1 or newer is needed once to generate the default self-signed certificate.
 
 ## Verification
 
@@ -394,20 +435,23 @@ paginated session sync, daily usage aggregation and its incremental message
 sync, the history and cost endpoints, the dashboard's own HTTP server, the
 password gate (first-run setup, concurrent setup protection, sign-in,
 sign-out, session expiry, cross-site refusal, the five-strike lockout,
-corrupt credential preservation, and restart behavior),
-and the opt-in HTTPS mode (TLS startup, an end-to-end request, and the
+corrupt credential preservation, and the HTTPS mode (TLS startup, an
+end-to-end request, generated certificate and Secure-cookie behavior, and
 fail-fast configuration errors). The JavaScript
 syntax check needs esprima
 once: `make setup` (installs to the user site — no Node required).
 
 ## Configuration (environment variables)
 
-| Variable                | Default                          | Meaning                          |
-| ----------------------- | -------------------------------- | -------------------------------- |
-| `DASH_PORT`             | `7860`                           | Dashboard port                   |
-| `DASH_HOST`             | `127.0.0.1`                      | Bind address                     |
-| `DASH_TLS_CERT`         | _(unset)_                        | HTTPS certificate path           |
-| `DASH_TLS_KEY`          | _(unset)_                        | HTTPS private key path           |
+| Variable                | Default                                    | Meaning                                       |
+| ----------------------- | ------------------------------------------ | --------------------------------------------- |
+| `DASH_PORT`             | `7860`                                     | Dashboard port                                |
+| `DASH_HOST`             | `0.0.0.0`                                  | Bind address                                  |
+| `DASH_TLS_CERT`         | _(unset)_                                 | Optional custom HTTPS certificate path        |
+| `DASH_TLS_KEY`          | _(unset)_                                 | Optional custom HTTPS private key path        |
+| `DASH_TLS_DIR`          | `~/.local/state/llamacpp-dashboard/certs` | Generated certificate directory               |
+| `DASH_TLS_HOSTNAMES`    | machine hostname                           | Additional generated-cert DNS names, comma-separated |
+| `DASH_TLS_IPS`          | detected primary local address              | Additional generated-cert IP addresses, comma-separated |
 | `DASH_POLL`             | `2`                              | Collector poll interval (seconds)|
 | `DASH_SYNC_INTERVAL`    | `1800`                           | Full session sync interval (seconds) |
 | `DASH_PROJECT_ROOT`     | `~/workspace_git`                | Workspace whose direct child folders appear in the New session picker |
@@ -422,9 +466,11 @@ once: `make setup` (installs to the user site — no Node required).
 The OpenCode service URL and password are read from the local service
 registration file (`opencode service status` shows the URL); the
 `OPENCODE_*` variables override that when the dashboard runs on another
-machine. Set `DASH_TLS_CERT` and `DASH_TLS_KEY` together to enable HTTPS —
-see [HTTPS](#https-opt-in); the TLS listener replaces the HTTP one on the
-same port.
+machine. HTTPS is always enabled. Set `DASH_TLS_CERT` and `DASH_TLS_KEY`
+together to use a custom certificate; otherwise the dashboard generates and
+reuses a self-signed certificate. See
+[HTTPS and network access](#https-and-network-access); the TLS listener uses
+the configured port.
 
 ## Sign-in & security
 
@@ -436,9 +482,10 @@ configured password. It stores only a **one-way salted hash**
 written anywhere and is never sent to the browser (sign-in POSTs compare
 against the stored hash server-side).
 
-- **Sessions.** A successful sign-in sets an HTTP-only `SameSite=Strict`
-  session cookie that is valid for 8 hours (`DASH_SESSION_SECONDS`) from
-  the moment of sign-in, then the sign-in screen returns. Restarting the
+- **Sessions.** A successful sign-in sets an HTTP-only `SameSite=Strict`,
+  `Secure` session cookie over HTTPS that is valid for 8 hours
+  (`DASH_SESSION_SECONDS`) from the moment of sign-in, then the sign-in screen
+  returns. Restarting the
   dashboard ends all open sessions — sessions live in memory, only the
   password hash is persisted. The header's lock button shows the time left
   and ends the session on click.
@@ -473,7 +520,7 @@ against the stored hash server-side).
   in-memory copy of the password until it restarts, and the next visit
   shows the first-run setup screen again.
 
-This is an access barrier for a localhost service, not a hardened login
+This is an access barrier for a trusted local network, not a hardened login
 system: someone who controls the machine, the browser profile, or the
 database file can bypass it.
 
@@ -582,11 +629,11 @@ require the session cookie.
   `nvidia-smi`. Intel GPUs (including Intel Arc) are not currently monitored.
 - Token rates are computed by diffing `/slots` counters between polls
   (smoothed); enabling `--metrics` on `llama-server` is not required.
-- **HTTPS is encryption only.** The optional TLS listener encrypts traffic;
-  it does not authenticate users, so keep the loopback bind unless another
-  layer controls access.
-- Everything stays on localhost; the server binds `127.0.0.1` by default,
-  and a password gate protects the page and every API. Cookies are
+- **HTTPS is encryption only.** HTTPS encrypts traffic but does not grant
+  certificate trust to client devices or replace the password gate.
+- The server binds `0.0.0.0` by default, and a password gate protects the page
+  and every API. Restrict access with network/firewall rules as appropriate.
+  Cookies are
   host-scoped, not port-scoped: running two dashboard instances on the
   same host at once means each sign-in replaces the other's browser
   session.
