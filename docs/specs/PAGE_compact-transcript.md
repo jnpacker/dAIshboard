@@ -26,12 +26,15 @@ compaction without leaving the dashboard.
   model list; disabled and deprecated models are excluded. Names and IDs are
   not hardcoded. If the current agent is not selectable, the user must choose
   an available primary agent before sending.
-- Agent is a compact title-bar selector. Model is a compact title-bar button
-  opening a searchable model list. Selecting either switches the OpenCode
-  session; the displayed selection changes only after API confirmation. The
-  model search filters name, provider, and model ID locally. Choices and the
-  active agent/model are refreshed every 15 seconds to surface changes made by
-  another OpenCode client.
+- Agent is a compact, visibly labeled title-bar selector. Model selection is
+  hidden by default behind a compact advanced-override button that opens a
+  searchable model list. Changing Agent applies that agent's configured model
+  when OpenCode provides one; the model override can be restored to the agent
+  default. If applying the configured model fails, sending is blocked until a
+  model is selected successfully. The displayed selection changes only after
+  API confirmation. Model search filters name, provider, and model ID locally.
+  Choices and the active agent/model are refreshed every 15 seconds to surface
+  changes made by another OpenCode client.
 - The title context line shows `Using <agent> · <model>`. While the live session
   state is `working`, it adds an OpenCode-style spinner and a Working label.
   The spinner is decorative to assistive technology, which receives the text
@@ -79,9 +82,9 @@ are never returned to the browser.
 
 | Dashboard route | Upstream behavior | Contract |
 |---|---|---|
-| `GET /api/opencode/session/{sessionID}/choices` | `GET /api/session/{sessionID}`, then project-scoped `GET /api/agent` and `GET /api/model` | Returns current agent/model refs plus eligible agent and enabled chat-model choices. Session directory is resolved server-side, not accepted from the browser. A model-list failure leaves agent choices available and reports `model_error`. |
+| `GET /api/opencode/session/{sessionID}/choices` | `GET /api/session/{sessionID}`, then project-scoped `GET /api/agent` and `GET /api/model` | Returns current agent/model refs plus eligible agent choices, including a configured model ref when available, and enabled chat-model choices. Session directory is resolved server-side, not accepted from the browser. A model-list failure leaves agent choices available and reports `model_error`. |
 | `POST /api/opencode/session/{sessionID}/agent` | `POST /api/session/{sessionID}/agent` | Accepts only `{agent}`; ID is bounded and rejects whitespace/control characters. Returns `{ok: true}` after upstream success. |
-| `POST /api/opencode/session/{sessionID}/model` | `POST /api/session/{sessionID}/model` | Accepts only `{model: {id, providerID}}`; both strings are bounded. Returns `{ok: true}` after upstream success. |
+| `POST /api/opencode/session/{sessionID}/model` | `POST /api/session/{sessionID}/model` | Accepts only `{model: {id, providerID, variant?}}`; strings are bounded and control characters are rejected. Returns `{ok: true}` after upstream success. |
 | `POST /api/opencode/session/{sessionID}/prompt` | `POST /api/session/{sessionID}/prompt` | Accepts only `{id, text}`; ID must match `msg_…`, text must be nonblank and within the 64 KiB request/text limits. Forwards `delivery: "queue"` and returns `{ok: true}` without echoing prompt content. |
 | `POST /api/opencode/session/{sessionID}/compact` | `POST /api/session/{sessionID}/compact` | Accepts only `{id}` with a `msg_…` retry ID. Forwards `delivery: "steer"` and returns `{ok: true}` once accepted. |
 | `POST /api/opencode/session` | `GET /api/agent?location[directory]=…`, then `POST /api/session` | Creates the validated project session with the configured eligible Plan agent. Returns `409` if no Plan agent is available; it never silently falls back to another agent. |
@@ -106,8 +109,9 @@ compaction content are not written to SQLite or server logs.
 
 ## Acceptance checks
 
-- [ ] Verify Agent and searchable Model controls use eligible project-scoped
-  OpenCode choices and reflect changes made in another client.
+- [ ] Verify the labeled Agent control uses eligible project-scoped choices,
+  applies the configured model when available, and exposes model search only as
+  an advanced override; changes reflect another OpenCode client.
 - [ ] Verify newly created sessions start on Plan and fail clearly when Plan is
   unavailable for a project.
 - [ ] Verify the running spinner, reduced-motion behavior, inline icon Send,

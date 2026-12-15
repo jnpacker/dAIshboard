@@ -815,6 +815,8 @@ function openTranscript(sessionId) {
     agentId: "",
     models: [],
     modelRef: null,
+    manualModelOverride: false,
+    modelSyncError: "",
     agentLoading: true,
     agentError: "",
     modelError: "",
@@ -873,10 +875,30 @@ function followTranscriptSelection(sessionId) {
   openTranscript(sessionId);
 }
 
+function transcriptAgentModel(t, agentId = t.agentId) {
+  const agent = t.agents.find((item) => item.id === agentId);
+  return agent && agent.model && typeof agent.model.id === "string" &&
+    typeof agent.model.providerID === "string"
+    ? agent.model
+    : null;
+}
+
+function sameTranscriptModel(first, second) {
+  return Boolean(
+    first && second && first.id === second.id && first.providerID === second.providerID &&
+    (first.variant || "") === (second.variant || "")
+  );
+}
+
+function currentTranscriptModelRef(t) {
+  return t.modelRef || transcriptAgentModel(t);
+}
+
 function currentTranscriptModel(t) {
-  if (!t.modelRef) return null;
+  const ref = currentTranscriptModelRef(t);
+  if (!ref) return null;
   return t.models.find((model) =>
-    model.id === t.modelRef.id && model.providerID === t.modelRef.providerID
+    model.id === ref.id && model.providerID === ref.providerID
   ) || null;
 }
 
@@ -896,9 +918,10 @@ function renderTranscriptModelOptions(t) {
       "</li>";
     return;
   }
+  const currentModel = currentTranscriptModelRef(t);
   list.innerHTML = matches.map(({ model, index }) => {
-    const selected = t.modelRef &&
-      t.modelRef.id === model.id && t.modelRef.providerID === model.providerID;
+    const selected = currentModel &&
+      currentModel.id === model.id && currentModel.providerID === model.providerID;
     const detail = `${model.providerID} · ${model.modelID || model.id}`;
     return (
       `<li role="presentation"><button type="button" class="transcript-model-option"` +
@@ -920,13 +943,12 @@ function renderTranscriptActivity(t) {
     row && row.status === "working" && !pendingQuestionBySession.has(t.sessionId)
   );
   const agent = t.agents.find((item) => item.id === t.agentId);
+  const modelRef = currentTranscriptModelRef(t);
   const model = currentTranscriptModel(t);
-  const context = [
-    agent ? agent.name : t.agentId,
-    model ? model.name : t.modelRef && `${t.modelRef.providerID}/${t.modelRef.id}`,
-  ].filter(Boolean);
+  const modelName = model ? model.name : modelRef && `${modelRef.providerID}/${modelRef.id}`;
+  const context = [agent ? agent.name : t.agentId, modelName].filter(Boolean);
   using.textContent = context.length
-    ? `Using ${context.join(" · ")}${running ? " · Working" : ""}`
+    ? `Using ${context.join(" · ")}${t.manualModelOverride ? " · Override" : ""}${running ? " · Working" : ""}`
     : running
       ? "OpenCode is working"
       : "Choose an agent";
@@ -938,13 +960,14 @@ function renderTranscriptComposer(t) {
   if (transcript !== t) return;
   const select = $("transcript-agent");
   const modelToggle = $("transcript-model-toggle");
-  const modelLabel = $("transcript-model-label");
   const modelMenu = $("transcript-model-menu");
   const modelSearch = $("transcript-model-search");
+  const modelDefault = $("transcript-model-default");
+  const modelMenuStatus = $("transcript-model-menu-status");
   const textarea = $("transcript-prompt");
   const send = $("transcript-send");
   const compact = $("transcript-compact");
-  if (!select || !modelToggle || !modelLabel || !modelMenu || !textarea || !send || !compact) return;
+  if (!select || !modelToggle || !modelMenu || !textarea || !send || !compact) return;
 
   let options = "";
   if (t.agentLoading) {
@@ -970,24 +993,39 @@ function renderTranscriptComposer(t) {
     t.agentSwitching || t.modelSwitching || t.sending || t.compacting;
 
   const selectedModel = currentTranscriptModel(t);
-  modelLabel.textContent = t.modelSwitching
-    ? "Switching…"
-    : selectedModel
-      ? selectedModel.name
-      : t.modelRef
-        ? `${t.modelRef.providerID}/${t.modelRef.id}`
-        : t.modelError
-          ? "Models unavailable"
-          : "Select model";
-  modelToggle.title = selectedModel
-    ? `${selectedModel.providerID}/${selectedModel.modelID || selectedModel.id}`
-    : modelLabel.textContent;
+  const agentDefaultModel = transcriptAgentModel(t);
+  const modelRef = currentTranscriptModelRef(t);
+  const canRestoreAgentModel = Boolean(
+    agentDefaultModel && (t.manualModelOverride || t.modelSyncError)
+  );
+  const modelLabel = selectedModel
+    ? selectedModel.name
+    : modelRef
+      ? `${modelRef.providerID}/${modelRef.id}`
+      : "No model selected";
   modelToggle.disabled =
-    t.agentLoading || Boolean(t.modelError) || !t.models.length ||
+    t.agentLoading ||
+    ((Boolean(t.modelError) || !t.models.length) && !canRestoreAgentModel) ||
     t.agentSwitching || t.modelSwitching || t.sending || t.compacting;
+  modelToggle.title = t.manualModelOverride
+    ? `Model override: ${modelLabel}`
+    : `Override model (currently ${modelLabel})`;
+  modelToggle.setAttribute("aria-pressed", String(t.manualModelOverride));
   modelToggle.setAttribute("aria-expanded", String(t.modelMenuOpen));
   modelMenu.hidden = !t.modelMenuOpen;
   if (modelSearch && modelSearch.value !== t.modelSearch) modelSearch.value = t.modelSearch;
+  if (modelDefault) {
+    modelDefault.hidden = !canRestoreAgentModel;
+    modelDefault.disabled = t.modelSwitching || t.agentSwitching || t.sending;
+  }
+  if (modelMenuStatus) {
+    modelMenuStatus.textContent = t.modelStatus ||
+      (t.manualModelOverride
+        ? `Override active: ${modelLabel}`
+        : agentDefaultModel
+          ? `Agent changes use their configured model when available. Current: ${modelLabel}.`
+          : `This agent has no configured model. Current: ${modelLabel}; choose an override if needed.`);
+  }
   renderTranscriptModelOptions(t);
 
   const uncertainSend = Boolean(t.sendAttempt && t.sendAttempt.uncertain);
@@ -999,8 +1037,9 @@ function renderTranscriptComposer(t) {
       ? "Retry this reply with the same request ID"
       : "Enter to send · Shift+Enter for a new line";
   send.disabled =
-    t.agentLoading || Boolean(t.agentError) || !t.agents.length || !t.agentId ||
-    t.agentSwitching || t.modelSwitching || t.sending || !textarea.value.trim() ||
+    t.agentLoading || Boolean(t.agentError) || Boolean(t.modelSyncError) ||
+    !t.agents.length || !t.agentId || t.agentSwitching || t.modelSwitching ||
+    t.sending || !textarea.value.trim() ||
     (uncertainSend && textarea.value !== t.sendAttempt.text);
   compact.disabled = t.compacting || Boolean(t.compactQueuedSince);
   compact.textContent = t.compacting
@@ -1010,7 +1049,8 @@ function renderTranscriptComposer(t) {
       : t.compactAttempt && t.compactAttempt.uncertain
         ? "Retry compact"
         : "Compact";
-  const notices = [t.agentError || t.agentStatus, t.modelError || t.modelStatus].filter(Boolean);
+  const notices = [t.agentError || t.agentStatus, t.modelError || t.modelStatus, t.modelSyncError]
+    .filter(Boolean);
   const notice = $("transcript-agent-status");
   notice.textContent = notices.join(" · ");
   notice.hidden = !notices.length;
@@ -1105,23 +1145,35 @@ async function refreshTranscriptChoices(t) {
         typeof model.providerID === "string" && typeof model.name === "string"
       );
     }
+    let agentChanged = false;
     if (typeof payload.agent === "string" && payload.agent && payload.agent !== t.agentId) {
       const selected = t.agents.find((agent) => agent.id === payload.agent);
       t.agentId = selected ? payload.agent : "";
+      agentChanged = true;
       t.agentStatus = selected
         ? `Agent changed in OpenCode to ${selected.name}.`
         : "OpenCode switched to an unavailable agent; choose an available primary agent.";
     }
-    if (payload.model && typeof payload.model.id === "string" &&
-        typeof payload.model.providerID === "string" &&
-        (!t.modelRef || payload.model.id !== t.modelRef.id ||
-          payload.model.providerID !== t.modelRef.providerID ||
-          payload.model.variant !== t.modelRef.variant)) {
-      t.modelRef = payload.model;
+    const hasModelRef = payload.model && typeof payload.model.id === "string" &&
+      typeof payload.model.providerID === "string";
+    const nextModelRef = hasModelRef ? payload.model : null;
+    const modelChanged = Boolean(nextModelRef) !== Boolean(t.modelRef) ||
+      (nextModelRef && !sameTranscriptModel(nextModelRef, t.modelRef));
+    if (modelChanged) {
+      t.modelRef = nextModelRef;
       const selected = currentTranscriptModel(t);
       t.modelStatus = selected
         ? `Model changed in OpenCode to ${selected.name}.`
-        : "Model changed in OpenCode.";
+        : nextModelRef
+          ? "Model changed in OpenCode."
+          : "OpenCode cleared the session model.";
+    }
+    if (agentChanged || modelChanged) {
+      const configuredModel = transcriptAgentModel(t);
+      t.manualModelOverride = Boolean(
+        t.modelRef && configuredModel && !sameTranscriptModel(t.modelRef, configuredModel)
+      );
+      t.modelSyncError = "";
     }
     t.modelError = typeof payload.model_error === "string" ? payload.model_error : "";
     renderTranscriptComposer(t);
@@ -1154,7 +1206,48 @@ async function changeTranscriptAgent(agentId) {
     if (!response.ok) throw new Error(payload.error || "Could not switch session agent.");
     t.agentId = agentId;
     t.pendingAgentId = "";
+    t.modelSyncError = "";
+    t.modelStatus = "";
     t.agentStatus = `Agent switched to ${name}.`;
+    const configuredModel = transcriptAgentModel(t, agentId);
+    if (configuredModel) {
+      t.manualModelOverride = false;
+      t.modelSwitching = true;
+      t.modelStatus = `Applying ${name}'s configured model…`;
+      renderTranscriptComposer(t);
+      try {
+        const modelResponse = await fetch(transcriptActionEndpoint(t.sessionId, "model"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: {
+              id: configuredModel.id,
+              providerID: configuredModel.providerID,
+              ...(typeof configuredModel.variant === "string"
+                ? { variant: configuredModel.variant }
+                : {}),
+            },
+          }),
+        });
+        const modelPayload = await modelResponse.json();
+        if (transcript !== t) return;
+        if (handleAuthLoss(modelResponse)) return;
+        if (!modelResponse.ok) {
+          throw new Error(modelPayload.error || "Could not apply the agent's configured model.");
+        }
+        t.modelRef = { ...configuredModel };
+        t.modelSyncError = "";
+        t.modelStatus = `Using ${name}'s configured model.`;
+      } catch (error) {
+        if (transcript !== t) return;
+        t.modelSyncError =
+          `Agent changed, but its configured model could not be applied. ${error.message || ""} ` +
+          "Choose a model override before sending.";
+        t.modelStatus = "";
+      } finally {
+        if (transcript === t) t.modelSwitching = false;
+      }
+    }
   } catch (error) {
     if (transcript !== t) return;
     t.agentId = previousAgent;
@@ -1172,31 +1265,52 @@ async function changeTranscriptAgent(agentId) {
 async function changeTranscriptModel(model) {
   const t = transcript;
   if (!t || !model || t.modelSwitching || t.agentSwitching || t.sending) return;
-  if (t.modelRef && model.id === t.modelRef.id && model.providerID === t.modelRef.providerID) {
+  const configuredModel = transcriptAgentModel(t);
+  const useAgentDefault = sameTranscriptModel(model, configuredModel);
+  const currentModel = currentTranscriptModelRef(t);
+  const unchanged = sameTranscriptModel(model, currentModel);
+  if (unchanged && useAgentDefault === !t.manualModelOverride && !t.modelSyncError) {
     t.modelMenuOpen = false;
     renderTranscriptComposer(t);
     return;
   }
   const previousModel = t.modelRef;
+  const previousOverride = t.manualModelOverride;
   t.modelSwitching = true;
   t.modelMenuOpen = false;
-  t.modelStatus = `Switching to ${model.name}…`;
+  t.modelStatus = useAgentDefault
+    ? "Restoring the agent's configured model…"
+    : `Switching to ${model.name || `${model.providerID}/${model.id}`}…`;
   renderTranscriptComposer(t);
   try {
-    const response = await fetch(transcriptActionEndpoint(t.sessionId, "model"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: { id: model.id, providerID: model.providerID } }),
-    });
-    const payload = await response.json();
-    if (transcript !== t) return;
-    if (handleAuthLoss(response)) return;
-    if (!response.ok) throw new Error(payload.error || "Could not switch session model.");
+    if (!unchanged || t.modelSyncError) {
+      const response = await fetch(transcriptActionEndpoint(t.sessionId, "model"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: {
+            id: model.id,
+            providerID: model.providerID,
+            ...(typeof model.variant === "string" ? { variant: model.variant } : {}),
+          },
+        }),
+      });
+      const payload = await response.json();
+      if (transcript !== t) return;
+      if (handleAuthLoss(response)) return;
+      if (!response.ok) throw new Error(payload.error || "Could not switch session model.");
+    }
     t.modelRef = { id: model.id, providerID: model.providerID };
-    t.modelStatus = `Model switched to ${model.name}.`;
+    if (typeof model.variant === "string") t.modelRef.variant = model.variant;
+    t.manualModelOverride = !useAgentDefault;
+    t.modelSyncError = "";
+    t.modelStatus = useAgentDefault
+      ? "Using the agent's configured model."
+      : `Model override set to ${model.name || `${model.providerID}/${model.id}`}.`;
   } catch (error) {
     if (transcript !== t) return;
     t.modelRef = previousModel;
+    t.manualModelOverride = previousOverride;
     t.modelStatus = error.message || "Could not switch session model.";
   } finally {
     if (transcript === t) {
@@ -1204,6 +1318,12 @@ async function changeTranscriptModel(model) {
       renderTranscriptComposer(t);
     }
   }
+}
+
+function restoreTranscriptAgentModel() {
+  if (!transcript) return;
+  const model = transcriptAgentModel(transcript);
+  if (model) void changeTranscriptModel(model);
 }
 
 function closeTranscriptModelMenu(restoreFocus = false) {
@@ -4316,6 +4436,7 @@ $("transcript-model-toggle").addEventListener("click", () => {
     window.setTimeout(() => $("transcript-model-search").focus(), 0);
   }
 });
+$("transcript-model-default").addEventListener("click", restoreTranscriptAgentModel);
 $("transcript-model-search").addEventListener("input", (event) => {
   if (!transcript) return;
   transcript.modelSearch = event.currentTarget.value;
