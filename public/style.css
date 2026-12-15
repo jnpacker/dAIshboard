@@ -2071,6 +2071,14 @@ body.compact-transcript-active .compact-grid {
 
 body.compact-transcript-active .compact-system-panel { display: none; }
 
+/* Make the transcript's ancestors a constrained flex chain. Without this,
+   the host sizes to its messages and the inner overflow area never scrolls. */
+body.compact-transcript-active .compact-detail {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .compact-transcript-navigation {
   display: flex;
   align-items: center;
