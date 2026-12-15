@@ -35,6 +35,7 @@ Python 3.9+, standard library only.
 """
 
 import base64
+import binascii
 import csv
 import hashlib
 import hmac
@@ -108,6 +109,11 @@ MAX_SESSION_ROWS = 14
 MAX_FORM_REPLY_BYTES = 1024 * 1024
 MAX_PROJECT_REQUEST_BYTES = 4096
 MAX_TRANSCRIPT_PROMPT_BYTES = 64 * 1024
+MAX_TRANSCRIPT_ACTION_BYTES = 14 * 1024 * 1024
+MAX_TRANSCRIPT_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_TRANSCRIPT_IMAGES = 4
+MAX_TRANSCRIPT_IMAGES_TOTAL_BYTES = 10 * 1024 * 1024
+TRANSCRIPT_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp"}
 FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 TRANSCRIPT_MESSAGE_ID_RE = re.compile(r"^msg_[A-Za-z0-9_-]{1,190}$")
 
@@ -1801,12 +1807,12 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             return session_id, action
 
         def _read_transcript_action(self):
-            """Read a small JSON body for a transcript action, never log it."""
+            """Read a bounded JSON action body; prompt attachment bytes are never logged."""
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 return None
-            if length <= 0 or length > MAX_TRANSCRIPT_PROMPT_BYTES:
+            if length <= 0 or length > MAX_TRANSCRIPT_ACTION_BYTES:
                 return None
             try:
                 payload = json.loads(self.rfile.read(length))
@@ -1989,22 +1995,72 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             if action == "prompt":
                 text = payload.get("text")
                 message_id = payload.get("id")
+                files = payload.get("files", [])
                 try:
                     text_size = len(text.encode("utf-8")) if isinstance(text, str) else 0
                 except UnicodeEncodeError:
                     text_size = MAX_TRANSCRIPT_PROMPT_BYTES
+                valid_files = isinstance(files, list) and len(files) <= MAX_TRANSCRIPT_IMAGES
+                total_image_bytes = 0
+                if valid_files:
+                    for attachment in files:
+                        if not isinstance(attachment, dict) or set(attachment) - {
+                            "uri",
+                            "mime",
+                            "name",
+                        }:
+                            valid_files = False
+                            break
+                        uri = attachment.get("uri")
+                        mime = attachment.get("mime")
+                        name = attachment.get("name", "")
+                        match = (
+                            re.fullmatch(
+                                r"data:(image/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]*={0,2})",
+                                uri,
+                            )
+                            if isinstance(uri, str)
+                            else None
+                        )
+                        if (
+                            not match
+                            or match.group(1) != mime
+                            or mime not in TRANSCRIPT_IMAGE_MIMES
+                            or len(match.group(2)) > ((MAX_TRANSCRIPT_IMAGE_BYTES + 2) // 3) * 4
+                            or not isinstance(name, str)
+                            or len(name) > 200
+                            or any(ord(char) < 32 for char in name)
+                        ):
+                            valid_files = False
+                            break
+                        try:
+                            image = base64.b64decode(match.group(2), validate=True)
+                        except (ValueError, binascii.Error):
+                            valid_files = False
+                            break
+                        if (
+                            not image
+                            or len(image) > MAX_TRANSCRIPT_IMAGE_BYTES
+                            or total_image_bytes + len(image) > MAX_TRANSCRIPT_IMAGES_TOTAL_BYTES
+                        ):
+                            valid_files = False
+                            break
+                        total_image_bytes += len(image)
                 if (
-                    set(payload) != {"id", "text"}
+                    set(payload) - {"id", "text", "files"}
                     or not isinstance(text, str)
-                    or not text.strip()
+                    or (not text.strip() and not files)
                     or "\x00" in text
                     or text_size > MAX_TRANSCRIPT_PROMPT_BYTES - 512
                     or not isinstance(message_id, str)
                     or not TRANSCRIPT_MESSAGE_ID_RE.fullmatch(message_id)
+                    or not valid_files
                 ):
                     self._send_json(400, {"error": "A valid message and retry ID are required."})
                     return
                 body = {"id": message_id, "text": text, "delivery": "queue"}
+                if files:
+                    body["files"] = files
             elif action == "agent":
                 agent_id = payload.get("agent")
                 if (

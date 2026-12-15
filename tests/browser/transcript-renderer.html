@@ -45,7 +45,7 @@
       const script = document.createElement("script");
       script.textContent =
         source.slice(0, bootstrapAt) +
-        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml };";
+        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml, transcriptUserHtml };";
       document.head.append(script);
 
       const first = {
@@ -112,6 +112,26 @@
       };
       rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([untrusted]);
       check("raw HTML stays escaped", !rendered.querySelector("img"));
+
+      rendered.innerHTML = window.transcriptRendererTest.transcriptUserHtml({
+        type: "user",
+        text: "Review this screenshot",
+        files: [{
+          mime: "image/png",
+          data: "aGVsbG8=",
+        }],
+      });
+      check("user screenshot attachments render as images", rendered.querySelector(".tmsg-image") &&
+        rendered.querySelector(".tmsg-image").getAttribute("src") === "data:image/png;base64,aGVsbG8=");
+      rendered.innerHTML = window.transcriptRendererTest.transcriptUserHtml({
+        type: "user",
+        parts: [{
+          type: "file",
+          mime: "image/svg+xml",
+          uri: "data:image/svg+xml;base64,PHN2Zz4=",
+        }],
+      });
+      check("unsupported image data is not rendered", !rendered.querySelector(".tmsg-image"));
     }
 
     run().catch((error) => {
