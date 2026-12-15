@@ -17,6 +17,7 @@ const CARD_STATE_PREFERENCE_KEY = "agent-dashboard.card-state";
 const FONT_SIZE_PREFERENCE_KEY = "agent-dashboard.font-scale";
 const THEME_PREFERENCE_KEY = "agent-dashboard.theme";
 const VIEW_MODE_PREFERENCE_KEY = "agent-dashboard.view-mode";
+const mobileLayout = window.matchMedia("(max-width: 700px), (max-width: 980px) and (pointer: coarse)");
 const LAST_ACTIONED_PREFERENCE_KEY = "agent-dashboard.last-actioned";
 const STATUS_BLOCK_COUNT = 15;
 // How many of the newest sessions advanceLastActioned() considers when it
@@ -63,6 +64,10 @@ let liveNotifications = []; // latest /api/summary notifications, for the 'n' sh
 let notesStatusTimer = null;
 let historySearchTimer = null;
 let compactView = false; // true while the compact touch-display view shows
+let mobileRoute = { screen: "sessions" };
+let mobileSessionsScroll = 0;
+let mobileSessionsFocus = "";
+const answeredMobileForms = new Set();
 let compactSessionRows = []; // merged rows currently listed, newest first
 let pendingQuestionBySession = new Map(); // session id -> pending question note
 let pendingQuestionNotes = []; // pending forms available to the compact question pager
@@ -438,6 +443,10 @@ function renderLlama(llm) {
  * the currently selected session's detail (or inline question), a system
  * summary, and the same Agents & Sessions list rendered above. */
 
+function questionKey(sessionId, formId) {
+  return `${sessionId}\u0000${formId}`;
+}
+
 function updatePendingQuestionMap(notes) {
   pendingQuestionBySession = new Map();
   const uniqueQuestions = new Map();
@@ -448,7 +457,8 @@ function updatePendingQuestionMap(notes) {
       || !note.session_id
       || !note.form_id
     ) continue;
-    const key = `${note.session_id}\u0000${note.form_id}`;
+    const key = questionKey(note.session_id, note.form_id);
+    if (answeredMobileForms.has(key)) continue;
     if (!uniqueQuestions.has(key)) uniqueQuestions.set(key, note);
     if (!pendingQuestionBySession.has(note.session_id)) {
       pendingQuestionBySession.set(note.session_id, note);
@@ -539,7 +549,15 @@ function navigateCompactQuestion(direction) {
   if (nextIndex < 0 || nextIndex >= groups.length) return;
   activeQuestion.currentFieldIndex = nextIndex;
   renderQuestionPage();
-  const firstControl = groups[nextIndex].querySelector(".answer-card, input");
+  focusQuestionPage(groups[nextIndex]);
+}
+
+function focusQuestionPage(group) {
+  if (isMobileCompact()) {
+    $("question-form").querySelector(".question-content").scrollTop = 0;
+    return; // Wait for the user to tap a field before opening the keyboard.
+  }
+  const firstControl = group && group.querySelector(".answer-card, input");
   if (firstControl) firstControl.focus();
 }
 
@@ -592,7 +610,10 @@ function statusDetailHtml() {
 function renderCompactStatus() {
   const questionActive = Boolean(activeQuestion && activeQuestion.inline);
   renderCompactBlocks();
-  const transcriptActive = Boolean(transcript && !questionActive);
+  const transcriptHost = $("compact-transcript-host");
+  const transcriptWasVisible = !transcriptHost.hidden;
+  const transcriptActive = Boolean(transcript && !questionActive &&
+    (!isMobileCompact() || mobileRoute.screen === "workspace"));
   $("status-detail-heading").textContent = questionActive
     ? "Pending question"
     : transcriptActive
@@ -602,9 +623,9 @@ function renderCompactStatus() {
   if (!questionActive && !transcriptActive) {
     $("compact-session-detail").innerHTML = statusDetailHtml();
   }
-  $("compact-transcript-host").hidden = !transcriptActive;
+  transcriptHost.hidden = !transcriptActive;
   $("transcript-title-controls").hidden = !transcriptActive;
-  if (questionActive && transcript) {
+  if (!transcriptActive && transcript) {
     transcript.modelMenuOpen = false;
     $("transcript-model-menu").hidden = true;
     $("transcript-model-toggle").setAttribute("aria-expanded", "false");
@@ -614,12 +635,12 @@ function renderCompactStatus() {
   if (transcriptActive) {
     syncTranscriptQuestionMarker(transcript);
     renderTranscriptActivity(transcript);
-  }
-  if (transcriptActive && transcript.following) {
     const body = $("transcript-body");
-    body.scrollTop = body.scrollHeight;
+    if (transcript.following) body.scrollTop = body.scrollHeight;
+    else if (!transcriptWasVisible) body.scrollTop = transcript.scrollTop;
   }
   updateCompactQuestionNavigation();
+  if (isMobileCompact()) renderMobileWorkspace();
 }
 
 function renderCompactBlocks() {
@@ -630,6 +651,11 @@ function renderCompactSystem(hw, llm) {
   $("compact-hw").innerHTML = hardwareSummaryHtml(hw);
   const today = lastTodayData || {};
   $("compact-today").innerHTML = todaySummaryHtml(today.today, today.month);
+  $("mobile-usage-summary-values").textContent = today.today
+    ? `${fmtCost(today.today.cost)} · ${fmtTok(today.today.tokens_in)} in · ${fmtTok(today.today.tokens_out)} out`
+    : "Usage unavailable";
+  $("mobile-idle-usage").hidden = !today.today || pendingQuestionNotes.length > 0 ||
+    ((liveOpencode && liveOpencode.sessions) || []).some((row) => row.status === "working");
   // llama.cpp earns space only while it is reachable; the whole section
   // drops out (no blank gap) when it is not.
   const connected = Boolean(llm && llm.connected);
@@ -722,6 +748,11 @@ function handleCompactSessionSelectClick(event) {
   if (!card) return;
   event.preventDefault();
   const sessionId = card.dataset.sessionId;
+  if (isMobileCompact()) {
+    const pending = pendingQuestionBySession.get(sessionId);
+    openMobileRoute({ screen: "workspace", sessionId, formId: pending && pending.form_id });
+    return;
+  }
   const note = pendingQuestionBySession.get(sessionId);
   if (note) {
     openQuestion(note.session_id, note.form_id, true);
@@ -802,6 +833,7 @@ function openTranscript(sessionId) {
   if (!sessionId) return;
   if (transcript && transcript.refreshTimer) clearInterval(transcript.refreshTimer);
   const compactState = transcriptCompactions.get(sessionId);
+  const sendAttempt = transcriptSendAttempts.get(sessionId) || null;
   transcript = {
     sessionId,
     messages: [],
@@ -809,6 +841,7 @@ function openTranscript(sessionId) {
     loadingOlder: false,
     refreshing: false,
     following: true,
+    scrollTop: 0,
     refreshTimer: null,
     error: "",
     agents: [],
@@ -829,8 +862,8 @@ function openTranscript(sessionId) {
     pendingAgentId: "",
     modelSearch: "",
     modelMenuOpen: false,
-    sending: false,
-    sendAttempt: transcriptSendAttempts.get(sessionId) || null,
+    sending: Boolean(sendAttempt && sendAttempt.inFlight),
+    sendAttempt,
     composeStatus: "",
     compacting: false,
     compactAttempt: transcriptCompactAttempts.get(sessionId) || null,
@@ -1030,12 +1063,7 @@ function renderTranscriptComposer(t) {
 
   const uncertainSend = Boolean(t.sendAttempt && t.sendAttempt.uncertain);
   textarea.disabled = uncertainSend;
-  send.setAttribute("aria-label", t.sending ? "Sending reply" : uncertainSend ? "Retry reply" : "Send reply");
-  send.title = t.sending
-    ? "Sending reply to OpenCode…"
-    : uncertainSend
-      ? "Retry this reply with the same request ID"
-      : "Enter to send · Shift+Enter for a new line";
+  renderTranscriptSendLabel(t);
   send.disabled =
     t.agentLoading || Boolean(t.agentError) || Boolean(t.modelSyncError) ||
     !t.agents.length || !t.agentId || t.agentSwitching || t.modelSwitching ||
@@ -1057,6 +1085,24 @@ function renderTranscriptComposer(t) {
   $("transcript-compact-status").textContent = t.compactStatus || "";
   $("transcript-compose-status").textContent = t.composeStatus || "";
   renderTranscriptActivity(t);
+}
+
+function renderTranscriptSendLabel(t) {
+  const mobile = isMobileCompact();
+  const row = findSessionRow(t.sessionId);
+  const queue = mobile && row && row.status === "working" &&
+    $("transcript-prompt").value.trim() !== "/compact";
+  const uncertain = Boolean(t.sendAttempt && t.sendAttempt.uncertain);
+  const label = t.sending ? "Sending…" : uncertain ? "Retry send" : queue ? "Queue reply" : "Send";
+  const mobileLabel = $("transcript-send-label");
+  if (mobileLabel.textContent !== label) mobileLabel.textContent = label;
+  const button = $("transcript-send");
+  button.setAttribute("aria-label", mobile ? label : t.sending ? "Sending reply" : uncertain ? "Retry reply" : "Send reply");
+  button.title = t.sending
+    ? "Sending reply to OpenCode…"
+    : uncertain
+      ? "Retry this reply with the same request ID"
+      : mobile ? label : "Enter to send · Shift+Enter for a new line";
 }
 
 async function fetchTranscriptChoices(t) {
@@ -1354,10 +1400,13 @@ async function sendTranscriptPrompt() {
     transcriptSendAttempts.set(t.sessionId, t.sendAttempt);
   }
   const attempt = t.sendAttempt;
+  attempt.inFlight = true;
   t.sending = true;
   t.composeStatus = "Sending to OpenCode…";
   renderTranscriptComposer(t);
   let definitiveFailure = false;
+  let accepted = false;
+  let status = "";
   try {
     const response = await fetch(transcriptActionEndpoint(t.sessionId, "prompt"), {
       method: "POST",
@@ -1365,38 +1414,34 @@ async function sendTranscriptPrompt() {
       body: JSON.stringify({ id: attempt.id, text: attempt.text }),
     });
     const payload = await response.json();
-    if (transcript !== t) return;
     if (handleAuthLoss(response)) return;
     if (!response.ok) {
-      if (response.status === 502) {
-        attempt.uncertain = true;
-      } else {
-        t.sendAttempt = null;
-        transcriptSendAttempts.delete(t.sessionId);
-        definitiveFailure = true;
-      }
+      definitiveFailure = response.status !== 502;
       throw new Error(payload.error || "OpenCode could not accept this reply.");
     }
-    t.sendAttempt = null;
-    transcriptSendAttempts.delete(t.sessionId);
-    if (textarea.value === attempt.text) {
-      textarea.value = "";
+    accepted = true;
+    status = "Reply accepted and queued in OpenCode.";
+    if (transcriptDrafts.get(t.sessionId) === attempt.text) {
       transcriptDrafts.set(t.sessionId, "");
     }
-    t.composeStatus = "Reply accepted and queued in OpenCode.";
-    void refreshTranscript(t);
   } catch (error) {
-    if (transcript !== t) return;
-    if (!definitiveFailure && t.sendAttempt) {
+    if (!definitiveFailure) {
       // A network failure has an ambiguous outcome. Keep this exact request ID
       // so the user can retry without creating a duplicate OpenCode turn.
-      t.sendAttempt.uncertain = true;
+      attempt.uncertain = true;
     }
-    t.composeStatus = error.message || "Delivery is unconfirmed; retry this reply.";
+    status = error.message || "Delivery is unconfirmed; retry this reply.";
   } finally {
-    if (transcript === t) {
-      t.sending = false;
-      renderTranscriptComposer(t);
+    attempt.inFlight = false;
+    if (accepted || definitiveFailure) transcriptSendAttempts.delete(t.sessionId);
+    const current = transcript;
+    if (current && current.sessionId === t.sessionId) {
+      if (accepted && textarea.value === attempt.text) textarea.value = "";
+      current.sending = false;
+      current.sendAttempt = transcriptSendAttempts.get(t.sessionId) || null;
+      current.composeStatus = status;
+      renderTranscriptComposer(current);
+      if (accepted) void refreshTranscript(current);
     }
   }
 }
@@ -1618,6 +1663,7 @@ function renderTranscript(t, mode = "initial") {
     body.scrollTop = body.scrollHeight;
   }
   syncTranscriptQuestionMarker(t);
+  if (body.clientHeight) t.scrollTop = body.scrollTop;
 }
 
 function transcriptQuestionMarkerHtml(t, note) {
@@ -1637,7 +1683,7 @@ function syncTranscriptQuestionMarker(t) {
   if (!body) return;
   const existing = body.querySelector(".transcript-question-marker");
   const note = pendingQuestionBySession.get(t.sessionId);
-  if (!note || !note.form_id) {
+  if (isMobileCompact() || !note || !note.form_id) {
     if (existing) existing.remove();
     return;
   }
@@ -2221,6 +2267,47 @@ function sessionCardHtml(s) {
   );
 }
 
+function mobileSessionRowHtml(row) {
+  const status = row.deleted ? "deleted" : row.status || "idle";
+  const pending = pendingQuestionBySession.has(row.id);
+  const selected = lastActioned && lastActioned.id === row.id ? " selected" : "";
+  const statusLabel = pending ? "Needs answer" : status.charAt(0).toUpperCase() + status.slice(1);
+  const action = pending ? "Answer ›" : row.deleted ? "" : "Chat ›";
+  return (
+    `<li class="${esc(status)}${pending ? " has-question" : ""}${selected}">` +
+    `<button type="button" class="session-card mobile-session-row" data-session-id="${esc(row.id)}"` +
+    `${row.deleted && !pending ? " disabled" : ""}>` +
+    `<strong>${esc(row.title || "OpenCode session")}</strong>` +
+    `<span class="status">${esc(statusLabel)}</span>` +
+    `${row.agent ? `<span class="agent">${esc(row.agent)}</span>` : ""}` +
+    `${action ? `<span class="mobile-row-action">${action}</span>` : ""}</button></li>`
+  );
+}
+
+function renderMobileSessions(list, rows, liveRows) {
+  const sessions = new Map(rows.map((row) => [row.id, row]));
+  for (const row of liveRows) {
+    if (!sessions.has(row.id)) sessions.set(row.id, row);
+  }
+  const needsAnswer = [...pendingQuestionBySession.keys()].map((id) => sessions.get(id) || { id });
+  const otherSessions = [...sessions.values()].filter((row) => !pendingQuestionBySession.has(row.id));
+  const html = [
+    needsAnswer.length ? '<li class="mobile-session-group">Needs answer</li>' : "",
+    ...needsAnswer.map(mobileSessionRowHtml),
+    needsAnswer.length && otherSessions.length ? '<li class="mobile-session-group">Other sessions</li>' : "",
+    ...otherSessions.map(mobileSessionRowHtml),
+  ].join("") || '<li class="compact-hint">No sessions yet.</li>';
+  if (list.dataset.mobileRows === html) return;
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.sessionId : "";
+  const scrollTop = list.scrollTop;
+  list.innerHTML = html;
+  list.dataset.mobileRows = html;
+  if (mobileRoute.screen === "sessions") {
+    list.scrollTop = scrollTop;
+    if (focused) focusMobileSession(focused);
+  }
+}
+
 /* The main Agents & Sessions table pages through stored history, newest
  * first; page 0 is the live view, since the store holds every session the
  * collector sees. Live rows from /api/summary overlay the stored ones so
@@ -2323,8 +2410,13 @@ function renderMergedSessions() {
   }
 
   el.innerHTML = html;
-  compactEl.innerHTML = html;
   compactSessionRows = rows;
+  if (isMobileCompact()) {
+    renderMobileSessions(compactEl, rows, liveRows);
+  } else {
+    delete compactEl.dataset.mobileRows;
+    compactEl.innerHTML = html;
+  }
   updateHistoryPager();
   renderCompactStatus();
 }
@@ -2954,8 +3046,11 @@ function chooseSingleCard(card) {
     if (currentIndex >= 0 && currentIndex < pages.length - 1) {
       activeQuestion.currentFieldIndex = currentIndex + 1;
       renderQuestionPage();
-      const firstControl = pages[currentIndex + 1].querySelector(".answer-card, input");
-      if (firstControl) firstControl.focus();
+      focusQuestionPage(pages[currentIndex + 1]);
+      setQuestionStatus("");
+      return;
+    }
+    if (isMobileCompact()) {
       setQuestionStatus("");
       return;
     }
@@ -3101,7 +3196,7 @@ function renderQuestionPage() {
     (group) => group.__fieldSpec && group.__fieldSpec.type === "external"
   );
   $("question-submit").hidden =
-    !(questionNeedsSubmitCard() || hasExternalStep) || !onLastPage;
+    !(isMobileCompact() || questionNeedsSubmitCard() || hasExternalStep) || !onLastPage;
   updateCompactQuestionNavigation();
 }
 
@@ -3151,6 +3246,11 @@ function updateQuestionVisibility() {
 
 async function openQuestion(sessionId, formId, inlineMode = compactView) {
   const inline = Boolean(inlineMode);
+  if (inline && isMobileCompact() &&
+      (mobileRoute.sessionId !== sessionId || mobileRoute.formId !== formId)) {
+    openMobileRoute({ screen: "workspace", sessionId, formId });
+    return;
+  }
   if (questionSettleTimer) {
     window.clearTimeout(questionSettleTimer);
     questionSettleTimer = null;
@@ -3218,10 +3318,7 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
     $("question-submit").disabled = false;
     updateQuestionVisibility();
     setQuestionStatus("");
-    const firstControl = $("question-fields").querySelector(
-      ".question-field:not([hidden]) .answer-card, .question-field:not([hidden]) input"
-    );
-    if (firstControl) firstControl.focus();
+    focusQuestionPage($("question-fields").querySelector(".question-field:not([hidden])"));
   } catch (error) {
     if (request !== questionRequest) return;
     $("question-title").textContent = "OpenCode question unavailable";
@@ -3237,7 +3334,7 @@ function setQuestionInteractive(disabled) {
 }
 
 async function submitCurrentQuestion() {
-  if (!activeQuestion) return;
+  if (!activeQuestion || activeQuestion.submitting || activeQuestion.settled) return;
   const submittedQuestion = activeQuestion;
   const form = $("question-form");
   const incompleteIndex = firstIncompleteQuestionIndex();
@@ -3295,8 +3392,9 @@ async function submitCurrentQuestion() {
     if (!response.ok) throw new Error(payload.error || "OpenCode could not accept this answer.");
     const answeredId = submittedQuestion.sessionId;
     const wasInline = Boolean(submittedQuestion.inline);
-    const entries = wasInline ? compactQuestionEntries() : [];
-    const currentIndex = wasInline
+    const wasMobile = wasInline && isMobileCompact();
+    const entries = wasInline && !wasMobile ? compactQuestionEntries() : [];
+    const currentIndex = wasInline && !wasMobile
       ? entries.findIndex((note) =>
         note.session_id === submittedQuestion.sessionId && note.form_id === submittedQuestion.formId
       )
@@ -3307,6 +3405,12 @@ async function submitCurrentQuestion() {
         note.session_id !== submittedQuestion.sessionId || note.form_id !== submittedQuestion.formId
       );
     markSessionViewed(answeredId);
+    if (wasMobile) {
+      answeredMobileForms.add(questionKey(answeredId, submittedQuestion.formId));
+      updatePendingQuestionMap(liveNotifications);
+      renderMergedSessions();
+      submittedQuestion.settled = true;
+    }
     if (wasInline && nextQuestion) {
       openQuestion(nextQuestion.session_id, nextQuestion.form_id);
       return;
@@ -3318,7 +3422,7 @@ async function submitCurrentQuestion() {
     $("question-fields").replaceChildren();
     $("question-submit").hidden = true;
     if (wasInline) {
-      activeQuestion = null;
+      if (!wasMobile) activeQuestion = null;
       updateCompactQuestionNavigation();
       window.clearTimeout(questionSettleTimer);
       questionSettleTimer = window.setTimeout(closeQuestion, 900);
@@ -3341,10 +3445,15 @@ async function submitCurrentQuestion() {
 
 async function submitQuestion(event) {
   event.preventDefault();
+  if (isMobileCompact() && event.type === "submit") return;
   await submitCurrentQuestion();
 }
 
-function closeQuestion() {
+function closeQuestion(returnToChat = true) {
+  if (returnToChat && isMobileCompact() && mobileRoute.formId) {
+    showMobileChat();
+    return;
+  }
   questionRequest += 1;
   window.clearTimeout(questionSettleTimer);
   questionSettleTimer = null;
@@ -4315,6 +4424,127 @@ function updateClock() {
 
 /* ---------- view toggle (main <-> compact) ---------- */
 
+function isMobileCompact() {
+  return compactView && mobileLayout.matches;
+}
+
+function focusMobileSession(sessionId) {
+  const button = [...$("compact-sessions").querySelectorAll("button[data-session-id]")]
+    .find((row) => row.dataset.sessionId === sessionId && !row.disabled);
+  if (button) button.focus({ preventScroll: true });
+  return Boolean(button);
+}
+
+function nextMobileQuestion() {
+  return pendingQuestionNotes.find((note) => note.session_id !== mobileRoute.sessionId);
+}
+
+function renderMobileWorkspace() {
+  if (mobileRoute.screen !== "workspace") return;
+  const row = findSessionRow(mobileRoute.sessionId);
+  const sessionTranscript = transcript && transcript.sessionId === mobileRoute.sessionId
+    ? transcript : null;
+  $("mobile-session-title").textContent = (row && row.title) || "OpenCode session";
+  $("mobile-session-agent").textContent =
+    (sessionTranscript && sessionTranscript.agentId) || (row && row.agent) || "";
+  const showingQuestion = Boolean(mobileRoute.formId);
+  $("mobile-view-chat").hidden = !showingQuestion;
+  $("mobile-answer-question").hidden =
+    showingQuestion || !pendingQuestionBySession.has(mobileRoute.sessionId);
+  $("mobile-next-question").hidden =
+    showingQuestion || !$("mobile-answer-question").hidden || !nextMobileQuestion();
+  $("mobile-pending-actions").hidden =
+    $("mobile-answer-question").hidden && $("mobile-next-question").hidden;
+  if (sessionTranscript) renderTranscriptSendLabel(sessionTranscript);
+}
+
+function applyMobileRoute(route, focus = true) {
+  const list = $("compact-sessions");
+  const leavingList = mobileRoute.screen === "sessions" && route.screen !== "sessions";
+  if (leavingList) {
+    mobileSessionsScroll = list.scrollTop;
+    mobileSessionsFocus = list.contains(document.activeElement)
+      ? document.activeElement.dataset.sessionId : "";
+  }
+  mobileRoute = route;
+  $("compact-view").dataset.screen = route.screen;
+  const onUsage = route.screen === "usage";
+  $("mobile-nav-sessions").setAttribute("aria-current", onUsage ? "false" : "page");
+  $("mobile-nav-usage").setAttribute("aria-current", onUsage ? "page" : "false");
+
+  if (activeQuestion && (!route.formId || activeQuestion.formId !== route.formId ||
+      activeQuestion.sessionId !== route.sessionId)) closeQuestion(false);
+  if (route.screen === "workspace") {
+    if (route.formId) {
+      if (!activeQuestion) void openQuestion(route.sessionId, route.formId, true);
+    } else {
+      selectLastActioned(route.sessionId);
+      const needsTranscript = !transcript || transcript.sessionId !== route.sessionId;
+      if (leavingList || needsTranscript) markSessionViewed(route.sessionId);
+      if (needsTranscript) openTranscript(route.sessionId);
+    }
+  }
+  renderCompactStatus();
+  if (route.screen === "sessions") list.scrollTop = mobileSessionsScroll;
+  if (!focus) return;
+  if (route.screen === "workspace") $("mobile-session-title").focus({ preventScroll: true });
+  else if (onUsage) $("mobile-usage-title").focus({ preventScroll: true });
+  else if (!focusMobileSession(mobileSessionsFocus)) $("compact-sessions-title").focus({ preventScroll: true });
+}
+
+function openMobileRoute(route) {
+  if (route.screen === mobileRoute.screen && route.sessionId === mobileRoute.sessionId &&
+      route.formId === mobileRoute.formId) return;
+  const fromSessions = mobileRoute.screen === "sessions";
+  const fromChat = Boolean(route.formId && route.sessionId === mobileRoute.sessionId && !mobileRoute.formId);
+  const push = fromSessions || fromChat;
+  const next = { ...route, fromChat, depth: (mobileRoute.depth || 0) + Number(push) };
+  window.history[push ? "pushState" : "replaceState"]({ ...window.history.state, dashboardMobile: next }, "");
+  applyMobileRoute(next);
+}
+
+function showMobileChat() {
+  if (mobileRoute.fromChat) {
+    window.history.back();
+    return;
+  }
+  openMobileRoute({ screen: "workspace", sessionId: mobileRoute.sessionId });
+}
+
+function initializeMobileNavigation() {
+  // The mobile history belongs to this page load; chats and drafts are not
+  // deep links. Chrome handles keyboard dismissal before delivering Back.
+  window.history.replaceState({ ...window.history.state, dashboardMobile: mobileRoute }, "");
+  window.addEventListener("popstate", (event) => {
+    const route = event.state && event.state.dashboardMobile;
+    if (!route) return;
+    if (!isMobileCompact()) {
+      mobileRoute = route;
+    } else if (route.formId && answeredMobileForms.has(questionKey(route.sessionId, route.formId))) {
+      applyMobileRoute({ ...route, formId: undefined, fromChat: false });
+    } else {
+      applyMobileRoute(route);
+    }
+  });
+  const showUsage = () => openMobileRoute({ screen: "usage" });
+  const showSessions = () => {
+    if (mobileRoute.depth) window.history.go(-mobileRoute.depth);
+  };
+  $("mobile-nav-sessions").addEventListener("click", showSessions);
+  $("mobile-workspace-back").addEventListener("click", showSessions);
+  $("mobile-nav-usage").addEventListener("click", showUsage);
+  $("mobile-usage-summary").addEventListener("click", showUsage);
+  $("mobile-view-chat").addEventListener("click", showMobileChat);
+  $("mobile-answer-question").addEventListener("click", () => {
+    const note = pendingQuestionBySession.get(mobileRoute.sessionId);
+    if (note) void openQuestion(note.session_id, note.form_id);
+  });
+  $("mobile-next-question").addEventListener("click", () => {
+    const note = nextMobileQuestion();
+    if (note) void openQuestion(note.session_id, note.form_id);
+  });
+}
+
 /* The floating button switches between the main dashboard and the compact
  * strip. Its icon mirrors the active view: one horizontal line while the
  * main view shows, two while the compact view shows; the choice persists
@@ -4322,6 +4552,16 @@ function updateClock() {
 function applyViewMode(compact) {
   compactView = Boolean(compact);
   document.body.classList.toggle("compact-view", compactView);
+  const mobile = isMobileCompact();
+  document.body.classList.toggle("mobile-compact", mobile);
+  $("transcript-send").type = mobile ? "button" : "submit";
+  $("transcript-keyboard-help").textContent = mobile
+    ? "Return inserts a new line. Use the reply button to send."
+    : "Enter to send. Shift plus Enter inserts a new line.";
+  $("question-submit").type = mobile ? "button" : "submit";
+  $("question-submit").textContent = mobile ? "Submit answer" : "Submit answer ↵";
+  if (mobile) $("transcript-prompt").enterKeyHint = "enter";
+  else $("transcript-prompt").removeAttribute("enterkeyhint");
   if (!compactView && transcript) closeTranscript();
   if (activeQuestion) {
     activeQuestion.inline = compactView;
@@ -4330,13 +4570,17 @@ function applyViewMode(compact) {
   } else if (!compactView && document.body.classList.contains("compact-question-active")) {
     closeQuestion();
   }
+  renderMergedSessions();
+  if (mobile) applyMobileRoute(mobileRoute, false);
+  else if (transcript) renderTranscriptComposer(transcript);
   const button = $("view-toggle");
   const label = compactView ? "Switch to full dashboard view" : "Switch to compact dashboard view";
   button.setAttribute("aria-pressed", String(compactView));
   button.setAttribute("aria-label", label);
   button.title = label;
   try {
-    window.localStorage.setItem(VIEW_MODE_PREFERENCE_KEY, compactView ? "compact" : "main");
+    const key = mobileLayout.matches ? `${VIEW_MODE_PREFERENCE_KEY}.mobile` : VIEW_MODE_PREFERENCE_KEY;
+    window.localStorage.setItem(key, compactView ? "compact" : "main");
   } catch (err) {
     // Storage may be unavailable; the toggle still works for this load.
   }
@@ -4345,13 +4589,19 @@ function applyViewMode(compact) {
 }
 
 function initializeViewToggle() {
-  let saved = "";
-  try {
-    saved = window.localStorage.getItem(VIEW_MODE_PREFERENCE_KEY);
-  } catch (err) {
-    // Default to the main view when storage is unavailable.
-  }
-  applyViewMode(saved === "compact");
+  const loadViewMode = () => {
+    let saved = "";
+    try {
+      const key = mobileLayout.matches ? `${VIEW_MODE_PREFERENCE_KEY}.mobile` : VIEW_MODE_PREFERENCE_KEY;
+      saved = window.localStorage.getItem(key) || "";
+    } catch (err) {
+      // Fall back to the default for the current viewport.
+    }
+    applyViewMode(saved ? saved === "compact" : mobileLayout.matches);
+  };
+  initializeMobileNavigation();
+  loadViewMode();
+  mobileLayout.addEventListener("change", loadViewMode);
   $("view-toggle").addEventListener("click", () => applyViewMode(!compactView));
 }
 
@@ -4472,6 +4722,7 @@ $("transcript-prompt").addEventListener("input", (event) => {
 });
 $("transcript-prompt").addEventListener("keydown", (event) => {
   if (
+    isMobileCompact() ||
     event.key !== "Enter" ||
     event.shiftKey ||
     event.isComposing ||
@@ -4484,7 +4735,11 @@ $("transcript-prompt").addEventListener("keydown", (event) => {
 });
 $("transcript-prompt-form").addEventListener("submit", (event) => {
   event.preventDefault();
+  if (isMobileCompact()) return;
   void sendTranscriptPrompt();
+});
+$("transcript-send").addEventListener("click", () => {
+  if (isMobileCompact()) void sendTranscriptPrompt();
 });
 $("transcript-body").addEventListener("click", (event) => {
   const marker = event.target.closest(".transcript-question-marker");
@@ -4501,6 +4756,7 @@ $("transcript-body").addEventListener("scroll", (event) => {
   if (!transcript) return;
   const body = event.currentTarget;
   if (body.clientHeight <= 0) return; // Keep the reader's state while covered by a question.
+  transcript.scrollTop = body.scrollTop;
   transcript.following =
     body.scrollHeight - body.scrollTop - body.clientHeight <= TRANSCRIPT_FOLLOW_PX;
 });
@@ -4546,12 +4802,15 @@ $("question-fields").addEventListener("keydown", (event) => {
   } else if (event.key === "End") {
     event.preventDefault();
     focusAnswerCard(cards[cards.length - 1]);
-  } else if (event.key === "Enter" && card.classList.contains("toggle")) {
+  } else if (!isMobileCompact() && event.key === "Enter" && card.classList.contains("toggle")) {
     event.preventDefault();
     submitCurrentQuestion();
   }
 });
 $("question-form").addEventListener("submit", submitQuestion);
+$("question-submit").addEventListener("click", (event) => {
+  if (isMobileCompact()) void submitQuestion(event);
+});
 $("question-close").addEventListener("click", closeQuestion);
 $("question-dialog").addEventListener("cancel", (event) => {
   event.preventDefault();

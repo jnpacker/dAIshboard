@@ -117,7 +117,8 @@ A local, dependency-free dashboard that shows, in one page:
   New sessions always start with OpenCode's Plan agent. Stop/cancel and general
   slash-command support are not included. See the
   [compact transcript interaction spec](docs/specs/PAGE_compact-transcript.md)
-  for the API and behavior contract.
+  for the API and behavior contract. The layout and keyboard shortcuts above
+  apply to wide compact displays.
   Previous/next arrows
   page through the
   form's individual questions; choosing a single-choice answer moves forward
@@ -135,6 +136,15 @@ A local, dependency-free dashboard that shows, in one page:
   right-hand session list scrolls independently inside its card, and its
   heading carries the same **+ New session** button as the full dashboard,
   opening the shared project picker without switching views.
+  On phones, the dashboard opens in **Sessions** by default. Tap a session
+  to go straight to chat or its pending question. **View chat** opens the
+  conversation for context, and submitting an answer returns to that same
+  conversation. Use **Next pending question** to move to another session.
+  A question that arrives while you're typing or dictating appears as an action
+  above chat without taking focus. You can use Android's keyboard dictation,
+  review the draft, then tap **Send** or **Queue reply**; Return adds a newline.
+  **Usage** is a separate screen, with a summary on Sessions when idle. The
+  phone layout omits the horizontal status graph.
 
 The **Today's usage**, **Hardware**, and **llama.cpp** cards are collapsible:
 click anywhere on a card to switch between the full view and a single-line

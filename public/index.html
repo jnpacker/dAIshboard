@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>Agent &amp; Inference Dashboard</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
@@ -215,6 +215,14 @@
     <section id="compact-view" aria-label="Compact dashboard view">
       <div class="compact-grid">
         <section class="panel compact-panel compact-status-panel" aria-label="Session status and details">
+          <div class="mobile-only mobile-workspace-header">
+            <button class="mobile-control" id="mobile-workspace-back" type="button">‹ Sessions</button>
+            <div class="mobile-session-identity">
+              <h2 id="mobile-session-title" tabindex="-1"></h2>
+              <p id="mobile-session-agent"></p>
+            </div>
+            <button class="mobile-control" id="mobile-view-chat" type="button" hidden>View chat</button>
+          </div>
           <div class="status-detail-heading-row">
             <h3 class="status-detail-heading" id="status-detail-heading">Selected session</h3>
             <div class="transcript-title-controls" id="transcript-title-controls" hidden>
@@ -266,6 +274,10 @@
                       aria-label="Next question" title="Next question">→</button>
             </div>
           </div>
+          <div class="mobile-only mobile-pending-actions" id="mobile-pending-actions" hidden>
+            <button class="mobile-control" id="mobile-answer-question" type="button" hidden>Answer pending question</button>
+            <button class="mobile-control" id="mobile-next-question" type="button" hidden>Next pending question ›</button>
+          </div>
           <div class="compact-detail" id="status-detail">
             <div id="compact-session-detail"></div>
             <div id="compact-transcript-host" hidden>
@@ -297,6 +309,7 @@
                       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                         <path d="M12 19V5M5 12l7-7 7 7" />
                       </svg>
+                      <span class="mobile-only" id="transcript-send-label">Send</span>
                     </button>
                   </div>
                 </form>
@@ -306,7 +319,8 @@
           </div>
         </section>
         <section class="panel compact-panel compact-system-panel">
-          <h2>System</h2>
+          <h2 class="wide-compact-only">System</h2>
+          <h2 class="mobile-only" id="mobile-usage-title" tabindex="-1">Usage</h2>
           <div class="compact-section">
             <h3>Hardware</h3>
             <div class="compact-summary" id="compact-hw"></div>
@@ -322,24 +336,37 @@
         </section>
         <section class="panel compact-panel compact-sessions-panel">
           <div class="sessions-panel-heading">
-            <h2>Agents &amp; Sessions <span class="count" id="compact-agent-count"></span></h2>
+            <h2 id="compact-sessions-title" tabindex="-1">Agents &amp; Sessions <span class="count" id="compact-agent-count"></span></h2>
             <button class="new-session-button" id="compact-new-session-button" type="button">+ New session</button>
+          </div>
+          <div class="mobile-only mobile-idle-usage" id="mobile-idle-usage" hidden>
+            <button class="mobile-control" id="mobile-usage-summary" type="button">
+              <strong>Today's usage</strong>
+              <span id="mobile-usage-summary-values"></span>
+              <span aria-hidden="true">›</span>
+            </button>
           </div>
           <ul class="sessions compact-sessions-list" id="compact-sessions"></ul>
         </section>
       </div>
+      <nav class="mobile-only mobile-nav" aria-label="Compact dashboard screens">
+        <button class="mobile-control" id="mobile-nav-sessions" type="button" aria-current="page">Sessions</button>
+        <button class="mobile-control" id="mobile-nav-usage" type="button">Usage</button>
+      </nav>
     </section>
 
     <dialog id="question-dialog" aria-labelledby="question-title">
       <form id="question-form">
-        <div class="question-heading">
-          <div>
-            <h2 id="question-title">OpenCode question</h2>
-            <p id="question-description"></p>
+        <div class="question-content">
+          <div class="question-heading">
+            <div>
+              <h2 id="question-title">OpenCode question</h2>
+              <p id="question-description"></p>
+            </div>
+            <button id="question-close" class="dialog-close" type="button" aria-label="Close question">×</button>
           </div>
-          <button id="question-close" class="dialog-close" type="button" aria-label="Close question">×</button>
+          <div id="question-fields"></div>
         </div>
-        <div id="question-fields"></div>
         <button id="question-submit" type="submit" class="answer-card submit-card" hidden>Submit answer ↵</button>
         <p id="question-status" class="question-status" role="status" aria-live="polite"></p>
       </form>
