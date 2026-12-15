@@ -8,11 +8,11 @@ compaction without leaving the dashboard.
 
 ## Sources
 
-- `public/index.html`: transcript header, agent/model pickers, composer, status regions.
+- `public/index.html`: transcript header, composer, agent/model pickers, and status regions.
 - `public/app.js`: session-scoped UI state, transcript polling, prompt submission,
   agent switching, and compaction.
-- `public/style.css`: constrained transcript scrolling, compact header pickers,
-  and touch-friendly composer controls.
+- `public/style.css`: constrained transcript scrolling, upward-opening composer
+  pickers, and touch-friendly controls.
 - `server.py`: authenticated transcript and action proxy routes.
 - `tests/test_dashboard.py`: proxy validation, auth, upstream behavior, and
   rendered-control assertions.
@@ -43,22 +43,27 @@ compaction without leaving the dashboard.
   model list; disabled and deprecated models are excluded. Names and IDs are
   not hardcoded. If the current agent is not selectable, the user must choose
   an available primary agent before sending.
-- The transcript header shows the actual current agent and model as compact
-  `Agent <name> · Model <name>` labels. Clicking either value opens its custom
-  pop-up without moving the controls into the composer. The Agent menu lists
-  all eligible project agents returned by OpenCode; the Model menu provides a
-  searchable override list for enabled chat models. Changing Agent applies its
-  configured model when available. **Use agent default** restores that model
-  after an override. If applying the configured model fails, sending is blocked
-  until a model is selected successfully. Both menus support pointer/touch
-  selection, Up/Down and Home/End navigation, Enter to choose, and Escape to
-  close. The displayed selection changes only after API confirmation. Choices
-  and the active agent/model are refreshed every 15 seconds; after changing
-  the agent, the dashboard immediately refreshes choices so the displayed
-  model stays accurate.
-- The context line shows readiness or `OpenCode is working`. While the live
-  session state is `working`, it adds the OpenCode-style 5×5 square-grid
-  activity spinner and a Working label.
+- Directly above the composer input, compact `Agent <name> · Model <name>`
+  controls show the actual current choices. Clicking either value opens its
+  custom pop-up. The Agent menu lists all eligible project agents returned by
+  OpenCode; the Model menu provides a searchable override list for enabled chat
+  models. Changing Agent applies its configured model when available. **Use
+  agent default** restores that model after an override. If applying the
+  configured model fails, sending is blocked until a model is selected
+  successfully. Both menus support pointer/touch selection, Up/Down and
+  Home/End navigation, Enter to choose, and Escape to close. The displayed
+  selection changes only after API confirmation. Choices and the active
+  agent/model are refreshed every 15 seconds; after changing the agent, the
+  dashboard immediately refreshes choices so the displayed model stays
+  accurate. The menus open upward over the transcript.
+- One context line sits above the Agent/Model controls and combines the
+  readiness/working state with relevant agent, model, or compaction notices;
+  reply/queue status remains right-aligned on that line. When idle, it shows
+  `Ready to reply`; while the live session is `working`, it shows the
+  OpenCode-style 5×5 square-grid activity spinner and `OpenCode is working`.
+  Success confirmations expire after four seconds, while errors and actionable
+  warnings remain visible. This keeps the selectors close to the input without
+  adding another permanent status row.
   The spinner is decorative to assistive technology, which receives the text
   status, and stops under reduced-motion preferences. A pending question
   suppresses the working spinner.
@@ -68,9 +73,7 @@ compaction without leaving the dashboard.
   `delivery: "queue"` so a reply waits for an active run rather than steering
   it. The HTTP acknowledgement means queued, not that the assistant has
   finished responding. The icon-only Send button is beside the text box; its
-  tooltip and accessible description explain the keyboard controls. A context
-  row above the input keeps readiness/working status left and reply/queue
-  status right-aligned.
+  tooltip and accessible description explain the keyboard controls.
 - The reply textarea uses the assistant transcript's prose font, 1rem type
   size, 1.65 line height, normal letter spacing, and accent focus/caret
   treatment. Multiline resizing, touch-sized controls, and existing colors
@@ -196,17 +199,20 @@ compaction content are not written to SQLite or server logs.
 
 ## Acceptance checks
 
-- [ ] Verify the active Agent and Model appear in the transcript header as
-  compact clickable labels; the existing pop-ups use project-scoped OpenCode
-  choices, preserve searchable model selection, apply configured agent models,
-  restore agent defaults, and reflect changes made in another client.
+- [ ] Verify the active Agent and Model appear directly above the composer
+  input; the existing pop-ups open upward, use project-scoped OpenCode choices,
+  preserve searchable model selection, apply configured agent models, restore
+  agent defaults, and reflect changes made in another client.
+- [ ] Verify the single context line above the pickers shows readiness, working
+  state, or relevant notices; success confirmations expire after four seconds
+  while errors and actionable warnings remain visible.
 - [ ] Verify newly created sessions start on Plan and fail clearly when Plan is
   unavailable for a project.
 - [ ] Verify completion alerts and new-session launches open the compact
   transcript in compact mode, while full mode keeps the OpenCode Web UI
   handoff and pending-question alerts keep opening the answer form.
-- [ ] Verify the square-grid working spinner, reduced-motion behavior, inline icon Send,
-  keyboard tooltip, and right-aligned status row.
+- [ ] Verify the square-grid working spinner, reduced-motion behavior, inline
+  icon Send, keyboard tooltip, and right-aligned reply status on the context line.
 - [ ] Verify screenshot paste, previews/removal, image limits, image-only
   prompts, per-session drafts, and same-ID retries.
 - [ ] Verify Enter sends and Shift+Enter inserts a line break on wide compact
