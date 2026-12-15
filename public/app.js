@@ -2799,6 +2799,19 @@ function recordDesktopNotification() {
   return questionSoundAllowed;
 }
 
+function openSessionInCurrentView(sessionId, openUrl) {
+  if (compactView) {
+    if (!sessionId) return;
+    if (activeQuestion) closeQuestion();
+    selectLastActioned(sessionId);
+    if (transcript && transcript.sessionId === sessionId) return;
+    if (transcript) closeTranscript();
+    openTranscript(sessionId);
+    return;
+  }
+  if (openUrl) window.open(openUrl, "_blank", "noopener");
+}
+
 function showDesktopNotification(title, options) {
   // Ask the OS to keep the notification visible, then close it ourselves so it
   // cannot linger indefinitely. The OS may still dismiss it earlier.
@@ -2822,10 +2835,10 @@ function alertForCompletedSession(note) {
       notification.close();
       window.focus();
       markCompletionMuted(completionNoteKey(note));
-      if (note.open_url) window.open(note.open_url, "_blank", "noopener");
+      openSessionInCurrentView(note.session_id, note.open_url);
       if (note.session_id) {
         markSessionViewed(note.session_id);
-        advanceLastActioned(note.session_id);
+        if (!compactView) advanceLastActioned(note.session_id);
       }
     };
   } catch (err) {
@@ -2986,9 +2999,9 @@ function openLatestActiveNotification() {
   // Same semantics as clicking the completion row (or its pop-up): open the
   // conversation, then age the card and dim its rows.
   markCompletionMuted(completionNoteKey(note));
-  window.open(note.open_url, "_blank", "noopener");
+  openSessionInCurrentView(note.session_id, note.open_url);
   markSessionViewed(note.session_id);
-  advanceLastActioned(note.session_id);
+  if (!compactView) advanceLastActioned(note.session_id);
 }
 
 function isTypingTarget(target) {
@@ -4442,14 +4455,14 @@ async function createAndOpenSession(event) {
     return;
   }
 
-  // Open the tab in the click gesture so browsers do not block the eventual
-  // navigation after the server-side create request completes.
-  const sessionTab = window.open("about:blank", "_blank");
-  if (!sessionTab) {
+  // Reserve a tab in the click gesture only when handing off to the full
+  // OpenCode Web UI. Compact mode opens the in-dashboard transcript instead.
+  const sessionTab = compactView ? null : window.open("about:blank", "_blank");
+  if (!compactView && !sessionTab) {
     setNewSessionStatus("Allow pop-ups for this dashboard, then try again.", true);
     return;
   }
-  sessionTab.opener = null;
+  if (sessionTab) sessionTab.opener = null;
 
   newSessionState.submitting = true;
   $("new-session-project").disabled = true;
@@ -4462,19 +4475,28 @@ async function createAndOpenSession(event) {
       body: JSON.stringify({ directory: selected.directory }),
     });
     if (handleAuthLoss(response)) {
-      sessionTab.close();
+      if (sessionTab) sessionTab.close();
       return;
     }
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || "Could not create the OpenCode session.");
-    if (typeof payload.open_url !== "string" || !payload.open_url) {
+    if (
+      typeof payload.session_id !== "string" ||
+      typeof payload.open_url !== "string" ||
+      !payload.open_url
+    ) {
       throw new Error("OpenCode created the session but did not return a session link.");
     }
-    sessionTab.location.replace(payload.open_url);
+    if (compactView) {
+      if (sessionTab) sessionTab.close();
+      openSessionInCurrentView(payload.session_id, payload.open_url);
+    } else {
+      sessionTab.location.replace(payload.open_url);
+    }
     $("new-session-dialog").close();
     fetchSessionHistory(0);
   } catch (err) {
-    sessionTab.close();
+    if (sessionTab) sessionTab.close();
     setNewSessionStatus(err.message || "Could not create the OpenCode session.", true);
   } finally {
     newSessionState.submitting = false;

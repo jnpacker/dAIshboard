@@ -3465,7 +3465,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("FONT_SIZE_MAX = 1.5", body)
         self.assertIn("document.documentElement.style.fontSize", body)
         self.assertIn("markCompletionMuted(completionNoteKey(note))", body)
-        self.assertIn('window.open(note.open_url, "_blank", "noopener")', body)
+        self.assertIn("function openSessionInCurrentView(sessionId, openUrl)", body)
+        self.assertIn('if (openUrl) window.open(openUrl, "_blank", "noopener")', body)
         self.assertIn("NOTIFICATION_DISPLAY_MS = 30 * 1000", body)
         self.assertIn("function showDesktopNotification", body)
         self.assertIn("requireInteraction: true", body)
@@ -3735,11 +3736,14 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("const viewedAt = Date.now();", js)
         self.assertIn("row.viewed_ms = viewedAt;", js)
         self.assertIn("renderCompactStatus();\n  fetch(sessionViewedEndpoint(sessionId)", js)
-        # The desktop completion pop-up opens the session, ages it, and
-        # advances the selected session.
+        # The desktop completion pop-up opens the session, ages it, and only
+        # advances selection in the full dashboard.
         self.assertIn("if (note.session_id) {", js)
+        self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", js)
         self.assertIn(
-            "markSessionViewed(note.session_id);\n        advanceLastActioned(note.session_id);", js
+            "markSessionViewed(note.session_id);\n"
+            "        if (!compactView) advanceLastActioned(note.session_id);",
+            js,
         )
         self.assertIn('data-view-session-id="${esc(n.session_id)}"', js)
         self.assertIn('closest("li[data-view-session-id]")', js)
@@ -4108,12 +4112,49 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("advanceLastActioned(card.dataset.sessionId);", js)
         self.assertIn("markSessionViewed(viewed.dataset.viewSessionId);", js)
         self.assertIn("advanceLastActioned(viewed.dataset.viewSessionId);", js)
-        self.assertIn(
-            "markSessionViewed(note.session_id);\n  advanceLastActioned(note.session_id);", js
-        )
+        self.assertIn("if (!compactView) advanceLastActioned(note.session_id);", js)
         # Tapping the compact detail (the former block behavior) marks a
         # completed session viewed without advancing the selection; that
         # contract is asserted in the compact selection flow test above.
+
+    def test_session_launches_use_compact_chat_or_full_webui(self):
+        """App-launched sessions stay in compact chat but retain full-view
+        OpenCode handoffs."""
+        _, js, _ = self.get("/app.js")
+        compact_open = js[
+            js.index("function openSessionInCurrentView") : js.index(
+                "function showDesktopNotification"
+            )
+        ]
+        self.assertIn("if (compactView)", compact_open)
+        self.assertIn("selectLastActioned(sessionId)", compact_open)
+        self.assertIn("openTranscript(sessionId)", compact_open)
+        self.assertIn("if (activeQuestion) closeQuestion()", compact_open)
+        self.assertIn('if (openUrl) window.open(openUrl, "_blank", "noopener")', compact_open)
+
+        completion = js[
+            js.index("function alertForCompletedSession") : js.index("function alertForQuestion")
+        ]
+        self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", completion)
+        self.assertIn("if (!compactView) advanceLastActioned(note.session_id)", completion)
+
+        shortcut = js[
+            js.index("function openLatestActiveNotification") : js.index("function isTypingTarget")
+        ]
+        self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", shortcut)
+        self.assertIn("if (!compactView) advanceLastActioned(note.session_id)", shortcut)
+
+        create = js[
+            js.index("async function createAndOpenSession") : js.index(
+                "function initializeNewSession"
+            )
+        ]
+        self.assertIn(
+            'const sessionTab = compactView ? null : window.open("about:blank", "_blank")',
+            create,
+        )
+        self.assertIn("openSessionInCurrentView(payload.session_id, payload.open_url)", create)
+        self.assertIn("sessionTab.location.replace(payload.open_url)", create)
 
     def test_dashboard_started_note_uses_green_dot(self):
         """The "Dashboard started" system notification renders a green dot in
@@ -4162,7 +4203,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("openQuestion(note.session_id, note.form_id)", js)
         self.assertIn("markCompletionMuted(completionNoteKey(note))", js)
         self.assertIn("markSessionViewed(note.session_id)", js)
-        self.assertIn('window.open(note.open_url, "_blank", "noopener")', js)
+        self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", js)
         # Quiet fallbacks instead of acting on stale or missing data.
         self.assertIn("No active notifications", js)
         self.assertIn("Backend offline — notifications may be stale", js)
