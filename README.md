@@ -82,11 +82,13 @@ A local, dependency-free dashboard that shows, in one page:
   (expanding it to two-thirds of the compact layout, with **Agents & Sessions**
   still on the right and the **System** card hidden) and marks it viewed. The
   transcript renders in the OpenCode web UI output style — user and assistant
-  prose is formatted as Markdown (headings, emphasis, links, nested/task lists,
-  quotes, tables, and fenced code), one collapsed **Tool calls** section per
-  assistant turn (including calls split across messages) that expands to
-  individual calls and their input/output, and a collapsed Thinking section
-  for reasoning — with no tabs, sidebar, or status footer. It opens at the
+  prose uses readable proportional typography and is formatted as Markdown
+  (headings, emphasis, links, nested/task lists, quotes, tables, and fenced
+  code), with a compact usage footer when OpenCode provides token/cost
+  metadata. Each assistant turn (including calls split across messages) has
+  one collapsed **Tool calls** section that expands to individual calls and
+  their input/output, and a collapsed Thinking section for reasoning — with
+  no tabs, sidebar, or global status footer. It opens at the
   newest turn; **Load older…** pages back through earlier history without
   refetching what is already shown. It checks for new messages every four
   seconds, follows the end while the reader is there, and preserves the scroll

@@ -1016,8 +1016,48 @@ function transcriptAssistantRunHtml(turn) {
     `<div class="tmsg-head"><span class="tmsg-role">${esc(last.agent || "Assistant")}</span>` +
     `${transcriptTimeHtml(last)}</div>` +
     `<div class="tmsg-content">${body}</div>` +
-    `</div>`
+    `${transcriptUsageHtml(messages)}</div>`
   );
+}
+
+/* OpenCode supplies usage and cost on assistant messages. A dashboard turn
+ * can contain multiple assistant messages around tool calls, so aggregate
+ * only the response-level fields that were actually returned. */
+function transcriptUsageHtml(messages) {
+  const sum = (select) => {
+    let found = false;
+    let total = 0;
+    messages.forEach((message) => {
+      const value = select(message);
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return;
+      found = true;
+      total += value;
+    });
+    return found ? total : null;
+  };
+  const tokenValue = (message, key) => {
+    const tokens = message.tokens || {};
+    if (key === "cacheRead") return tokens.cache && tokens.cache.read;
+    if (key === "cacheWrite") return tokens.cache && tokens.cache.write;
+    return tokens[key];
+  };
+  const fields = [
+    ["in", "input", true],
+    ["out", "output", true],
+    ["reasoning", "reasoning", false],
+    ["cache read", "cacheRead", false],
+    ["cache write", "cacheWrite", false],
+  ];
+  const metrics = fields.flatMap(([label, key, showZero]) => {
+    const value = sum((message) => tokenValue(message, key));
+    if (value == null || (!showZero && value === 0)) return [];
+    return [`<span>${esc(fmtTok(value))} ${label}</span>`];
+  });
+  const cost = sum((message) => message.cost);
+  if (cost != null) metrics.push(`<span>cost ${esc(fmtCost(cost))}</span>`);
+  if (!metrics.length) return "";
+  return `<div class="tmsg-usage" aria-label="Response usage">` +
+    `<span class="tmsg-usage-label">Usage</span>${metrics.join("")}</div>`;
 }
 
 function transcriptTimeHtml(msg) {
@@ -1384,8 +1424,7 @@ function safeMarkdownHref(href) {
   return "";
 }
 
-function renderMarkdownInline(raw) {
-  const spans = [];
+function renderMarkdownInline(raw, spans = []) {
   const hold = (html) => {
     spans.push(html);
     return `\u0000I${spans.length - 1}\u0000`;
@@ -1405,7 +1444,7 @@ function renderMarkdownInline(raw) {
     const titleAttr = title == null ? "" : ` title="${esc(title)}"`;
     return hold(
       `<a href="${esc(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">` +
-      `${renderMarkdownInline(label)}</a>`
+      `${renderMarkdownInline(label, spans)}</a>`
     );
   });
   text = text.replace(/(^|[\s(])(https?:\/\/[^\s<>()]+[^\s<>().,!?:;])/gi, (match, prefix, url) => (
