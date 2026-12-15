@@ -3485,6 +3485,14 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(
             "body.compact-transcript-active .compact-system-panel { display: none; }", css
         )
+        self.assertIn(
+            "body.compact-transcript-active .compact-detail {\n"
+            "  display: flex;\n"
+            "  flex-direction: column;\n"
+            "  overflow: hidden;\n"
+            "}",
+            css,
+        )
         self.assertIn("#compact-transcript-host", css)
         self.assertIn(".transcript-body {", css)
         self.assertIn(".tmsg-user .tmsg-content", css)
