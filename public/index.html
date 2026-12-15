@@ -273,14 +273,16 @@
                    role="status" aria-live="polite" hidden></p>
                 <p class="transcript-compact-status" id="transcript-compact-status"
                    role="status" aria-live="polite"></p>
+                <div class="transcript-attachments" id="transcript-attachments" hidden
+                     aria-label="Pasted screenshots"></div>
                 <form id="transcript-prompt-form">
                   <label class="sr-only" for="transcript-prompt">Reply to this session</label>
                   <span class="sr-only" id="transcript-keyboard-help">
-                    Enter to send. Shift plus Enter inserts a new line.
+                    Paste screenshots here. Enter to send. Shift plus Enter inserts a new line.
                   </span>
                   <div class="transcript-input-row">
                     <textarea id="transcript-prompt" rows="2" maxlength="30000"
-                              placeholder="Reply to this session…" disabled></textarea>
+                              placeholder="Reply to this session… (paste a screenshot)" disabled></textarea>
                     <button class="transcript-send" id="transcript-send" type="submit"
                             aria-label="Send reply" aria-describedby="transcript-keyboard-help"
                             title="Enter to send · Shift+Enter for a new line" disabled>

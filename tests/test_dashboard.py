@@ -2529,6 +2529,39 @@ class TestTranscriptProxy(ServiceTestCase):
             },
         )
 
+    def test_prompt_forwards_valid_inline_image_attachment(self):
+        screenshot = base64.b64encode(b"small screenshot").decode("ascii")
+        status, payload = self.post_json(
+            "/api/opencode/session/ses_transcript/prompt",
+            {
+                "id": "msg_image-1",
+                "text": "",
+                "files": [
+                    {
+                        "uri": f"data:image/png;base64,{screenshot}",
+                        "mime": "image/png",
+                        "name": "screen.png",
+                    }
+                ],
+            },
+        )
+        self.assertEqual((status, payload), (200, {"ok": True}))
+        self.assertEqual(
+            FakeOpenCodeHandler.posted_prompt,
+            {
+                "id": "msg_image-1",
+                "text": "",
+                "delivery": "queue",
+                "files": [
+                    {
+                        "uri": f"data:image/png;base64,{screenshot}",
+                        "mime": "image/png",
+                        "name": "screen.png",
+                    }
+                ],
+            },
+        )
+
     def test_invalid_prompt_is_not_forwarded(self):
         FakeOpenCodeHandler.posted_prompt = None
         for payload in (
@@ -2541,6 +2574,37 @@ class TestTranscriptProxy(ServiceTestCase):
             request = urllib.request.Request(
                 self.dashboard_base + "/api/opencode/session/ses_transcript/prompt",
                 data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json", "Cookie": self.cookie},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+        self.assertIsNone(FakeOpenCodeHandler.posted_prompt)
+
+    def test_invalid_prompt_attachments_are_not_forwarded(self):
+        png = base64.b64encode(b"image").decode("ascii")
+        for files in (
+            [{"uri": f"data:image/svg+xml;base64,{png}", "mime": "image/svg+xml"}],
+            [{"uri": f"data:image/jpeg;base64,{png}", "mime": "image/png"}],
+            [{"uri": "data:image/png;base64,not base64!", "mime": "image/png"}],
+            [
+                {
+                    "uri": f"data:image/png;base64,{png}",
+                    "mime": "image/png",
+                    "name": "x",
+                    "path": "/tmp/x",
+                }
+            ],
+            [
+                {"uri": f"data:image/png;base64,{png}", "mime": "image/png"}
+                for _ in range(server.MAX_TRANSCRIPT_IMAGES + 1)
+            ],
+        ):
+            request = urllib.request.Request(
+                self.dashboard_base + "/api/opencode/session/ses_transcript/prompt",
+                data=json.dumps({"id": "msg_valid", "text": "", "files": files}).encode(),
                 headers={"Content-Type": "application/json", "Cookie": self.cookie},
                 method="POST",
             )
@@ -3701,6 +3765,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-activity-spinner"', body)
         self.assertIn('id="transcript-using-status"', body)
         self.assertIn('id="transcript-prompt"', body)
+        self.assertIn('id="transcript-attachments"', body)
+        self.assertIn("paste a screenshot", body)
         self.assertIn('class="transcript-input-row"', body)
         self.assertIn('id="transcript-send"', body)
         self.assertIn("M12 19V5", body)
@@ -3755,7 +3821,10 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function sendTranscriptPrompt()", js)
         self.assertIn("function compactTranscriptContext(commandDraft = null)", js)
         self.assertIn('text.trim() === "/compact"', js)
-        self.assertIn("body: JSON.stringify({ id: attempt.id, text: attempt.text })", js)
+        self.assertIn("files: attempt.files.map(({ data, mime, name })", js)
+        self.assertIn("function pasteTranscriptImages(event)", js)
+        self.assertIn("transcriptDrafts.set(t.sessionId", js)
+        self.assertIn('TRANSCRIPT_IMAGE_BYTES_MAX = 5 * 1024 * 1024', js)
         self.assertIn("body: JSON.stringify({ id: attempt.id })", js)
         self.assertIn(
             "body: JSON.stringify({ model: { id: model.id, providerID: model.providerID } })",
@@ -3764,7 +3833,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('transcriptActionEndpoint(t.sessionId, "choices")', js)
         self.assertIn('event.key !== "Enter"', js)
         self.assertIn("event.shiftKey", js)
-        self.assertIn("transcriptDrafts.set(transcript.sessionId", js)
+        self.assertIn("transcriptDraft(transcript)", js)
         # Both New session buttons open the shared picker dialog.
         self.assertIn('$("new-session-button"), $("compact-new-session-button")', js)
         # A pending question outranks the session's own status in both views.
@@ -3787,7 +3856,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function transcriptAssistantRunHtml(turn)", js)
         # Both user and assistant prose should be readable Markdown, with
         # common block constructs supported by the local transcript renderer.
-        self.assertIn('`<div class="tmsg-content">${renderMarkdown(text)}</div>`', js)
+        self.assertIn('`<div class="tmsg-content">${renderMarkdown(text)}${images}</div>`', js)
         self.assertIn("function renderMarkdownBlocks(lines)", js)
         self.assertIn("function renderMarkdownList(lines, start)", js)
         self.assertIn("function isMarkdownTable(lines, index)", js)
@@ -3913,6 +3982,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".transcript-context-row {", css)
         self.assertIn(".transcript-input-row {", css)
         self.assertIn(".transcript-spinner {", css)
+        self.assertIn("@keyframes transcript-grid-pulse", css)
+        self.assertIn(".transcript-attachment {", css)
         self.assertIn("@media (prefers-reduced-motion: reduce)", css)
         self.assertIn(".transcript-question-marker {", css)
         self.assertIn("#transcript-prompt {", css)

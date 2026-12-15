@@ -27,6 +27,10 @@ const TRANSCRIPT_TOOL_OUTPUT_MAX = 8000; // chars shown per expanded tool call
 const TRANSCRIPT_REFRESH_MS = 4000; // live-follow poll while a transcript is open
 const TRANSCRIPT_AGENT_REFRESH_MS = 15000; // sync agent selection with other OpenCode clients
 const TRANSCRIPT_FOLLOW_PX = 32; // "at the end" tolerance for following new messages
+const TRANSCRIPT_IMAGE_COUNT_MAX = 4;
+const TRANSCRIPT_IMAGE_BYTES_MAX = 5 * 1024 * 1024;
+const TRANSCRIPT_IMAGES_BYTES_MAX = 10 * 1024 * 1024;
+const TRANSCRIPT_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const THEMES = new Set([
   "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
 ]);
@@ -798,10 +802,108 @@ function transcriptActionId() {
   return `msg_${random}`;
 }
 
+function transcriptDraft(t) {
+  transcriptDrafts.set(t.sessionId, {
+    text: $("transcript-prompt").value,
+    images: t.images.slice(),
+  });
+}
+
+function transcriptDraftMatchesAttempt(t, attempt) {
+  return $("transcript-prompt").value === attempt.text &&
+    t.images.length === attempt.files.length &&
+    t.images.every((image, index) =>
+      image.id === attempt.files[index].id &&
+      image.data === attempt.files[index].data
+    );
+}
+
+function readTranscriptImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(reader.result));
+    reader.addEventListener("error", () => reject(new Error("Could not read pasted screenshot.")));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function pasteTranscriptImages(event) {
+  const t = transcript;
+  if (!t || t.sending || (t.sendAttempt && t.sendAttempt.uncertain)) return;
+  const items = Array.from(event.clipboardData && event.clipboardData.items || []);
+  const images = items
+    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  if (!images.length) return;
+  event.preventDefault();
+  if (t.pasting) {
+    t.composeStatus = "Finishing the current screenshot paste…";
+    renderTranscriptComposer(t);
+    return;
+  }
+  t.pasting = true;
+
+  const clipboardText = event.clipboardData.getData("text/plain");
+  if (clipboardText) {
+    const textarea = $("transcript-prompt");
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    textarea.setRangeText(clipboardText, start, end, "end");
+    transcriptDraft(t);
+  }
+
+  renderTranscriptComposer(t);
+  try {
+    for (const file of images) {
+      if (!TRANSCRIPT_IMAGE_MIMES.has(file.type)) {
+        t.composeStatus = "Paste a PNG, JPEG, or WebP screenshot.";
+        continue;
+      }
+      if (file.size <= 0 || file.size > TRANSCRIPT_IMAGE_BYTES_MAX) {
+        t.composeStatus = "Each screenshot must be 5 MiB or smaller.";
+        continue;
+      }
+      if (t.images.length >= TRANSCRIPT_IMAGE_COUNT_MAX) {
+        t.composeStatus = `Attach up to ${TRANSCRIPT_IMAGE_COUNT_MAX} screenshots per reply.`;
+        break;
+      }
+      const total = t.images.reduce((sum, image) => sum + image.size, 0);
+      if (total + file.size > TRANSCRIPT_IMAGES_BYTES_MAX) {
+        t.composeStatus = "Screenshots must total 10 MiB or less.";
+        break;
+      }
+      try {
+        const data = await readTranscriptImage(file);
+        if (transcript !== t) return;
+        t.images.push({
+          id: transcriptActionId(),
+          data,
+          mime: file.type,
+          name: (file.name || `Screenshot.${file.type.split("/")[1]}`)
+            .replace(/[\u0000-\u001f\u007f]/g, "")
+            .slice(0, 200),
+          size: file.size,
+        });
+        t.composeStatus = "Screenshot ready to send.";
+      } catch (error) {
+        t.composeStatus = error.message;
+      }
+    }
+  } finally {
+    t.pasting = false;
+    if (transcript === t) {
+      transcriptDraft(t);
+      renderTranscriptComposer(t);
+    }
+  }
+}
+
 function openTranscript(sessionId) {
   if (!sessionId) return;
   if (transcript && transcript.refreshTimer) clearInterval(transcript.refreshTimer);
   const compactState = transcriptCompactions.get(sessionId);
+  const draft = transcriptDrafts.get(sessionId) || { text: "", images: [] };
   transcript = {
     sessionId,
     messages: [],
@@ -828,7 +930,9 @@ function openTranscript(sessionId) {
     modelSearch: "",
     modelMenuOpen: false,
     sending: false,
+    pasting: false,
     sendAttempt: transcriptSendAttempts.get(sessionId) || null,
+    images: Array.isArray(draft.images) ? draft.images.slice() : [],
     composeStatus: "",
     compacting: false,
     compactAttempt: transcriptCompactAttempts.get(sessionId) || null,
@@ -845,7 +949,7 @@ function openTranscript(sessionId) {
     openLink.href = row && row.open_url ? row.open_url : "#";
   }
   $("transcript-body").innerHTML = '<div class="compact-hint">Loading conversation…</div>';
-  $("transcript-prompt").value = transcriptDrafts.get(sessionId) || "";
+  $("transcript-prompt").value = typeof draft === "string" ? draft : draft.text || "";
   renderTranscriptComposer(transcript);
   document.body.classList.add("compact-transcript-active");
   renderCompactStatus();
@@ -860,7 +964,7 @@ function openTranscript(sessionId) {
 function closeTranscript() {
   if (!transcript) return;
   if (transcript.refreshTimer) clearInterval(transcript.refreshTimer);
-  transcriptDrafts.set(transcript.sessionId, $("transcript-prompt").value);
+  transcriptDraft(transcript);
   transcript = null;
   document.body.classList.remove("compact-transcript-active");
   renderCompactStatus();
@@ -915,6 +1019,24 @@ function renderTranscriptActivity(t) {
   const spinner = $("transcript-activity-spinner");
   const using = $("transcript-using-status");
   if (!spinner || !using) return;
+  if (!spinner.childElementCount) {
+    const cells = [];
+    for (let y = 0; y < 5; y += 1) {
+      for (let x = 0; x < 5; x += 1) {
+        const cell = document.createElement("span");
+        const dx = x - 2;
+        const dy = y - 2;
+        if (dx || dy) {
+          const angle = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;
+          cell.style.setProperty("--delay", `${(angle * 1.8).toFixed(3)}s`);
+        } else {
+          cell.className = "transcript-spinner-center";
+        }
+        cells.push(cell);
+      }
+    }
+    spinner.replaceChildren(...cells);
+  }
   const row = findSessionRow(t.sessionId);
   const running = Boolean(
     row && row.status === "working" && !pendingQuestionBySession.has(t.sessionId)
@@ -932,6 +1054,32 @@ function renderTranscriptActivity(t) {
       : "Choose an agent";
   spinner.hidden = !running;
   spinner.title = running ? "OpenCode is working" : "";
+}
+
+function renderTranscriptAttachments(t) {
+  const host = $("transcript-attachments");
+  if (!host || !t) return;
+  host.replaceChildren();
+  host.hidden = !t.images.length;
+  t.images.forEach((image) => {
+    const card = document.createElement("div");
+    card.className = "transcript-attachment";
+    const preview = document.createElement("img");
+    preview.src = image.data;
+    preview.alt = image.name || "Pasted screenshot";
+    const detail = document.createElement("span");
+    detail.className = "transcript-attachment-name";
+    detail.textContent = `${image.name || "Screenshot"} · ${fmtTok(image.size)} bytes`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "transcript-attachment-remove";
+    remove.dataset.attachmentId = image.id;
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Remove ${image.name || "pasted screenshot"}`);
+    remove.disabled = t.sending || Boolean(t.sendAttempt && t.sendAttempt.uncertain);
+    card.append(preview, detail, remove);
+    host.append(card);
+  });
 }
 
 function renderTranscriptComposer(t) {
@@ -991,6 +1139,7 @@ function renderTranscriptComposer(t) {
   renderTranscriptModelOptions(t);
 
   const uncertainSend = Boolean(t.sendAttempt && t.sendAttempt.uncertain);
+  const canRetryUnchanged = !uncertainSend || transcriptDraftMatchesAttempt(t, t.sendAttempt);
   textarea.disabled = uncertainSend;
   send.setAttribute("aria-label", t.sending ? "Sending reply" : uncertainSend ? "Retry reply" : "Send reply");
   send.title = t.sending
@@ -1000,8 +1149,10 @@ function renderTranscriptComposer(t) {
       : "Enter to send · Shift+Enter for a new line";
   send.disabled =
     t.agentLoading || Boolean(t.agentError) || !t.agents.length || !t.agentId ||
-    t.agentSwitching || t.modelSwitching || t.sending || !textarea.value.trim() ||
-    (uncertainSend && textarea.value !== t.sendAttempt.text);
+    t.agentSwitching || t.modelSwitching || t.sending || t.pasting ||
+    (!textarea.value.trim() && !t.images.length) ||
+    (uncertainSend && !canRetryUnchanged);
+  renderTranscriptAttachments(t);
   compact.disabled = t.compacting || Boolean(t.compactQueuedSince);
   compact.textContent = t.compacting
     ? "Compacting…"
@@ -1218,19 +1369,24 @@ async function sendTranscriptPrompt() {
   const textarea = $("transcript-prompt");
   if (!t || !textarea || t.sending || t.agentSwitching || t.modelSwitching) return;
   const text = textarea.value;
-  if (!text.trim()) return;
-  if (text.trim() === "/compact") {
+  if (!text.trim() && !t.images.length) return;
+  if (!t.images.length && text.trim() === "/compact") {
     await compactTranscriptContext(text);
     return;
   }
   if (!t.agentId) return;
-  if (t.sendAttempt && t.sendAttempt.text !== text) {
+  if (t.sendAttempt && !transcriptDraftMatchesAttempt(t, t.sendAttempt)) {
     t.composeStatus = "Delivery is unconfirmed. Retry the unchanged draft before sending another reply.";
     renderTranscriptComposer(t);
     return;
   }
   if (!t.sendAttempt) {
-    t.sendAttempt = { id: transcriptActionId(), text, uncertain: false };
+    t.sendAttempt = {
+      id: transcriptActionId(),
+      text,
+      files: t.images.slice(),
+      uncertain: false,
+    };
     transcriptSendAttempts.set(t.sessionId, t.sendAttempt);
   }
   const attempt = t.sendAttempt;
@@ -1242,7 +1398,19 @@ async function sendTranscriptPrompt() {
     const response = await fetch(transcriptActionEndpoint(t.sessionId, "prompt"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: attempt.id, text: attempt.text }),
+      body: JSON.stringify({
+        id: attempt.id,
+        text: attempt.text,
+        ...(attempt.files.length
+          ? {
+            files: attempt.files.map(({ data, mime, name }) => ({
+              uri: data,
+              mime,
+              name,
+            })),
+          }
+          : {}),
+      }),
     });
     const payload = await response.json();
     if (transcript !== t) return;
@@ -1261,8 +1429,10 @@ async function sendTranscriptPrompt() {
     transcriptSendAttempts.delete(t.sessionId);
     if (textarea.value === attempt.text) {
       textarea.value = "";
-      transcriptDrafts.set(t.sessionId, "");
     }
+    const sentIds = new Set(attempt.files.map((image) => image.id));
+    t.images = t.images.filter((image) => !sentIds.has(image.id));
+    transcriptDraft(t);
     t.composeStatus = "Reply accepted and queued in OpenCode.";
     void refreshTranscript(t);
   } catch (error) {
@@ -1648,11 +1818,34 @@ function transcriptTimeHtml(msg) {
 }
 
 function transcriptUserHtml(msg) {
-  const text = (msg.metadata && msg.metadata.displayText) || msg.text || "";
+  const parts = Array.isArray(msg.content)
+    ? msg.content
+    : Array.isArray(msg.parts)
+      ? msg.parts
+      : [];
+  const files = Array.isArray(msg.files)
+    ? msg.files
+    : parts.filter((part) => part && part.type === "file");
+  const text = (msg.metadata && msg.metadata.displayText) ||
+    msg.text ||
+    parts.filter((part) => part && part.type === "text").map((part) => part.text || "").join("");
+  const images = files.flatMap((file) => {
+    if (!file || typeof file !== "object") return [];
+    const mime = file.mime || "";
+    const uri = file.uri ||
+      (typeof file.data === "string" ? `data:${mime};base64,${file.data}` : "");
+    if (
+      typeof uri !== "string" ||
+      !["image/jpeg", "image/png", "image/webp"].includes(mime) ||
+      uri.length > 16 * 1024 * 1024 ||
+      !new RegExp(`^data:${mime.replace("/", "\\/")};base64,[A-Za-z0-9+/]*={0,2}$`).test(uri)
+    ) return [];
+    return [`<img class="tmsg-image" src="${esc(uri)}" alt="Attached screenshot">`];
+  }).join("");
   return (
     `<div class="tmsg tmsg-user">` +
     `<div class="tmsg-head"><span class="tmsg-role">You</span>${transcriptTimeHtml(msg)}</div>` +
-    `<div class="tmsg-content">${renderMarkdown(text)}</div>` +
+    `<div class="tmsg-content">${renderMarkdown(text)}${images}</div>` +
     `</div>`
   );
 }
@@ -4346,7 +4539,17 @@ $("transcript-compact").addEventListener("click", () => {
 });
 $("transcript-prompt").addEventListener("input", (event) => {
   if (!transcript) return;
-  transcriptDrafts.set(transcript.sessionId, event.currentTarget.value);
+  transcriptDraft(transcript);
+  renderTranscriptComposer(transcript);
+});
+$("transcript-prompt").addEventListener("paste", (event) => {
+  void pasteTranscriptImages(event);
+});
+$("transcript-attachments").addEventListener("click", (event) => {
+  const remove = event.target.closest("[data-attachment-id]");
+  if (!transcript || !remove || remove.disabled) return;
+  transcript.images = transcript.images.filter((image) => image.id !== remove.dataset.attachmentId);
+  transcriptDraft(transcript);
   renderTranscriptComposer(transcript);
 });
 $("transcript-prompt").addEventListener("keydown", (event) => {
