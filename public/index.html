@@ -217,6 +217,27 @@
         <section class="panel compact-panel compact-status-panel" aria-label="Session status and details">
           <div class="status-detail-heading-row">
             <h3 class="status-detail-heading" id="status-detail-heading">Selected session</h3>
+            <div class="transcript-title-controls" id="transcript-title-controls" hidden>
+              <label class="transcript-title-agent" for="transcript-agent">
+                <span class="sr-only">Agent</span>
+                <select id="transcript-agent" disabled aria-label="Session agent">
+                  <option value="">Loading…</option>
+                </select>
+              </label>
+              <div class="transcript-model-picker" id="transcript-model-picker">
+                <button class="transcript-model-toggle" id="transcript-model-toggle" type="button"
+                        aria-haspopup="listbox" aria-expanded="false"
+                        aria-controls="transcript-model-options" disabled>
+                  <span id="transcript-model-label">Model…</span><span aria-hidden="true">⌄</span>
+                </button>
+                <div class="transcript-model-menu" id="transcript-model-menu" hidden>
+                  <label class="sr-only" for="transcript-model-search">Search models</label>
+                  <input id="transcript-model-search" type="search" autocomplete="off"
+                         placeholder="Search models…" aria-controls="transcript-model-options">
+                  <ul id="transcript-model-options" role="listbox" aria-label="Available models"></ul>
+                </div>
+              </div>
+            </div>
             <div class="compact-transcript-navigation" id="compact-transcript-navigation" hidden>
               <a class="compact-question-arrow transcript-open-link" id="transcript-open" href="#"
                  target="_blank" rel="noopener noreferrer" aria-label="Open this session in OpenCode"
@@ -240,26 +261,34 @@
             <div id="compact-transcript-host" hidden>
               <div class="transcript-body" id="transcript-body"></div>
               <div class="transcript-composer">
-                <label class="transcript-agent-picker" for="transcript-agent">
-                  <span>Agent</span>
-                  <select id="transcript-agent" disabled aria-describedby="transcript-agent-status">
-                    <option value="">Loading agents…</option>
-                  </select>
-                </label>
+                <div class="transcript-context-row">
+                  <div class="transcript-context-label">
+                    <span class="transcript-spinner" id="transcript-activity-spinner" hidden aria-hidden="true"></span>
+                    <span id="transcript-using-status" aria-live="polite">Choose an agent</span>
+                  </div>
+                  <p class="transcript-compose-status" id="transcript-compose-status"
+                     role="status" aria-live="polite"></p>
+                </div>
                 <p class="transcript-agent-status" id="transcript-agent-status"
-                   role="status" aria-live="polite"></p>
+                   role="status" aria-live="polite" hidden></p>
                 <p class="transcript-compact-status" id="transcript-compact-status"
                    role="status" aria-live="polite"></p>
                 <form id="transcript-prompt-form">
                   <label class="sr-only" for="transcript-prompt">Reply to this session</label>
-                  <textarea id="transcript-prompt" rows="2" maxlength="30000"
-                            placeholder="Reply to this session…" disabled></textarea>
-                  <div class="transcript-composer-footer">
-                    <span class="transcript-keyboard-hint">Enter to send · Shift+Enter for a new line</span>
-                    <button class="transcript-send" id="transcript-send" type="submit" disabled>Send ↵</button>
+                  <span class="sr-only" id="transcript-keyboard-help">
+                    Enter to send. Shift plus Enter inserts a new line.
+                  </span>
+                  <div class="transcript-input-row">
+                    <textarea id="transcript-prompt" rows="2" maxlength="30000"
+                              placeholder="Reply to this session…" disabled></textarea>
+                    <button class="transcript-send" id="transcript-send" type="submit"
+                            aria-label="Send reply" aria-describedby="transcript-keyboard-help"
+                            title="Enter to send · Shift+Enter for a new line" disabled>
+                      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M12 19V5M5 12l7-7 7 7" />
+                      </svg>
+                    </button>
                   </div>
-                  <p class="transcript-compose-status" id="transcript-compose-status"
-                     role="status" aria-live="polite"></p>
                 </form>
               </div>
             </div>
