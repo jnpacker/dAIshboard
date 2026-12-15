@@ -3791,7 +3791,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="compact-agent-count"', body)
         self.assertIn('id="transcript-compact"', body)
         self.assertIn('id="transcript-close"', body)
-        self.assertIn(">‹ Close</button>", body)
+        self.assertIn(">\u2039 Close</button>", body)
         self.assertIn('aria-label="Close conversation and return to overview"', body)
         self.assertIn(
             'class="compact-question-arrow transcript-header-action transcript-open-link"',
