@@ -30,7 +30,8 @@ compaction without leaving the dashboard.
   previous selection. While the transcript is open, the current agent and
   available list are refreshed every 15 seconds so a change made in another
   OpenCode client is surfaced.
-- The multiline composer sends to the selected session. **Enter** submits;
+- In wide compact view, the multiline composer sends to the selected session.
+  **Enter** submits;
   **Shift+Enter** inserts a newline. OpenCode receives replies with
   `delivery: "queue"` so a reply waits for an active run rather than steering
   it. The HTTP acknowledgement means queued, not that the assistant has
@@ -54,6 +55,30 @@ compaction without leaving the dashboard.
   transcript retains its scroll position and draft.
 - Stop/cancel, attachments, other slash commands, and a full-dashboard composer
   are not part of this component's contract.
+
+### Phone layout (Android Chrome)
+
+- Sessions is the default at widths up to 700 CSS pixels, or up to 980 CSS
+  pixels with a coarse pointer. The full/compact switch has a separate phone
+  preference. Sessions groups pending questions first, then other sessions.
+  Tapping a row opens its question or chat in one step. The horizontal session
+  graph is hidden. Usage opens from the bottom navigation or the idle summary;
+  neither is displayed in the session workspace.
+- The workspace identifies its session. A question arriving during chat
+  reveals an **Answer pending question** button without taking focus or
+  replacing the composer. **View chat** returns to that session's conversation.
+  A confirmed answer returns to the same conversation; **Next pending
+  question** is an explicit action for moving to another session.
+- Chat text remains per session in page memory. The open transcript keeps its
+  reading position while a question covers it. The workspace and question
+  transitions use browser history so Back returns to the previous screen;
+  leaving for Sessions restores the list's scroll position.
+- Chrome resizes the page when the system keyboard opens. The transcript or
+  question content scrolls independently of its action button. In the chat
+  composer, Return inserts a newline and only **Send** (or **Queue reply**
+  during an active run) submits. Question navigation does not focus a text
+  input on open, and mobile forms always require **Submit answer**. Dictation
+  is provided by the phone keyboard.
 
 ## API and backend
 
@@ -90,10 +115,15 @@ compaction content are not written to SQLite or server logs.
 
 - [ ] Verify the picker shows only eligible agents returned for the selected
   session's project and reflects agent changes made in another OpenCode client.
-- [ ] Verify Enter sends, Shift+Enter inserts a line break, and `/compact`
-  invokes the native action.
+- [ ] Verify Enter sends and Shift+Enter inserts a line break on wide compact
+  displays, and `/compact` invokes the native action.
 - [ ] Verify drafts remain attached to the correct session and an ambiguous
   send retry reuses its original request ID.
 - [ ] Verify questions continue to take over and restore the transcript pane.
 - [ ] Verify compact scrolling and controls on the target short, wide display.
+- [ ] On Android Chrome, dictate a reply while a question arrives. Verify the
+  composer retains focus, Return does not send, the action buttons stay above
+  the keyboard, and answering returns to the same draft and reading position.
+- [ ] Verify Android Back dismisses the keyboard first and restores the
+  previous dashboard screen and session-list position when used again.
 - [ ] Run `make check`.
