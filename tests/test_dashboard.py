@@ -4033,17 +4033,13 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('if (openUrl) window.open(openUrl, "_blank", "noopener")', compact_open)
 
         completion = js[
-            js.index("function alertForCompletedSession") : js.index(
-                "function alertForQuestion"
-            )
+            js.index("function alertForCompletedSession") : js.index("function alertForQuestion")
         ]
         self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", completion)
         self.assertIn("if (!compactView) advanceLastActioned(note.session_id)", completion)
 
         shortcut = js[
-            js.index("function openLatestActiveNotification") : js.index(
-                "function isTypingTarget"
-            )
+            js.index("function openLatestActiveNotification") : js.index("function isTypingTarget")
         ]
         self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", shortcut)
         self.assertIn("if (!compactView) advanceLastActioned(note.session_id)", shortcut)
