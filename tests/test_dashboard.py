@@ -14,6 +14,7 @@ Run from the project root:
 
 import base64
 import concurrent.futures
+import contextlib
 import copy
 import json
 import os
@@ -4642,13 +4643,12 @@ class TestDashboardServer(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
-# Opt-in HTTPS (TLS) tests
+# HTTPS (TLS) tests
 # --------------------------------------------------------------------------
 
 
 class TestHttps(unittest.TestCase):
-    """Opt-in HTTPS: context loading, fail-fast on bad configuration, and a
-    real TLS request against the dashboard server.
+    """Default HTTPS, configured certificates, fail-fast behavior, and cookies.
 
     The fixtures are a throwaway self-signed pair (CN=localhost, SANs for
     localhost/127.0.0.1/::1, valid to 2036) checked into tests/fixtures; the
@@ -4660,11 +4660,71 @@ class TestHttps(unittest.TestCase):
     CERT = FIXTURES / "tls_cert.pem"
     KEY = FIXTURES / "tls_key.pem"
 
-    def test_plain_http_when_unset(self):
-        # Neither variable set (or whitespace only) means plain HTTP, the default.
-        self.assertIsNone(server.load_tls_context({}))
-        self.assertIsNone(server.load_tls_context({"DASH_TLS_CERT": ""}))
-        self.assertIsNone(server.load_tls_context({"DASH_TLS_CERT": "   ", "DASH_TLS_KEY": "  "}))
+    def test_default_generates_and_reuses_a_private_certificate_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"DASH_TLS_DIR": tmp}
+            first_context = server.load_tls_context(env)
+            cert = Path(tmp) / "dashboard-cert.pem"
+            key = Path(tmp) / "dashboard-key.pem"
+            cert_bytes = cert.read_bytes()
+            key_bytes = key.read_bytes()
+
+            self.assertIsNotNone(first_context)
+            self.assertEqual(cert.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(Path(tmp).stat().st_mode & 0o777, 0o700)
+            key.chmod(0o644)
+            with patch("server.shutil.which", return_value=None):
+                self.assertIsNotNone(server.load_tls_context(env))
+            self.assertEqual(cert.read_bytes(), cert_bytes)
+            self.assertEqual(key.read_bytes(), key_bytes)
+            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+
+    def test_generated_certificate_includes_configured_network_identities(self):
+        sans = server._tls_subject_alt_names(
+            {"DASH_TLS_HOSTNAMES": "dashboard.example.test", "DASH_TLS_IPS": "192.0.2.44"}
+        )
+        self.assertIn("DNS:dashboard.example.test", sans)
+        self.assertIn("IP:192.0.2.44", sans)
+        self.assertIn("DNS:localhost", sans)
+
+    def test_generated_certificate_rejects_invalid_network_identities(self):
+        with self.assertRaises(server.TlsConfigError):
+            server._tls_subject_alt_names({"DASH_TLS_HOSTNAMES": "bad_name"})
+        with self.assertRaises(server.TlsConfigError):
+            server._tls_subject_alt_names({"DASH_TLS_IPS": "not-an-ip"})
+        with self.assertRaises(server.TlsConfigError):
+            server._tls_subject_alt_names({"DASH_TLS_IPS": "fe80::1%eth0"})
+
+    def test_default_https_requires_openssl_when_no_certificate_is_configured(self):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("server.shutil.which", return_value=None))
+            stack.enter_context(
+                self.assertRaisesRegex(server.TlsConfigError, "OpenSSL is required")
+            )
+            server.load_tls_context({})
+
+    def test_generated_certificate_is_trusted_for_loopback_https(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "dashboard-cert.pem"
+            context = server.load_tls_context({"DASH_TLS_DIR": tmp})
+            httpd = server.make_server(
+                "127.0.0.1", 0, server.make_handler(server.State()), tls_context=context
+            )
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                client = ssl.create_default_context(cafile=str(cert))
+                with urllib.request.urlopen(
+                    f"https://127.0.0.1:{httpd.server_address[1]}/api/auth/status",
+                    context=client,
+                    timeout=5,
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=5)
 
     def test_both_variables_required(self):
         with self.assertRaises(server.TlsConfigError) as ctx:
@@ -4731,6 +4791,37 @@ class TestHttps(unittest.TestCase):
                 payload = json.loads(resp.read())
             for key in ("configured", "authenticated", "locked", "session_seconds"):
                 self.assertIn(key, payload)
+            setup_request = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/auth/setup",
+                data=json.dumps({"password": "test-dashboard-password"}).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": f"https://127.0.0.1:{port}",
+                },
+                method="POST",
+            )
+            with opener.open(setup_request, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                session_cookie = resp.headers.get("Set-Cookie", "")
+            self.assertIn("Secure", session_cookie)
+            self.assertIn("HttpOnly", session_cookie)
+
+            token = session_cookie.split("dashboard_session=", 1)[1].split(";", 1)[0]
+            logout_request = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/auth/logout",
+                data=b"{}",
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": f"dashboard_session={token}",
+                    "Origin": f"https://127.0.0.1:{port}",
+                },
+                method="POST",
+            )
+            with opener.open(logout_request, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                cleared_cookie = resp.headers.get("Set-Cookie", "")
+            self.assertIn("Secure", cleared_cookie)
+            self.assertIn("Max-Age=0", cleared_cookie)
             # The TLS listener replaces the HTTP one: plain HTTP must not work.
             with self.assertRaises(OSError):
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/api/auth/status", timeout=5)
@@ -4738,6 +4829,20 @@ class TestHttps(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
             thread.join(timeout=5)
+
+    def test_listener_can_bind_all_interfaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context = server.load_tls_context({"DASH_TLS_DIR": tmp})
+            httpd = server.make_server(
+                "0.0.0.0",  # noqa: S104 — intentional listener test
+                0,
+                server.make_handler(server.State()),
+                tls_context=context,
+            )
+            try:
+                self.assertEqual(httpd.server_address[0], "0.0.0.0")  # noqa: S104
+            finally:
+                httpd.server_close()
 
 
 # --------------------------------------------------------------------------

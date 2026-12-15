@@ -7,7 +7,7 @@ exist and OPENCODE_URL blanked, so it needs no llama.cpp or OpenCode
 services: the test only verifies that the server boots, stays up, and runs
 its sign-in flow — first-run setup, the 8-hour session, the five-strike
 lockout, and a restart that clears the lock while keeping the password —
-before serving its static assets and JSON API over loopback.
+before serving its static assets and JSON API over loopback HTTPS.
 
 Exits 0 when every probe passes, 1 otherwise.
 """
@@ -15,6 +15,7 @@ Exits 0 when every probe passes, 1 otherwise.
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
+TLS_CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+TLS_CONTEXT.check_hostname = False
+TLS_CONTEXT.verify_mode = ssl.CERT_NONE
+NO_REDIRECT_OPENER = urllib.request.build_opener(
+    _NoRedirect, urllib.request.HTTPSHandler(context=TLS_CONTEXT)
+)
 
 
 def fetch(url, timeout=5.0, payload=None, cookie=None, origin=None):
@@ -62,7 +68,7 @@ def fetch(url, timeout=5.0, payload=None, cookie=None, origin=None):
     method = "POST" if data is not None else "GET"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout, context=TLS_CONTEXT) as response:
             return response.status, response.read(), response.headers
     except urllib.error.HTTPError as exc:
         body = exc.read()
@@ -109,14 +115,15 @@ class Dashboard:
     def __init__(self, tmp_dir: Path) -> None:
         self.tmp_dir = tmp_dir
         self.port = free_port()
-        self.base = f"http://127.0.0.1:{self.port}"
+        self.base = f"https://127.0.0.1:{self.port}"
         self.log_path = tmp_dir / f"server-{self.port}.log"
         env = dict(
             os.environ,
             DASH_HOST="127.0.0.1",
             DASH_PORT=str(self.port),
-            DASH_TLS_CERT="",  # blanked: smoke always probes the plain-HTTP default
+            DASH_TLS_CERT="",
             DASH_TLS_KEY="",
+            DASH_TLS_DIR=str(tmp_dir / "certs"),
             DASH_DB=str(tmp_dir / "dashboard.db"),
             LLAMA_URL="http://127.0.0.1:1",  # nothing listens: collectors report disconnected
             OPENCODE_SERVICE_JSON=str(tmp_dir / "service.json"),  # never exists
@@ -241,6 +248,7 @@ def main() -> int:
                 and body.get("ok") is True
                 and "dashboard_session=" in set_cookie
                 and "HttpOnly" in set_cookie
+                and "Secure" in set_cookie
                 and "SameSite=Strict" in set_cookie,
             )
             cookie = "dashboard_session=" + set_cookie.split("dashboard_session=")[1].split(";")[0]
@@ -315,7 +323,9 @@ def main() -> int:
             status, body, headers = fetch(f"{base}/api/auth/logout", payload={}, cookie=cookie)
             check(
                 "POST /api/auth/logout",
-                status == 200 and "Max-Age=0" in headers.get("Set-Cookie", ""),
+                status == 200
+                and "Max-Age=0" in headers.get("Set-Cookie", "")
+                and "Secure" in headers.get("Set-Cookie", ""),
             )
             status, _ = fetch_json(f"{base}/api/summary", cookie=cookie)
             check("     the ended session opens nothing", status == 401)
