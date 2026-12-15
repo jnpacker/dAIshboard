@@ -1787,8 +1787,8 @@ footer {
 body.compact-view #main-view { display: none; }
 body.compact-view #compact-view { display: block; }
 
-/* In compact mode the page becomes a fixed-height strip: a slim header,
-   no footer, and three cards that share the viewport height. */
+/* In compact mode the page becomes a fixed-height layout with a slim header
+   and either the default stats/list split or the active conversation workspace. */
 body.compact-view { overflow: hidden; }
 
 body.compact-view .wrap {
@@ -1842,7 +1842,7 @@ body.compact-view header .pills { gap: 5px; }
 
 .compact-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   gap: 10px;
   padding: 8px 0;
   height: 100%;
@@ -1857,6 +1857,12 @@ body.compact-view header .pills { gap: 5px; }
 }
 
 .compact-grid .panel h2 { flex: none; }
+
+/* The default compact view uses system stats and sessions; the separate
+   workspace panel appears only while a conversation or question is open. */
+.compact-grid .compact-status-panel { display: none; }
+.compact-system-panel { grid-column: 1; }
+.compact-sessions-panel { grid-column: 2; }
 
 /* Fifteen color-coded session blocks anchor the left of the compact header. */
 .status-blocks {
@@ -1954,6 +1960,11 @@ body.compact-view header .pills { gap: 5px; }
 .compact-question-arrow:hover:not(:disabled) { background: var(--hover); }
 .compact-question-arrow:disabled { opacity: 0.4; cursor: default; }
 .compact-question-arrow:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.transcript-shrink-button {
+  width: auto;
+  padding: 0 8px;
+  font-size: 0.78rem;
+}
 
 .compact-detail {
   flex: 1 1 auto;
@@ -1970,31 +1981,9 @@ body.compact-view header .pills { gap: 5px; }
   font-style: italic;
 }
 
-.compact-session-detail {
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.compact-session-detail.working .sdot { background: var(--green); }
-.compact-session-detail.completed .sdot { background: var(--blue); }
-.compact-session-detail.completed.aged .sdot { background: var(--aged); }
-.compact-session-detail.failed .sdot { background: var(--red); }
-.compact-session-detail.working .status { color: var(--green); }
-.compact-session-detail.completed .status { color: var(--blue); }
-.compact-session-detail.completed.aged .status { color: var(--aged); }
-.compact-session-detail.failed .status { color: var(--red); }
-.compact-session-detail.idle .status,
-.compact-session-detail.deleted .status { color: var(--dim); }
-
-.compact-session-detail.has-question {
-  border-left: 3px solid var(--amber);
-  padding-left: 6px;
-}
-
-/* A pending question outranks the session's own status in both views: the
-   status dot becomes an amber ? and the label reads Question until the
-   question is answered, cancelled, or closed. */
-.sessions li.has-question .sdot,
-.compact-session-detail.has-question .sdot {
+/* A pending question outranks the session's own status: the status dot
+   becomes an amber ? and the label reads Question until it is settled. */
+.sessions li.has-question .sdot {
   width: auto;
   height: auto;
   border-radius: 0;
@@ -2005,44 +1994,10 @@ body.compact-view header .pills { gap: 5px; }
   line-height: 1;
 }
 
-.sessions li.has-question .status,
-.compact-session-detail.has-question .status { color: var(--amber); }
+.sessions li.has-question .status { color: var(--amber); }
 
-/* The whole left detail is one tap target: the card plus its action hint. */
-.compact-session-detail .session-card { cursor: pointer; }
-.compact-session-detail.deleted .session-card { cursor: default; }
-
-.compact-detail-hint {
-  padding: 2px 2px 8px;
-  color: var(--dim);
-  font-size: 0.7857rem;
-  font-style: italic;
-}
-
-/* The left detail is the compact view's reading surface: titles, agents,
-   models, and metadata wrap to use the card's width instead of truncating,
-   and the pane scrolls when the content is taller than the card. */
-#compact-session-detail .line1 {
-  flex-wrap: wrap;
-  row-gap: 2px;
-}
-
-#compact-session-detail .agent,
-#compact-session-detail .model,
-#compact-session-detail .title,
-#compact-session-detail .sess-meta {
-  min-width: 0;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: anywhere;
-}
-
-#compact-session-detail .ago { flex: none; }
-#compact-session-detail .session-card { padding: 8px 2px; }
-
-/* Right-hand compact rows only select their session into the left detail;
-   the launch hint stays on the left card, which is what opens OpenCode. */
+/* Compact rows open the dashboard's inline transcript instead of the
+   OpenCode launch link; the transcript header retains that escape hatch. */
 #compact-sessions .session-open-hint { display: none; }
 
 #compact-question-host form {
@@ -2061,31 +2016,48 @@ body.compact-view header .pills { gap: 5px; }
 #compact-question-host .question-heading p,
 #compact-question-host .field-description { overflow-wrap: anywhere; }
 
-body.compact-question-active .compact-grid {
+body.compact-view:not(.mobile-compact).compact-question-active .compact-grid {
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 
-body.compact-question-active .compact-system-panel { display: none; }
+body.compact-view:not(.mobile-compact).compact-question-active .compact-system-panel {
+  display: none;
+}
+body.compact-view:not(.mobile-compact).compact-question-active .compact-status-panel {
+  display: flex;
+  grid-column: 1;
+}
+body.compact-view:not(.mobile-compact).compact-question-active .compact-sessions-panel {
+  grid-column: 2;
+}
 
-/* The transcript uses the same two-thirds layout: Agents &
-   Sessions stays on the right, System hides while reading. */
-body.compact-transcript-active .compact-grid {
+/* The transcript uses the same two-thirds workspace layout. */
+body.compact-view:not(.mobile-compact).compact-transcript-active .compact-grid {
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 
-body.compact-transcript-active .compact-system-panel { display: none; }
-body.compact-transcript-active .compact-status-panel {
+body.compact-view:not(.mobile-compact).compact-transcript-active .compact-system-panel {
+  display: none;
+}
+body.compact-view:not(.mobile-compact).compact-transcript-active .compact-status-panel {
+  display: flex;
+  grid-column: 1;
+}
+body.compact-view:not(.mobile-compact).compact-transcript-active .compact-sessions-panel {
+  grid-column: 2;
+}
+body.compact-view:not(.mobile-compact).compact-transcript-active .compact-status-panel {
   position: relative;
   z-index: 4;
   overflow: visible;
 }
 
-/* Make the transcript's ancestors a constrained flex chain. Without this,
-   the host sizes to its messages and the inner overflow area never scrolls. */
+/* Keep the transcript body as the scroll owner while allowing the composer
+   choice menus to escape upward over the message pane. */
 body.compact-transcript-active .compact-detail {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .compact-transcript-navigation {
@@ -2117,73 +2089,66 @@ body.compact-transcript-active .compact-detail {
 .transcript-title-controls {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex: 0 1 auto;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
   min-width: 0;
-  padding: 0 4px;
+  padding: 6px 2px;
 }
 
 .transcript-title-controls[hidden] { display: none !important; }
-.transcript-title-agent {
+.transcript-agent-picker,
+.transcript-model-picker {
+  position: relative;
+  flex: 0 1 50%;
+  min-width: 0;
+}
+
+.transcript-agent-toggle,
+.transcript-model-toggle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 7px;
+  width: 100%;
   min-width: 0;
-  color: var(--dim);
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.transcript-title-agent select {
-  width: clamp(82px, 10vw, 132px);
-  min-width: 72px;
-  min-height: 34px;
-  padding: 4px 7px;
-  overflow: hidden;
+  min-height: 38px;
+  padding: 5px 9px;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--panel);
   color: var(--text);
   font: inherit;
-  font-size: 0.75rem;
-  text-overflow: ellipsis;
-}
-
-.transcript-model-picker { position: relative; flex: none; }
-
-.transcript-model-toggle {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--panel);
-  color: var(--text);
-  font: inherit;
+  font-size: 0.82rem;
+  text-align: left;
   cursor: pointer;
 }
 
-.transcript-model-toggle svg {
-  width: 17px;
-  height: 17px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+#transcript-agent-label,
+#transcript-model-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.transcript-model-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
-.transcript-model-toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+.transcript-choice-kind {
+  flex: none;
+  color: var(--dim);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
 
-.transcript-model-menu {
+.transcript-agent-toggle:disabled,
+.transcript-model-toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+.transcript-model-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.transcript-choice-menu {
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+  bottom: calc(100% + 6px);
   z-index: 20;
   display: grid;
   gap: 6px;
@@ -2196,7 +2161,9 @@ body.compact-transcript-active .compact-detail {
   box-shadow: 0 8px 24px var(--dialog-shadow);
 }
 
-.transcript-model-menu[hidden] { display: none !important; }
+.transcript-agent-menu { left: 0; }
+.transcript-model-menu { right: 0; }
+.transcript-choice-menu[hidden] { display: none !important; }
 
 .transcript-model-menu-heading {
   display: flex;
@@ -2240,7 +2207,8 @@ body.compact-transcript-active .compact-detail {
 }
 
 #transcript-model-search:focus-visible,
-.transcript-title-agent select:focus-visible,
+.transcript-agent-toggle:focus-visible,
+.transcript-model-toggle:focus-visible,
 #transcript-prompt:focus-visible,
 .transcript-model-option:focus-visible {
   outline: 2px solid var(--accent);
@@ -2256,8 +2224,19 @@ body.compact-transcript-active .compact-detail {
   list-style: none;
 }
 
+#transcript-agent-options {
+  min-height: 0;
+  max-height: 42vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+#transcript-agent-options li { margin: 0; }
 #transcript-model-options li { margin: 0; }
 
+.transcript-agent-option,
 .transcript-model-option {
   display: block;
   width: 100%;
@@ -2271,13 +2250,20 @@ body.compact-transcript-active .compact-detail {
   cursor: pointer;
 }
 
+.transcript-agent-option:hover,
+.transcript-agent-option[aria-selected="true"],
 .transcript-model-option:hover,
 .transcript-model-option[aria-selected="true"] {
   background: var(--hover);
 }
 
+.transcript-agent-option:focus-visible,
+.transcript-model-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.transcript-agent-option-name { display: block; font-size: 0.88rem; }
+.transcript-agent-option-detail { display: block; color: var(--dim); font-size: 0.72rem; }
 .transcript-model-option-name { display: block; font-size: 0.86rem; }
 .transcript-model-option-detail { display: block; color: var(--dim); font-size: 0.72rem; }
+.transcript-choice-empty,
 .transcript-model-empty { padding: 8px; color: var(--dim); font-size: 0.82rem; }
 
 .transcript-context-row {
@@ -2801,6 +2787,9 @@ body.compact-transcript-active .compact-detail {
   .compact-grid { grid-template-columns: 1fr; height: auto; }
   body.compact-question-active .compact-grid { grid-template-columns: 1fr; }
   body.compact-transcript-active .compact-grid { grid-template-columns: 1fr; }
+  .compact-grid .compact-system-panel,
+  .compact-grid .compact-sessions-panel,
+  .compact-grid .compact-status-panel { grid-column: 1; }
   body.compact-view { overflow: auto; }
   body.compact-view .wrap { height: auto; min-height: 100vh; }
   .compact-sessions-list, #status-detail { max-height: 45vh; }
@@ -2860,10 +2849,22 @@ body.mobile-compact .compact-grid {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
+body.mobile-compact .compact-grid .compact-status-panel,
+body.mobile-compact .compact-grid .compact-system-panel,
+body.mobile-compact .compact-grid .compact-sessions-panel {
+  grid-column: 1;
+}
+
 body.mobile-compact [data-screen="sessions"] .compact-sessions-panel,
 body.mobile-compact [data-screen="usage"] .compact-system-panel,
 body.mobile-compact [data-screen="workspace"] .compact-status-panel {
   display: flex;
+}
+
+body.mobile-compact [data-screen="workspace"] .compact-status-panel {
+  position: relative;
+  z-index: 4;
+  overflow: visible;
 }
 
 body.mobile-compact [data-screen="usage"] .compact-system-panel {
@@ -2974,13 +2975,14 @@ body.mobile-compact.compact-transcript-active:not(.compact-question-active) .sta
 
 body.mobile-compact .compact-question-arrow,
 body.mobile-compact .transcript-model-toggle,
-body.mobile-compact .transcript-title-agent select,
+body.mobile-compact .transcript-agent-toggle,
 body.mobile-compact .transcript-send {
   min-width: 44px;
   min-height: 44px;
 }
 
-body.mobile-compact .transcript-title-agent select,
+body.mobile-compact .transcript-agent-toggle,
+body.mobile-compact .transcript-model-toggle,
 body.mobile-compact #transcript-model-search,
 body.mobile-compact #transcript-prompt,
 body.mobile-compact #question-fields input {
@@ -2988,14 +2990,45 @@ body.mobile-compact #question-fields input {
 }
 
 body.mobile-compact .status-detail-heading-row { position: relative; }
-body.mobile-compact .transcript-model-picker { position: static; }
-body.mobile-compact .transcript-model-menu { left: 0; width: auto; }
 
 body.mobile-compact .transcript-send {
   width: auto;
   padding-inline: 10px;
   font: inherit;
   font-weight: 600;
+}
+
+body.mobile-compact .transcript-title-controls {
+  gap: 6px;
+}
+
+body.mobile-compact .transcript-agent-picker,
+body.mobile-compact .transcript-model-picker {
+  position: relative;
+  flex: 1 1 50%;
+}
+
+body.mobile-compact .transcript-agent-toggle,
+body.mobile-compact .transcript-model-toggle,
+body.mobile-compact .transcript-agent-option,
+body.mobile-compact .transcript-model-option {
+  min-height: 44px;
+}
+
+body.mobile-compact .transcript-choice-menu {
+  bottom: calc(100% + 6px);
+  width: min(320px, calc(100vw - 28px));
+  max-height: 40dvh;
+}
+
+body.mobile-compact .transcript-agent-menu {
+  left: 0;
+  width: min(320px, calc(100vw - 28px));
+}
+body.mobile-compact .transcript-model-menu {
+  right: 0;
+  left: auto;
+  width: min(320px, calc(100vw - 28px));
 }
 
 body.mobile-compact #transcript-prompt {

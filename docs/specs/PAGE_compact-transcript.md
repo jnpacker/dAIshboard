@@ -19,6 +19,18 @@ compaction without leaving the dashboard.
 
 ## Behavior
 
+- The default compact layout uses two columns: System statistics (Hardware,
+  Today's usage, and llama.cpp when connected) occupy the left third, and
+  Agents & Sessions occupy the right two-thirds. The separate transcript and
+  question workspace is hidden until a session is opened.
+- A session row or horizontal status square opens its pending question or
+  transcript in one tap. The active workspace occupies the left two-thirds,
+  Agents & Sessions occupies the right third, and System is hidden. Opening a
+  completed session marks it viewed from either entry point. Shrink chat closes
+  the transcript and restores the default stats-and-sessions layout.
+- Creating a session from compact view opens the newly created Plan-agent
+  session in the transcript workspace; creating from the full dashboard
+  continues to open OpenCode in a new tab.
 - Opening a session loads the newest transcript page and fetches its current
   agent/model plus eligible choices from OpenCode for that session's project.
   Agents in `subagent` mode and hidden agents are excluded; `primary`, `all`,
@@ -26,17 +38,20 @@ compaction without leaving the dashboard.
   model list; disabled and deprecated models are excluded. Names and IDs are
   not hardcoded. If the current agent is not selectable, the user must choose
   an available primary agent before sending.
-- Agent is a compact, visibly labeled title-bar selector. Model selection is
-  hidden by default behind a compact advanced-override button that opens a
-  searchable model list. Changing Agent applies that agent's configured model
-  when OpenCode provides one; the model override can be restored to the agent
-  default. If applying the configured model fails, sending is blocked until a
-  model is selected successfully. The displayed selection changes only after
-  API confirmation. Model search filters name, provider, and model ID locally.
-  Choices and the active agent/model are refreshed every 15 seconds to surface
-  changes made by another OpenCode client.
-- The title context line shows `Using <agent> · <model>`. While the live session
-  state is `working`, it adds an OpenCode-style spinner and a Working label.
+- The composer line directly above the text box shows the actual current agent
+  and model. The Agent is a custom pop-up listing all eligible project agents
+  returned by OpenCode; the Model control opens a custom searchable override
+  list for enabled chat models. Changing Agent applies its configured model
+  when available. **Use agent default** restores that model after an override.
+  If applying the configured model fails, sending is blocked until a model is
+  selected successfully. Both menus support pointer/touch selection, Up/Down
+  and Home/End navigation, Enter to choose, and Escape to close. The displayed
+  selection changes only after API confirmation. Choices and the active
+  agent/model are refreshed every 15 seconds; after changing the agent, the
+  dashboard immediately refreshes choices so the displayed model stays
+  accurate.
+- The context line shows readiness or `OpenCode is working`. While the live
+  session state is `working`, it adds an OpenCode-style spinner.
   The spinner is decorative to assistive technology, which receives the text
   status, and stops under reduced-motion preferences. A pending question
   suppresses the working spinner.
@@ -45,8 +60,10 @@ compaction without leaving the dashboard.
   icon-only Send button and keyboard instructions. OpenCode receives replies with
   `delivery: "queue"` so a reply waits for an active run rather than steering
   it. The HTTP acknowledgement means queued, not that the assistant has
-  finished responding. A context row above the input keeps `Using…` left and
-  reply/queue status right-aligned.
+  finished responding. The icon-only Send button is beside the text box; its
+  tooltip and accessible description explain the keyboard controls. A context
+  row above the input keeps readiness/working status left and reply/queue
+  status right-aligned.
 - The reply textarea uses the assistant transcript's prose font, 1rem type
   size, 1.65 line height, normal letter spacing, and accent focus/caret
   treatment. Multiline resizing, touch-sized controls, and existing colors
@@ -55,16 +72,18 @@ compaction without leaving the dashboard.
   a clickable marker after the transcript output. It opens the existing inline
   question pane; returning preserves the transcript's scroll position and draft.
 - The shared New session action creates the session with the Plan agent selected
-  from OpenCode's project-scoped agent list. If no eligible Plan agent is
-  configured for the selected project, creation fails with an explanatory
-  error rather than silently using another agent.
+  from OpenCode's project-scoped agent list. In compact view it opens the
+  session in the inline conversation workspace; in full view it opens a new
+  tab. If no eligible Plan agent is configured for the selected project,
+  creation fails with an explanatory error rather than silently using another
+  agent.
 - A successful New session action opens the new session in the compact
-  transcript when compact view is active; from the full dashboard it continues
-  to open the OpenCode Web UI in a new tab. Completion desktop notifications
-  and the latest-actionable-notification shortcut follow the same view-specific
-  handoff. Compact mode selects the session in the transcript and marks it
-  viewed; full mode opens the Web UI, marks it viewed, and advances the compact
-  selection. Pending-question notifications continue to open the answer form.
+  conversation. Completion desktop notifications and the latest-actionable
+  shortcut follow the same view-specific handoff: compact mode opens the
+  in-dashboard transcript, full mode opens OpenCode in a new tab, and pending
+  question notifications continue to open the answer form. Compact handoffs
+  select the session and mark it viewed; full-view completions advance the
+  compact selection.
 - Drafts and retry IDs live in JavaScript memory, keyed by session ID. Drafts
   survive switching sessions while the page remains open, but are not stored
   in browser storage or the dashboard database. Successful sends clear only
@@ -140,9 +159,9 @@ compaction content are not written to SQLite or server logs.
 
 ## Acceptance checks
 
-- [ ] Verify the labeled Agent control uses eligible project-scoped choices,
-  applies the configured model when available, and exposes model search only as
-  an advanced override; changes reflect another OpenCode client.
+- [ ] Verify the active Agent and Model appear above the composer; custom
+  pop-ups use project-scoped OpenCode choices, apply configured agent models,
+  restore agent defaults, and reflect changes made in another client.
 - [ ] Verify newly created sessions start on Plan and fail clearly when Plan is
   unavailable for a project.
 - [ ] Verify completion alerts and new-session launches open the compact
@@ -156,6 +175,9 @@ compaction content are not written to SQLite or server logs.
   send retry reuses its original request ID.
 - [ ] Verify a transcript question marker opens the inline question pane and
   returning preserves the transcript viewport and draft.
+- [ ] Verify row and status-square clicks open the same session/question in one
+  tap, mark completed sessions viewed, and switch between default and active
+  compact layouts; verify compact New session opens the Plan conversation.
 - [ ] Verify compact scrolling and controls on the target short, wide display.
 - [ ] On Android Chrome, dictate a reply while a question arrives. Verify the
   composer retains focus, Return does not send, the action buttons stay above

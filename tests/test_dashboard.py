@@ -3694,8 +3694,8 @@ class TestDashboardServer(unittest.TestCase):
 
     def test_compact_view_toggle_and_session_cards(self):
         """The compact view for short, wide touch displays: a floating toggle,
-        three cards, the shared session list with its New session button, and
-        question-aware cards."""
+        the default stats/session split, the shared session list with its New
+        session button, and question-aware conversation workspace."""
         status, body, _ = self.get("/")
         self.assertEqual(status, 200)
         # The toggle floats at the bottom of the page in both views.
@@ -3705,9 +3705,9 @@ class TestDashboardServer(unittest.TestCase):
         # The main sections are grouped so compact mode can swap them out.
         self.assertIn('id="main-view"', body)
         self.assertIn('id="compact-view"', body)
-        # The compact header left-aligns the status graph next to the
-        # controls; the left card exposes selected-session details and
-        # question navigation.
+        # The compact header left-aligns the status graph; by default System
+        # stats occupy the left and Agents & Sessions the right. The separate
+        # conversation/question workspace appears on demand.
         self.assertIn('id="status-blocks"', body)
         self.assertIn('aria-label="Fifteen recent session statuses:', body)
         header_start = body.index("<header>")
@@ -3716,21 +3716,31 @@ class TestDashboardServer(unittest.TestCase):
         self.assertLess(body.index('id="status-blocks"'), header_end)
         self.assertIn('id="status-detail"', body)
         self.assertIn('id="status-detail-heading"', body)
-        self.assertIn('id="compact-session-detail"', body)
+        self.assertNotIn('id="compact-session-detail"', body)
         self.assertIn('id="compact-question-host"', body)
         self.assertIn('id="compact-question-navigation"', body)
         self.assertIn('id="compact-question-prev"', body)
         self.assertIn('id="compact-question-next"', body)
+        self.assertIn('class="mobile-only mobile-workspace-header"', body)
+        self.assertIn('id="mobile-nav-sessions"', body)
+        self.assertIn('id="mobile-nav-usage"', body)
         self.assertIn('id="compact-agent-count"', body)
         self.assertIn('id="transcript-compact"', body)
         self.assertIn('id="transcript-title-controls"', body)
-        self.assertIn('id="transcript-agent"', body)
+        self.assertIn('id="transcript-agent-toggle"', body)
+        self.assertIn('id="transcript-agent-menu"', body)
+        self.assertIn('id="transcript-agent-options"', body)
+        self.assertNotIn('id="transcript-agent"', body)
         self.assertIn('id="transcript-model-toggle"', body)
         self.assertIn('id="transcript-model-default"', body)
         self.assertIn('id="transcript-model-search"', body)
         self.assertIn('id="transcript-activity-spinner"', body)
         self.assertIn('id="transcript-using-status"', body)
         self.assertIn('id="transcript-prompt"', body)
+        self.assertLess(
+            body.index('id="transcript-title-controls"'),
+            body.index('id="transcript-prompt-form"'),
+        )
         self.assertIn('class="transcript-input-row"', body)
         self.assertIn('id="transcript-send"', body)
         self.assertIn("M12 19V5", body)
@@ -3776,11 +3786,29 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function updatePendingQuestionMap", js)
         self.assertIn("pendingQuestionBySession", js)
         self.assertIn("function handleCompactSessionSelectClick", js)
+        self.assertIn("function openCompactSession(sessionId)", js)
+        self.assertIn("function isMobileCompact()", js)
+        self.assertIn("function applyMobileRoute(route, focus = true)", js)
+        self.assertIn("function openMobileRoute(route)", js)
+        self.assertIn("function renderMobileSessions(list, rows, liveRows)", js)
+        self.assertIn(
+            'if (row && !row.deleted && row.status === "completed") '
+            "markSessionViewed(sessionId)",
+            js,
+        )
+        self.assertIn("if (transcript && transcript.sessionId === sessionId) return", js)
         self.assertIn("function fetchTranscriptChoices(t)", js)
         self.assertIn("function refreshTranscriptChoices(t)", js)
         self.assertIn("function changeTranscriptAgent(agentId)", js)
         self.assertIn("function changeTranscriptModel(model)", js)
         self.assertIn("function renderTranscriptModelOptions(t)", js)
+        self.assertIn("function renderTranscriptAgentOptions(t)", js)
+        self.assertIn("function handleTranscriptAgentPickerKeydown(event)", js)
+        self.assertIn("function handleTranscriptModelPickerKeydown(event)", js)
+        self.assertIn('event.key === "ArrowDown"', js)
+        self.assertIn('event.key === "Enter"', js)
+        self.assertIn("currentAgentId: \"\"", js)
+        self.assertIn("if (t.agentId === agentId) void refreshTranscriptChoices(t)", js)
         self.assertIn("function renderTranscriptActivity(t)", js)
         self.assertIn('row.status === "working"', js)
         self.assertIn("function transcriptQuestionMarkerHtml(t, note)", js)
@@ -3889,29 +3917,34 @@ class TestDashboardServer(unittest.TestCase):
         # The compact sessions heading keeps the panel underline across the
         # row with the button right-aligned, like the full dashboard.
         self.assertIn(".compact-grid .sessions-panel-heading h2", css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);", css)
+        self.assertIn(".compact-grid .compact-status-panel { display: none; }", css)
+        self.assertIn(
+            'body.mobile-compact [data-screen="workspace"] .compact-status-panel',
+            css,
+        )
         # Pending questions turn the status dot into an amber ? and the label
-        # reads Question, in list rows and the compact detail pane alike.
-        self.assertIn(".sessions li.has-question .sdot,", css)
-        self.assertIn(".sessions li.has-question .status,", css)
-        self.assertIn(".compact-session-detail.has-question .sdot", css)
-        # The left detail wraps its text instead of truncating, and
-        # right-hand rows show no launch hint.
-        self.assertIn("#compact-session-detail .line1 {\n  flex-wrap: wrap;", css)
-        self.assertIn("#compact-session-detail .agent,", css)
-        self.assertIn("#compact-session-detail .title,", css)
-        self.assertIn("white-space: normal;\n  overflow: visible;", css)
-        self.assertIn("overflow-wrap: anywhere;", css)
-        self.assertNotIn("#compact-session-detail .line1 {\n  min-width: 0;", css)
-        self.assertNotIn("#compact-session-detail .session-title-line,", css)
+        # reads Question in session rows.
+        self.assertIn(".sessions li.has-question .sdot {", css)
+        self.assertIn(".sessions li.has-question .status {", css)
+        # Compact rows open the inline transcript and omit the external
+        # OpenCode launch hint.
         self.assertIn("#compact-sessions .session-open-hint { display: none; }", css)
         # Session cards with pending questions keep their orange row tint.
         self.assertIn("#compact-sessions li.has-question", css)
         # The lists scroll inside their cards, and the toggle mirrors its state.
         self.assertIn(".compact-sessions-list", css)
         self.assertIn(".compact-detail {", css)
-        self.assertIn("body.compact-question-active .compact-grid", css)
+        self.assertIn(
+            "body.compact-view:not(.mobile-compact).compact-question-active .compact-grid",
+            css,
+        )
         self.assertIn("grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);", css)
-        self.assertIn("body.compact-question-active .compact-system-panel { display: none; }", css)
+        self.assertIn(
+            "body.compact-view:not(.mobile-compact).compact-question-active "
+            ".compact-system-panel",
+            css,
+        )
         self.assertIn(".question-field.question-page-inactive { display: none; }", css)
         self.assertIn('.view-toggle[aria-pressed="true"] .toggle-line-2', css)
         # Verify the dashboard's updated toggle affordance as well as the
@@ -3925,24 +3958,31 @@ class TestDashboardServer(unittest.TestCase):
             '.view-toggle[aria-pressed="true"] .toggle-line-1 { transform: none; }',
             css,
         )
-        # The read-only transcript reuses the two-thirds layout and scrolls
-        # inside the left card.
-        self.assertIn("body.compact-transcript-active .compact-grid", css)
+        # The transcript reuses the two-thirds workspace and scrolls inside
+        # the left pane.
         self.assertIn(
-            "body.compact-transcript-active .compact-system-panel { display: none; }", css
+            "body.compact-view:not(.mobile-compact).compact-transcript-active .compact-grid",
+            css,
+        )
+        self.assertIn(
+            "body.compact-view:not(.mobile-compact).compact-transcript-active "
+            ".compact-system-panel",
+            css,
         )
         self.assertIn(
             "body.compact-transcript-active .compact-detail {\n"
             "  display: flex;\n"
             "  flex-direction: column;\n"
-            "  overflow: hidden;\n"
+            "  overflow: visible;\n"
             "}",
             css,
         )
         self.assertIn("#compact-transcript-host", css)
         self.assertIn(".transcript-composer {", css)
         self.assertIn(".transcript-title-controls {", css)
-        self.assertIn(".transcript-model-menu {", css)
+        self.assertIn(".transcript-choice-menu {", css)
+        self.assertIn(".transcript-agent-option", css)
+        self.assertIn(".transcript-model-option", css)
         self.assertIn(".transcript-context-row {", css)
         self.assertIn(".transcript-input-row {", css)
         self.assertIn(".transcript-spinner {", css)
@@ -3971,9 +4011,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("response usage aggregates available tokens and cost", browser_test_source)
 
     def test_compact_session_selection_and_inline_question_flow(self):
-        """The right list selects; left details open the read-only
-        transcript, and compact questions are paged inline with
-        answer-driven forward navigation."""
+        """Session rows and status squares open chat/questions in one tap,
+        mark completed sessions viewed consistently, and preserve question
+        paging and answer-driven forward navigation."""
         _, js, _ = self.get("/app.js")
         select = js[
             js.index("function handleCompactSessionSelectClick") : js.index(
@@ -3981,20 +4021,40 @@ class TestDashboardServer(unittest.TestCase):
             )
         ]
         self.assertIn("event.preventDefault();", select)
-        self.assertIn("openQuestion(note.session_id, note.form_id, true)", select)
-        self.assertIn("selectLastActioned(sessionId)", select)
-        self.assertIn("followTranscriptSelection(sessionId)", select)
-        self.assertNotIn("markSessionViewed", select)
+        self.assertIn("openCompactSession(sessionId)", select)
+        self.assertIn("openMobileRoute({ screen: \"workspace\"", select)
 
-        detail = js[
-            js.index("function handleCompactDetailClick") : js.index("function openTranscript")
+        compact_open = js[
+            js.index("function openCompactSession") : js.index(
+                "function handleCompactSessionSelectClick"
+            )
         ]
-        # Tapping the detail opens the conversation inline instead of
-        # launching OpenCode, and still ages the session at once.
-        self.assertIn("event.preventDefault();", detail)
-        self.assertIn("markSessionViewed(sessionId)", detail)
-        self.assertIn("openTranscript(sessionId)", detail)
-        self.assertNotIn("advanceLastActioned", detail)
+        self.assertIn("openQuestion(note.session_id, note.form_id, true)", compact_open)
+        self.assertIn("selectLastActioned(sessionId)", compact_open)
+        self.assertIn('row.status === "completed"', compact_open)
+        self.assertIn("markSessionViewed(sessionId)", compact_open)
+        self.assertIn("openTranscript(sessionId)", compact_open)
+
+        status = js[
+            js.index("function handleStatusBlockClick") : js.index(
+                "/* ---------- compact view: session transcript"
+            )
+        ]
+        self.assertIn("openCompactSession(block.dataset.sessionId)", status)
+
+        # Compact creation opens the new Plan-agent session in the inline
+        # workspace; the full dashboard keeps its new-tab behavior.
+        creation = js[
+            js.index("async function createAndOpenSession") : js.index(
+                "function initializeNewSession"
+            )
+        ]
+        self.assertIn(
+            'const sessionTab = compactView ? null : window.open("about:blank", "_blank")',
+            creation,
+        )
+        self.assertIn("openSessionInCurrentView(payload.session_id, payload.open_url)", creation)
+        self.assertIn("sessionTab.location.replace(payload.open_url)", creation)
 
         submit = js[
             js.index("async function submitCurrentQuestion") : js.index(
@@ -4042,9 +4102,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("markSessionViewed(viewed.dataset.viewSessionId);", js)
         self.assertIn("advanceLastActioned(viewed.dataset.viewSessionId);", js)
         self.assertIn("if (!compactView) advanceLastActioned(note.session_id);", js)
-        # Tapping the compact detail (the former block behavior) marks a
-        # completed session viewed without advancing the selection; that
-        # contract is asserted in the compact selection flow test above.
+        # Compact session taps mark viewed without advancing full-view
+        # selection; that behavior is asserted in the shared compact handler.
 
     def test_session_launches_use_compact_chat_or_full_webui(self):
         """App-launched sessions stay in compact chat but retain full-view
@@ -4057,8 +4116,13 @@ class TestDashboardServer(unittest.TestCase):
         ]
         self.assertIn("if (compactView)", compact_open)
         self.assertIn("selectLastActioned(sessionId)", compact_open)
-        self.assertIn("openTranscript(sessionId)", compact_open)
-        self.assertIn("if (activeQuestion) closeQuestion()", compact_open)
+        self.assertIn("openTranscript(sessionId, openUrl || \"\")", compact_open)
+        self.assertIn("if (activeQuestion) closeQuestion(false)", compact_open)
+        self.assertIn("if (isMobileCompact())", compact_open)
+        self.assertIn(
+            "openMobileRoute({ screen: \"workspace\", sessionId, openUrl })",
+            compact_open,
+        )
         self.assertIn('if (openUrl) window.open(openUrl, "_blank", "noopener")', compact_open)
 
         completion = js[

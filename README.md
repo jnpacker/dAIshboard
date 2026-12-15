@@ -63,31 +63,26 @@ A local, dependency-free dashboard that shows, in one page:
   today's numbers may be incomplete until it finishes.
 - **Compact view** — a second layout for short, wide touch displays (the
   little monitor that sits under a main one). A floating button at the
-  bottom-right toggles between the main dashboard and a three-card strip:
-  one horizontal line on the button while the main view shows, two while
-  the compact view shows, and the choice persists across reloads. The
-  compact header hides the dashboard title from sight (it remains for screen
-  readers) and left-aligns a color-coded graph of the fifteen most recent
-  session states (green active, blue fresh completion, grey viewed or aged
-  completion, orange pending question, red failure), keeping the log-off and
-  status controls on the right. The left card shows the selected session's
-  details under a "Selected session" heading; tapping a graph square selects
-  its session, opens pending questions inline, and marks completed sessions
-  viewed. Selecting a row in the right-hand **Agents & Sessions** list shows
-  its details in the left card without launching OpenCode, and right-hand rows
-  carry no launch indicator since tapping them only selects. The left card
-  wraps long titles, agent and model names, and metadata to use its width, and
-  it scrolls when the content is taller than the card; tapping the left detail
-  opens that session's conversation in a transcript pane in the left card
-  (expanding it to two-thirds of the compact layout, with **Agents & Sessions**
-  still on the right and the **System** card hidden) and marks it viewed. The
-  completion pop-up and successful new-session launches open that in-dashboard
-  chat while compact mode is active; the full dashboard keeps its existing
-  OpenCode Web UI handoff, and pending-question pop-ups still open the answer
-  form. The transcript renders in the OpenCode web UI output style — user and
-  assistant prose uses readable proportional typography and is formatted as
-  Markdown (headings, emphasis, links, nested/task lists, quotes, tables, and
-  fenced code), with a compact usage footer when OpenCode provides token/cost
+  bottom-right toggles between the main dashboard and compact view, and the
+  choice persists across reloads. By default, **System** stats (Hardware,
+  Today's usage, and llama.cpp when reachable) use the left third, while
+  **Agents & Sessions** uses the remaining two-thirds. The compact header
+  hides the dashboard title from sight (it remains for screen readers) and
+  left-aligns the color-coded graph of the fifteen most recent session states
+  (green active, blue fresh completion, grey viewed or aged completion, orange
+  pending question, red failure), keeping log-off and status controls on the
+  right. Tapping either a session row or its horizontal status square opens
+  its conversation directly in the left two-thirds, with **Agents & Sessions**
+  on the right third and System hidden; a pending question opens its inline
+  answer controls instead. Both entry points mark completed sessions viewed
+  consistently. **Shrink chat** restores the default stats-and-sessions layout.
+  Completion pop-ups and the latest-actionable shortcut open in-dashboard chat
+  while compact mode is active; full view retains the OpenCode Web UI handoff,
+  and pending-question notifications still open the answer form. The transcript
+  renders in the OpenCode web UI output style — user and assistant prose uses
+  readable proportional typography and is formatted as Markdown
+  (headings, emphasis, links, nested/task lists, quotes, tables, and fenced
+  code), with a compact usage footer when OpenCode provides token/cost
   metadata. Each assistant turn (including calls split across messages) has
   one collapsed **Tool calls** section that expands to individual calls and
   their input/output, and a collapsed Thinking section for reasoning — with
@@ -95,19 +90,21 @@ A local, dependency-free dashboard that shows, in one page:
   newest turn; **Load older…** pages back through earlier history without
   refetching what is already shown. It checks for new messages every four
   seconds, follows the end while the reader is there, and preserves the scroll
-  position when they have scrolled back. A back control plus an **Open in
-  OpenCode ↗** link in the transcript header return to the detail or hand off
-  to the full UI. Tapping another row or status block while a transcript is
-  open reloads the pane with that session's conversation. Transcript pages are
-  fetched through the dashboard's own authenticated proxy, rendered as
-  untrusted input, and never written to the dashboard database. Selecting a
-  pending question instead shows its details and answer controls in the left
-  card, with long question text wrapping the same way. In the transcript title,
-  a compact, labeled Agent selector uses choices from OpenCode for that
-  session's project. Model selection is an advanced override behind a compact
-  icon that opens a searchable list; changing Agent applies its configured model
-  when available. The context line shows the current agent and model, plus an
-  OpenCode-style activity spinner while the session is running. A pending
+  position when they have scrolled back. A **Shrink** control returns to the
+  default layout, while **Open in OpenCode ↗** hands off to the full UI.
+  Tapping another row or status square while a transcript is open switches
+  directly to that session's conversation. Transcript pages are fetched
+  through the dashboard's own authenticated proxy, rendered as untrusted input,
+  and never written to the dashboard database. Selecting a pending question
+  instead shows its details and answer controls in the left workspace, with
+  long question text wrapping the same way. The line directly
+  above the composer shows the current Agent and Model. Tapping the Agent opens
+  a custom pop-up of the eligible agents configured in OpenCode for that
+  project; changing agents applies its configured model when available. Tapping
+  the Model opens a custom searchable override list; **Use agent default**
+  restores the configured model. Both pop-ups support arrow-key navigation,
+  Enter to select, and Escape to dismiss. The context line shows whether the
+  session is working, and the activity spinner follows that state. A pending
   question adds a clickable marker at the end of the transcript to reopen its
   inline answer controls. The multiline composer uses
   the transcript's readable prose typography: Enter sends, Shift+Enter inserts
@@ -117,37 +114,32 @@ A local, dependency-free dashboard that shows, in one page:
   the current page only, and ambiguous delivery can be retried with the same
   request ID. **Compact** invokes OpenCode's native context-compaction action;
   entering `/compact` invokes that action instead of sending it as prompt text.
-  New sessions always start with OpenCode's Plan agent. Stop/cancel and general
-  slash-command support are not included. See the
+  New sessions always start with OpenCode's Plan agent. Creating from compact
+  view opens that new conversation in the inline workspace; the full dashboard
+  continues to open it in a new tab. Stop/cancel and general slash-command
+  support are not included. See the
   [compact transcript interaction spec](docs/specs/PAGE_compact-transcript.md)
-  for the API and behavior contract. The layout and keyboard shortcuts above
-  apply to wide compact displays.
-  Previous/next arrows
-  page through the
-  form's individual questions; choosing a single-choice answer moves forward
-  automatically, and choosing an answer on the final page submits the form.
-  Multi-select and typed answers keep an explicit next/submit action so a
-  partial answer is not sent accidentally. After a form is answered, the
-  next pending question in session-list order appears automatically.
-  While a question is open, the left card expands to two-thirds of the
-  compact layout and the **System** card is hidden; closing or completing the
-  question restores the three-card layout — or the open transcript, which a
-  pending question merely covers, at the same scroll position. The middle
-  **System** card
-  compresses Hardware, Today's usage, and llama.cpp (in that order) into
-  summary lines, and omits llama.cpp entirely while it is unreachable. The
-  right-hand session list scrolls independently inside its card, and its
-  heading carries the same **+ New session** button as the full dashboard,
-  opening the shared project picker without switching views.
-  On phones, the dashboard opens in **Sessions** by default. Tap a session
-  to go straight to chat or its pending question. **View chat** opens the
+  for the API and behavior contract. The wide compact layout and keyboard
+  shortcuts above apply to short, wide displays. Previous/next arrows page
+  through individual question fields. Single-choice answers advance to the
+  next field; choosing an answer on the final page submits the form.
+  Multi-select and typed answers keep explicit next/submit actions so partial
+  answers are not sent accidentally. After a form is answered, the next pending
+  question in session-list order appears automatically. While a question is
+  open, its workspace uses the left two-thirds and **Agents & Sessions** the
+  right third; System is hidden. Closing or completing the question restores
+  the default stats-and-sessions layout or the covered transcript at its
+  previous scroll position. The session list scrolls independently inside its
+  panel, and its heading carries **+ New session**.
+  On phones, the dashboard opens in **Sessions** by default. Tap a session to
+  go straight to chat or its pending question. **View chat** opens the
   conversation for context, and submitting an answer returns to that same
-  conversation. Use **Next pending question** to move to another session.
-  A question that arrives while you're typing or dictating appears as an action
-  above chat without taking focus. You can use Android's keyboard dictation,
-  review the draft, then tap **Send** or **Queue reply**; Return adds a newline.
-  **Usage** is a separate screen, with a summary on Sessions when idle. The
-  phone layout omits the horizontal status graph.
+  conversation. Use **Next pending question** to move to another session. A
+  question that arrives while typing or dictating appears as an action above
+  chat without taking focus. Use Android's keyboard dictation, review the
+  draft, then tap **Send** or **Queue reply**; Return adds a newline. **Usage**
+  is a separate screen, with a summary on Sessions when idle. The phone layout
+  omits the horizontal status graph.
 
 The **Today's usage**, **Hardware**, and **llama.cpp** cards are collapsible:
 click anywhere on a card to switch between the full view and a single-line
@@ -171,11 +163,12 @@ until it restarts. See [Sign-in & security](#sign-in--security).
 
 Notifications do not expose session commands; the whole pending-question card is
 clickable and opens the answer form. **Session failed** and **Session completed**
-notifications link to that session in the OpenCode web UI without submitting a
-retry. Clicking one — in the panel or on its desktop pop-up — opens the session
-in a new tab, keeps the dashboard tab focused where the browser allows, and
-marks the session viewed: its card ages from blue to grey immediately and its
-notification rows dim to the aged color at the same time, in both panels. The
+notifications in the full dashboard link to OpenCode without submitting a
+retry. Desktop completion pop-ups and **n** use the current view: they open the
+OpenCode web UI in a new tab in full view, or the in-dashboard transcript in
+compact view. Opening one marks the session viewed: its card ages from blue to
+grey immediately and its notification rows dim to the aged color at the same
+time, in both panels. The
 viewed state is kept by the server, so it survives reloads and restarts and
 applies to every browser that opens the dashboard; pending questions keep
 their attention color. Unviewed completed sessions also age from blue to grey
@@ -183,11 +176,12 @@ after ten minutes. Once a question is answered, cancelled, or closed, its
 notification mutes the same way: the `?` icon, the text, and the status label
 drop to the aged color so the panel no longer looks like something is waiting.
 Press **n** to open the newest notification that still needs attention: a
-pending question opens its inline answer pane in compact view or its answer
-dialog in the full dashboard, and an unattended **Session
-completed** notification opens that conversation in the OpenCode web UI in a
-new tab, marking the session viewed and muting the notification exactly like
-clicking its row. Newer notifications outrank older ones regardless of kind.
+  pending question opens its inline answer pane in compact view or its answer
+  dialog in the full dashboard, and an unattended **Session completed**
+  notification opens the conversation in the current view (inline transcript
+  in compact, OpenCode in a new tab in full), marking the session viewed and
+  muting the notification exactly like clicking its row. Newer notifications
+  outrank older ones regardless of kind.
 Failed sessions, warnings, settled questions, and completions you already
 opened are skipped, so repeated presses walk through the remaining actionable
 items. When nothing is actionable — or the backend is offline or still
@@ -233,7 +227,7 @@ theme’s accent colors.
 Click anywhere on a pending question card in the full dashboard (or its desktop
 notification) to open the matching OpenCode form. The dialog grows to show
 every question and only scrolls once the form fills the screen. In compact
-view, the form appears in the left card, which expands while the System card is
+view, the form appears in the left workspace, which expands while System is
 hidden; previous/next arrows page through individual fields. Forms with more
 than one visible question number each question; single-question forms keep the
 compact layout. Answers render as full cards that show the entire choice
@@ -254,15 +248,14 @@ question is shown as answered only after OpenCode confirms the reply.
 Replies or cancellations made in another OpenCode client are reflected when
 their events arrive. If a question is no longer pending or OpenCode rejects
 a reply, the form displays an error and remains unanswered.
-Each session card — in the sessions panel, live or paged back through
-history — links
-directly to that conversation in the OpenCode web UI, using the configured
-OpenCode server URL: click anywhere on the card, or focus it and press Enter,
-to open the session in a new tab.
+In the full dashboard, each live or historical session card opens its
+conversation in the OpenCode web UI in a new tab. In compact view, tapping a
+session card opens its transcript inline instead.
 
 Use **New session** in the Agents & Sessions panel — present in both the
-full and compact views — to create an empty OpenCode
-session and open it in a new tab. The project picker combines OpenCode's
+full and compact views — to create an empty OpenCode session with the Plan
+agent. In full view it opens in a new tab; in compact view it opens directly
+in the compact conversation workspace. The project picker combines OpenCode's
 existing project list with direct child folders of `DASH_PROJECT_ROOT`
 (`~/workspace_git` by default), removes duplicate locations, and only allows
 the server-verified choices to be submitted: type into the picker to filter

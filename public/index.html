@@ -214,7 +214,8 @@
 
     <section id="compact-view" aria-label="Compact dashboard view">
       <div class="compact-grid">
-        <section class="panel compact-panel compact-status-panel" aria-label="Session status and details">
+        <section class="panel compact-panel compact-status-panel"
+                 aria-label="Conversation or question workspace">
           <div class="mobile-only mobile-workspace-header">
             <button class="mobile-control" id="mobile-workspace-back" type="button">‹ Sessions</button>
             <div class="mobile-session-identity">
@@ -224,38 +225,7 @@
             <button class="mobile-control" id="mobile-view-chat" type="button" hidden>View chat</button>
           </div>
           <div class="status-detail-heading-row">
-            <h3 class="status-detail-heading" id="status-detail-heading">Selected session</h3>
-            <div class="transcript-title-controls" id="transcript-title-controls" hidden>
-              <label class="transcript-title-agent" for="transcript-agent">
-                <span class="transcript-title-agent-label">Agent</span>
-                <select id="transcript-agent" disabled aria-label="Session agent">
-                  <option value="">Loading…</option>
-                </select>
-              </label>
-              <div class="transcript-model-picker" id="transcript-model-picker">
-                <button class="transcript-model-toggle" id="transcript-model-toggle" type="button"
-                        aria-label="Model override options" title="Model override"
-                        aria-pressed="false" aria-haspopup="listbox" aria-expanded="false"
-                        aria-controls="transcript-model-options" disabled>
-                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                    <path d="M4 7h9m4 0h3M4 17h3m4 0h9M13 4v6M7 14v6" />
-                    <circle cx="15" cy="7" r="2" />
-                    <circle cx="9" cy="17" r="2" />
-                  </svg>
-                </button>
-                <div class="transcript-model-menu" id="transcript-model-menu" hidden>
-                  <div class="transcript-model-menu-heading">
-                    <strong>Model override</strong>
-                    <button id="transcript-model-default" type="button" hidden>Use agent default</button>
-                  </div>
-                  <p id="transcript-model-menu-status" role="status" aria-live="polite"></p>
-                  <label class="sr-only" for="transcript-model-search">Search models</label>
-                  <input id="transcript-model-search" type="search" autocomplete="off"
-                         placeholder="Search models…" aria-controls="transcript-model-options">
-                  <ul id="transcript-model-options" role="listbox" aria-label="Available models"></ul>
-                </div>
-              </div>
-            </div>
+            <h3 class="status-detail-heading" id="status-detail-heading">Conversation</h3>
             <div class="compact-transcript-navigation" id="compact-transcript-navigation" hidden>
               <a class="compact-question-arrow transcript-open-link" id="transcript-open" href="#"
                  target="_blank" rel="noopener noreferrer" aria-label="Open this session in OpenCode"
@@ -263,8 +233,10 @@
               <button class="compact-question-arrow transcript-compact-button" id="transcript-compact"
                       type="button" aria-label="Compact session context"
                       title="Compact session context">Compact</button>
-              <button class="compact-question-arrow" id="transcript-back" type="button"
-                      aria-label="Back to session detail" title="Back to session detail">‹</button>
+              <button class="compact-question-arrow transcript-shrink-button"
+                      id="transcript-back" type="button"
+                      aria-label="Shrink chat and return to overview"
+                      title="Shrink chat and return to overview">Shrink</button>
             </div>
             <div class="compact-question-navigation" id="compact-question-navigation" hidden>
               <button class="compact-question-arrow" id="compact-question-prev" type="button"
@@ -279,7 +251,6 @@
             <button class="mobile-control" id="mobile-next-question" type="button" hidden>Next pending question ›</button>
           </div>
           <div class="compact-detail" id="status-detail">
-            <div id="compact-session-detail"></div>
             <div id="compact-transcript-host" hidden>
               <div class="transcript-body" id="transcript-body"></div>
               <div class="transcript-composer">
@@ -295,6 +266,49 @@
                    role="status" aria-live="polite" hidden></p>
                 <p class="transcript-compact-status" id="transcript-compact-status"
                    role="status" aria-live="polite"></p>
+                <div class="transcript-title-controls" id="transcript-title-controls" hidden>
+                  <div class="transcript-agent-picker" id="transcript-agent-picker">
+                    <button class="transcript-agent-toggle" id="transcript-agent-toggle"
+                            type="button" aria-label="Choose session agent"
+                            aria-haspopup="listbox" aria-expanded="false"
+                            aria-controls="transcript-agent-options" disabled>
+                      <span class="transcript-choice-kind">Agent</span>
+                      <span id="transcript-agent-label">Loading…</span>
+                      <span aria-hidden="true">⌄</span>
+                    </button>
+                    <div class="transcript-choice-menu transcript-agent-menu"
+                         id="transcript-agent-menu" hidden>
+                      <ul id="transcript-agent-options" role="listbox"
+                          aria-label="Available agents"></ul>
+                    </div>
+                  </div>
+                  <div class="transcript-model-picker" id="transcript-model-picker">
+                    <button class="transcript-model-toggle" id="transcript-model-toggle"
+                            type="button" aria-label="Choose session model"
+                            aria-pressed="false"
+                            aria-haspopup="listbox" aria-expanded="false"
+                            aria-controls="transcript-model-options" disabled>
+                      <span class="transcript-choice-kind">Model</span>
+                      <span id="transcript-model-label">Loading…</span>
+                      <span aria-hidden="true">⌄</span>
+                    </button>
+                    <div class="transcript-choice-menu transcript-model-menu"
+                         id="transcript-model-menu" hidden>
+                      <div class="transcript-model-menu-heading">
+                        <strong>Model override</strong>
+                        <button id="transcript-model-default" type="button" hidden>
+                          Use agent default
+                        </button>
+                      </div>
+                      <p id="transcript-model-menu-status" role="status" aria-live="polite"></p>
+                      <label class="sr-only" for="transcript-model-search">Search models</label>
+                      <input id="transcript-model-search" type="search" autocomplete="off"
+                             placeholder="Search models…" aria-controls="transcript-model-options">
+                      <ul id="transcript-model-options" role="listbox"
+                          aria-label="Available models"></ul>
+                    </div>
+                  </div>
+                </div>
                 <form id="transcript-prompt-form">
                   <label class="sr-only" for="transcript-prompt">Reply to this session</label>
                   <span class="sr-only" id="transcript-keyboard-help">
