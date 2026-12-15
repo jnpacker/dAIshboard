@@ -45,8 +45,25 @@
       const script = document.createElement("script");
       script.textContent =
         source.slice(0, bootstrapAt) +
-        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml, transcriptUserHtml, clearCompletedTranscriptCompactionNotice };";
+        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml, transcriptUserHtml, clearCompletedTranscriptCompactionNotice, transcriptChoiceMenuPosition };";
       document.head.append(script);
+
+      const clippedModelPosition = window.transcriptRendererTest.transcriptChoiceMenuPosition({
+        anchor: { left: 8, right: 48, top: 600 },
+        menuWidth: 320,
+        menuHeight: 260,
+        viewportWidth: 456,
+        align: "right",
+      });
+      check(
+        "model menu is clamped to the viewport",
+        clippedModelPosition.left >= 24 &&
+          clippedModelPosition.left + 320 <= 456 - 24,
+      );
+      check(
+        "choice menu remains above its toggle",
+        clippedModelPosition.top + 260 + 5 <= 600,
+      );
 
       const completedCompaction = {
         compactStatus: "Context compacted in OpenCode.",

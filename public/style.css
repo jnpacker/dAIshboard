@@ -2180,6 +2180,7 @@ body.compact-transcript-active .compact-detail {
 }
 
 .transcript-choice-menu {
+  --transcript-choice-menu-default-max-height: 42vh;
   position: absolute;
   top: auto;
   bottom: calc(100% + 5px);
@@ -2187,12 +2188,22 @@ body.compact-transcript-active .compact-detail {
   display: grid;
   gap: 6px;
   width: min(320px, 75vw);
-  max-height: 42vh;
+  max-height: var(
+    --transcript-choice-menu-max-height,
+    var(--transcript-choice-menu-default-max-height)
+  );
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--panel);
   box-shadow: 0 8px 24px var(--dialog-shadow);
+}
+
+.transcript-choice-menu.transcript-choice-menu-viewport {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  overflow-y: auto;
 }
 
 .transcript-agent-menu { left: 0; }
@@ -2251,7 +2262,15 @@ body.compact-transcript-active .compact-detail {
 
 #transcript-model-options {
   min-height: 0;
-  max-height: calc(42vh - 104px);
+  max-height: max(
+    0px,
+    calc(
+      var(
+        --transcript-choice-menu-max-height,
+        var(--transcript-choice-menu-default-max-height)
+      ) - 104px
+    )
+  );
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -2260,7 +2279,15 @@ body.compact-transcript-active .compact-detail {
 
 #transcript-agent-options {
   min-height: 0;
-  max-height: 42vh;
+  max-height: max(
+    0px,
+    calc(
+      var(
+        --transcript-choice-menu-max-height,
+        var(--transcript-choice-menu-default-max-height)
+      ) - 16px
+    )
+  );
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -3194,7 +3221,7 @@ body.mobile-compact .transcript-choice-menu {
   top: auto;
   bottom: calc(100% + 5px);
   width: min(320px, calc(100vw - 28px));
-  max-height: 40dvh;
+  --transcript-choice-menu-default-max-height: 40dvh;
 }
 
 body.mobile-compact .transcript-agent-menu {
