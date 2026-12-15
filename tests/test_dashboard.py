@@ -3385,6 +3385,15 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function transcriptToolGroupHtml(parts)", js)
         self.assertIn("function transcriptMessagesHtml(messages)", js)
         self.assertIn("function transcriptAssistantRunHtml(turn)", js)
+        # Both user and assistant prose should be readable Markdown, with
+        # common block constructs supported by the local transcript renderer.
+        self.assertIn('`<div class="tmsg-content">${renderMarkdown(text)}</div>`', js)
+        self.assertIn("function renderMarkdownBlocks(lines)", js)
+        self.assertIn("function renderMarkdownList(lines, start)", js)
+        self.assertIn("function isMarkdownTable(lines, index)", js)
+        self.assertIn('html = esc(text).replace(/\\n/g, " ")', js)
+        self.assertIn('.replace(/~~(?=\\S)([\\s\\S]*?\\S)~~/g, "<del>$1</del>")', js)
+        self.assertIn("function safeMarkdownHref(href)", js)
         self.assertIn('messages[index].type !== "user"', js)
         self.assertIn('return [{ type: "transcript-system", message }]', js)
         self.assertIn('const toolParts = parts.filter((part) => part && part.type === "tool")', js)
@@ -3501,6 +3510,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".ttool-group > summary", css)
         self.assertIn(".ttool-group-body", css)
         self.assertIn(".tcode", css)
+        self.assertIn(".tmd-table-wrap", css)
+        self.assertIn(".tmd-task input", css)
 
     def test_compact_session_selection_and_inline_question_flow(self):
         """The right list selects; left details open the read-only

@@ -1030,7 +1030,7 @@ function transcriptUserHtml(msg) {
   return (
     `<div class="tmsg tmsg-user">` +
     `<div class="tmsg-head"><span class="tmsg-role">You</span>${transcriptTimeHtml(msg)}</div>` +
-    `<div class="tmsg-content tmsg-plain">${esc(text)}</div>` +
+    `<div class="tmsg-content">${renderMarkdown(text)}</div>` +
     `</div>`
   );
 }
@@ -1148,77 +1148,280 @@ function toolOutputText(content) {
     : text;
 }
 
-/* ---------- minimal markdown for read-only rendering ---------- */
+/* ---------- dependency-free markdown for read-only transcripts ---------- */
 
-/* Renders assistant text in the OpenCode web UI spirit: fenced code blocks,
- * headings, lists, quotes, rules, and inline code/bold/italic/links. The
- * input is escaped before any markup is generated, so message content can
- * never introduce raw HTML; link hrefs are restricted to http(s) and
- * dashboard-relative paths. */
+/* User and assistant content is untrusted. Parse a useful CommonMark/GFM
+ * subset into a small set of semantic elements; escape text before inserting
+ * generated markup, and only make http(s) or dashboard-local links clickable.
+ * Keeping this local avoids a runtime CDN or package dependency. */
 
 function renderMarkdown(raw) {
-  const text = String(raw || "").replace(/\u0000/g, "");
-  if (!text) return "";
+  const text = String(raw || "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n");
+  return text ? renderMarkdownBlocks(text.split("\n")) : "";
+}
+
+function markdownListMarker(line) {
+  const match = line.match(/^(\s{0,})((?:[-+*])|(?:\d+[.)]))\s+(.*)$/);
+  if (!match) return null;
+  return {
+    indent: match[1].length,
+    marker: match[2],
+    ordered: /^\d/.test(match[2]),
+    content: match[3],
+  };
+}
+
+function markdownTableCells(line) {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return null;
+  return trimmed.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
+function isMarkdownTable(lines, index) {
+  if (index + 1 >= lines.length) return false;
+  const header = markdownTableCells(lines[index]);
+  const separator = markdownTableCells(lines[index + 1]);
+  return Boolean(
+    header && separator && header.length === separator.length &&
+    separator.every((cell) => /^:?-{3,}:?$/.test(cell))
+  );
+}
+
+function isMarkdownBlockStart(lines, index) {
+  const line = lines[index] || "";
+  return (
+    /^ {0,3}(?:`{3,}|~{3,})/.test(line) ||
+    /^ {0,3}#{1,6}\s+/.test(line) ||
+    /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line) ||
+    /^ {0,3}>/.test(line) ||
+    Boolean(markdownListMarker(line)) ||
+    isMarkdownTable(lines, index)
+  );
+}
+
+function renderMarkdownBlocks(lines) {
   const blocks = [];
-  const withoutCode = esc(text).replace(/```[^\n]*\n?([\s\S]*?)(?:```|$)/g, (match, code) => {
-    blocks.push(`<pre class="tcode"><code>${code.replace(/\n$/, "")}</code></pre>`);
-    return `\u0000B${blocks.length - 1}\u0000`;
-  });
-  return withoutCode
-    .split(/\n{2,}/)
-    .map(renderMarkdownParagraph)
-    .join("")
-    .replace(/\u0000B(\d+)\u0000/g, (match, index) => blocks[Number(index)] || "");
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+
+    const fence = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      const marker = fence[1];
+      const languageMatch = fence[2].trim().match(/^([^\s{]+)/);
+      const code = [];
+      index += 1;
+      while (index < lines.length && !new RegExp(`^ {0,3}${marker[0]}{${marker.length},}\\s*$`).test(lines[index])) {
+        code.push(lines[index]);
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      const languageClass = languageMatch ? ` class="language-${esc(languageMatch[1])}"` : "";
+      blocks.push(`<pre class="tcode"><code${languageClass}>${esc(code.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    const heading = line.match(/^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (heading) {
+      const level = heading[1].length;
+      blocks.push(`<h${level} class="tmd-h">${renderMarkdownInline(heading[2])}</h${level}>`);
+      index += 1;
+      continue;
+    }
+    if (index + 1 < lines.length && /^ {0,3}(?:=+|-+)\s*$/.test(lines[index + 1])) {
+      const level = lines[index + 1].trim()[0] === "=" ? 1 : 2;
+      blocks.push(`<h${level} class="tmd-h">${renderMarkdownInline(line.trim())}</h${level}>`);
+      index += 2;
+      continue;
+    }
+    if (/^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      blocks.push('<hr class="tmd-hr">');
+      index += 1;
+      continue;
+    }
+    if (isMarkdownTable(lines, index)) {
+      const header = markdownTableCells(lines[index]);
+      const separator = markdownTableCells(lines[index + 1]);
+      const alignments = separator.map((cell) => (
+        cell.startsWith(":") && cell.endsWith(":")
+          ? "center"
+          : cell.endsWith(":")
+            ? "right"
+            : cell.startsWith(":")
+              ? "left"
+              : ""
+      ));
+      const cellsHtml = (cells, tag) => cells.map((cell, cellIndex) => {
+        const alignment = alignments[cellIndex];
+        const style = alignment ? ` style="text-align:${alignment}"` : "";
+        return `<${tag}${style}>${renderMarkdownInline(cell)}</${tag}>`;
+      }).join("");
+      const rows = [];
+      index += 2;
+      while (index < lines.length && lines[index].trim() && lines[index].includes("|")) {
+        const cells = markdownTableCells(lines[index]);
+        rows.push(`<tr>${cells.map((cell, cellIndex) => {
+          const alignment = alignments[cellIndex] || "";
+          const style = alignment ? ` style="text-align:${alignment}"` : "";
+          return `<td${style}>${renderMarkdownInline(cell || "")}</td>`;
+        }).join("")}</tr>`);
+        index += 1;
+      }
+      blocks.push(
+        `<div class="tmd-table-wrap"><table class="tmd-table"><thead><tr>` +
+        `${cellsHtml(header, "th")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`
+      );
+      continue;
+    }
+    if (/^ {0,3}>/.test(line)) {
+      const quote = [];
+      while (index < lines.length) {
+        const quoteLine = lines[index].match(/^ {0,3}> ?(.*)$/);
+        if (quoteLine) {
+          quote.push(quoteLine[1]);
+          index += 1;
+        } else if (!lines[index].trim() && index + 1 < lines.length && /^ {0,3}>/.test(lines[index + 1])) {
+          quote.push("");
+          index += 1;
+        } else {
+          break;
+        }
+      }
+      blocks.push(`<blockquote class="tmd-quote">${renderMarkdownBlocks(quote)}</blockquote>`);
+      continue;
+    }
+    if (markdownListMarker(line)) {
+      const list = renderMarkdownList(lines, index);
+      blocks.push(list.html);
+      index = list.next;
+      continue;
+    }
+
+    const paragraph = [line];
+    index += 1;
+    while (index < lines.length && lines[index].trim()) {
+      if (/^ {0,3}(?:=+|-+)\s*$/.test(lines[index])) break;
+      if (isMarkdownBlockStart(lines, index)) break;
+      paragraph.push(lines[index]);
+      index += 1;
+    }
+    if (index < lines.length && /^ {0,3}(?:=+|-+)\s*$/.test(lines[index])) {
+      const level = lines[index].trim()[0] === "=" ? 1 : 2;
+      blocks.push(`<h${level} class="tmd-h">${renderMarkdownInline(paragraph.join(" "))}</h${level}>`);
+      index += 1;
+    } else {
+      blocks.push(`<p>${renderMarkdownInline(paragraph.join("\n"))}</p>`);
+    }
+  }
+  return blocks.join("");
 }
 
-function renderMarkdownParagraph(block) {
-  const placeholder = block.match(/^\u0000B(\d+)\u0000$/);
-  if (placeholder) return `\u0000B${placeholder[1]}\u0000`;
-  const lines = block.split("\n");
-  const firstText = lines.find((line) => line.trim()) || "";
-  const heading = firstText.match(/^(#{1,6})\s+(.*)$/);
-  if (lines.length === 1 && heading) {
-    const level = Math.min(heading[1].length + 2, 6);
-    return `<h${level} class="tmd-h">${renderMarkdownInline(heading[2])}</h${level}>`;
+function renderMarkdownList(lines, start) {
+  const first = markdownListMarker(lines[start]);
+  const baseIndent = first.indent;
+  const ordered = first.ordered;
+  const tag = ordered ? "ol" : "ul";
+  const startNumber = ordered ? Number(first.marker.match(/\d+/)[0]) : 1;
+  const startAttribute = ordered && startNumber !== 1 ? ` start="${startNumber}"` : "";
+  const items = [];
+  let index = start;
+
+  while (index < lines.length) {
+    const marker = markdownListMarker(lines[index]);
+    if (!marker || marker.indent !== baseIndent || marker.ordered !== ordered) break;
+    const contentIndent = marker.indent + marker.marker.length + 1;
+    const itemLines = [marker.content];
+    index += 1;
+    while (index < lines.length) {
+      const nextMarker = markdownListMarker(lines[index]);
+      if (nextMarker && nextMarker.indent === baseIndent) break;
+      if (!lines[index].trim()) {
+        const followingMarker = index + 1 < lines.length ? markdownListMarker(lines[index + 1]) : null;
+        if (
+          followingMarker &&
+          followingMarker.indent === baseIndent &&
+          followingMarker.ordered === ordered
+        ) {
+          index += 1;
+          break;
+        }
+        if (followingMarker && followingMarker.indent === baseIndent) break;
+        if (index + 1 >= lines.length || lines[index + 1].trimStart().length <= baseIndent) break;
+        itemLines.push("");
+        index += 1;
+        continue;
+      }
+      const leadingSpaces = lines[index].length - lines[index].trimStart().length;
+      if (leadingSpaces <= baseIndent) break;
+      itemLines.push(lines[index].slice(Math.min(contentIndent, leadingSpaces)));
+      index += 1;
+    }
+
+    const task = itemLines[0].match(/^\[([ xX])\]\s+(.*)$/);
+    if (task) itemLines[0] = task[2];
+    let itemHtml = renderMarkdownBlocks(itemLines);
+    let itemClass = "";
+    if (task) {
+      const checkbox = task[1].toLowerCase() === "x"
+        ? '<input type="checkbox" disabled checked aria-label="Completed">'
+        : '<input type="checkbox" disabled aria-label="Not completed">';
+      itemHtml = itemHtml.replace(/^<p>/, `<p>${checkbox} `);
+      itemClass = ' class="tmd-task"';
+    }
+    items.push(`<li${itemClass}>${itemHtml}</li>`);
   }
-  if (lines.length === 1 && /^\s*([-*_])\s*(\1\s*){2,}$/.test(firstText)) {
-    return '<hr class="tmd-hr">';
-  }
-  const isListLine = (line) => /^\s*(?:[-*+]|\d+[.)])\s+/.test(line) || !line.trim();
-  if (firstText && lines.every(isListLine)) {
-    const ordered = /^\s*\d+[.)]\s/.test(firstText);
-    const items = lines
-      .filter((line) => line.trim())
-      .map((line) => `<li>${renderMarkdownInline(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""))}</li>`)
-      .join("");
-    return ordered
-      ? `<ol class="tmd-list">${items}</ol>`
-      : `<ul class="tmd-list">${items}</ul>`;
-  }
-  if (firstText && lines.every((line) => !line.trim() || /^\s*&gt;/.test(line))) {
-    const quoted = lines
-      .filter((line) => line.trim())
-      .map((line) => renderMarkdownInline(line.replace(/^\s*&gt;\s?/, "")))
-      .join("<br>");
-    return `<blockquote class="tmd-quote">${quoted}</blockquote>`;
-  }
-  return `<p>${lines.map(renderMarkdownInline).join("<br>")}</p>`;
+
+  return { html: `<${tag}${startAttribute} class="tmd-list">${items.join("")}</${tag}>`, next: index };
 }
 
-function renderMarkdownInline(s) {
+function safeMarkdownHref(href) {
+  if (/^https?:\/\/[^\s<>]+$/i.test(href)) return href;
+  if (/^(?:\/(?!\/)|\.{1,2}\/|#)[^\s<>]*$/.test(href) && !href.includes("\\")) return href;
+  return "";
+}
+
+function renderMarkdownInline(raw) {
   const spans = [];
-  const withoutCode = s.replace(/`([^`\n]+)`/g, (match, code) => {
-    spans.push(`<code class="tinline">${code}</code>`);
+  const hold = (html) => {
+    spans.push(html);
     return `\u0000I${spans.length - 1}\u0000`;
+  };
+  let text = String(raw || "");
+
+  text = text.replace(/(`+)([\s\S]*?)\1/g, (match, ticks, code) => {
+    let contents = code.replace(/\n/g, " ");
+    if (contents.length > 1 && contents[0] === " " && contents[contents.length - 1] === " ") {
+      contents = contents.slice(1, -1);
+    }
+    return hold(`<code class="tinline">${esc(contents)}</code>`);
   });
-  return withoutCode
-    .replace(
-      /\[([^\]]*)\]\((https?:\/\/[^\s)]+|\/[^\s)]*)\)/g,
-      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
-    )
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*/g, "$1<em>$2</em>")
+  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+["']([^"']*)["'])?\)/g, (match, label, rawHref, title) => {
+    const href = safeMarkdownHref(rawHref);
+    if (!href) return match;
+    const titleAttr = title == null ? "" : ` title="${esc(title)}"`;
+    return hold(
+      `<a href="${esc(href)}"${titleAttr} target="_blank" rel="noopener noreferrer">` +
+      `${renderMarkdownInline(label)}</a>`
+    );
+  });
+  text = text.replace(/(^|[\s(])(https?:\/\/[^\s<>()]+[^\s<>().,!?:;])/gi, (match, prefix, url) => (
+    hold(`${esc(prefix)}<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`)
+  ));
+  text = text.replace(/\\\n| {2,}\n/g, () => hold("<br>"));
+
+  let html = esc(text).replace(/\n/g, " ");
+  html = html
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "<strong>$1</strong>")
+    .replace(/__(?=\S)([\s\S]*?\S)__/g, "<strong>$1</strong>")
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>")
+    .replace(/(^|[^\w*])\*([^\s*](?:[^*]*?[^\s*])?)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/(^|[^\w_])_([^\s_](?:[^_]*?[^\s_])?)_(?!\w)/g, "$1<em>$2</em>")
     .replace(/\u0000I(\d+)\u0000/g, (match, index) => spans[Number(index)] || "");
+  return html;
 }
 
 /* One session card, shared by the merged panel. Stored history rows carry

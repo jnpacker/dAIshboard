@@ -2151,8 +2151,6 @@ body.compact-transcript-active .compact-detail {
   background: var(--hover);
 }
 
-.tmsg-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
-
 .tmsg-assistant .tmsg-content {
   padding-left: 10px;
   border-left: 2px solid var(--border);
@@ -2169,12 +2167,22 @@ body.compact-transcript-active .compact-detail {
   font-style: italic;
 }
 
-/* Markdown output inside assistant turns. */
+/* Markdown output in user, assistant, and reasoning transcript content. */
 .tmsg-content p { margin: 0 0 8px; }
 .tmsg-content > :last-child { margin-bottom: 0; }
-.tmsg-content .tmd-h { margin: 8px 0 4px; font-size: 1rem; }
-.tmd-list { margin: 0 0 8px; padding-left: 20px; }
+.tmsg-content .tmd-h { margin: 12px 0 5px; font-weight: 650; line-height: 1.3; }
+.tmsg-content h1.tmd-h { font-size: 1.35rem; }
+.tmsg-content h2.tmd-h { font-size: 1.2rem; }
+.tmsg-content h3.tmd-h { font-size: 1.08rem; }
+.tmsg-content h4.tmd-h,
+.tmsg-content h5.tmd-h,
+.tmsg-content h6.tmd-h { font-size: 1rem; }
+.tmd-list { margin: 0 0 8px; padding-left: 24px; }
 .tmd-list li { margin: 0 0 2px; }
+.tmd-list .tmd-list { margin: 4px 0 2px; }
+.tmd-list p { margin: 0 0 4px; }
+.tmd-task { list-style: none; }
+.tmd-task input { margin: 0 6px 0 -18px; accent-color: var(--accent); }
 
 .tmd-quote {
   margin: 0 0 8px;
@@ -2183,7 +2191,22 @@ body.compact-transcript-active .compact-detail {
   color: var(--text-soft);
 }
 
+.tmd-quote p { margin: 0 0 5px; }
+.tmd-quote > :last-child { margin-bottom: 0; }
+
 .tmd-hr { border: none; border-top: 1px solid var(--border-soft); margin: 8px 0; }
+
+.tmd-table-wrap { max-width: 100%; margin: 0 0 8px; overflow-x: auto; }
+.tmd-table { width: 100%; border-collapse: collapse; }
+.tmd-table th,
+.tmd-table td {
+  padding: 5px 8px;
+  border: 1px solid var(--border-soft);
+  text-align: left;
+  vertical-align: top;
+}
+.tmd-table th { background: var(--hover); font-weight: 600; }
+.tmd-table tr:nth-child(even) td { background: var(--bg); }
 
 .tcode {
   margin: 0 0 8px;
@@ -2195,6 +2218,9 @@ body.compact-transcript-active .compact-detail {
 }
 
 .tcode code { white-space: pre; }
+
+.tmsg-content a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.tmsg-content del { color: var(--dim); }
 
 .tinline {
   padding: 0 4px;
