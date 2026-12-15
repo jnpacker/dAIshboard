@@ -45,8 +45,29 @@
       const script = document.createElement("script");
       script.textContent =
         source.slice(0, bootstrapAt) +
-        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml, transcriptUserHtml };";
+        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml, transcriptUserHtml, clearCompletedTranscriptCompactionNotice };";
       document.head.append(script);
+
+      const completedCompaction = {
+        compactStatus: "Context compacted in OpenCode.",
+      };
+      check(
+        "accepted reply clears the completed-compaction notice",
+        window.transcriptRendererTest.clearCompletedTranscriptCompactionNotice(completedCompaction) &&
+          completedCompaction.compactStatus === "",
+      );
+      const queuedCompaction = { compactStatus: "Compaction queued in OpenCode." };
+      check(
+        "queued-compaction notice is preserved",
+        !window.transcriptRendererTest.clearCompletedTranscriptCompactionNotice(queuedCompaction) &&
+          queuedCompaction.compactStatus === "Compaction queued in OpenCode.",
+      );
+      const compactionError = { compactStatus: "OpenCode could not compact this session." };
+      check(
+        "compaction error notice is preserved",
+        !window.transcriptRendererTest.clearCompletedTranscriptCompactionNotice(compactionError) &&
+          compactionError.compactStatus === "OpenCode could not compact this session.",
+      );
 
       const first = {
         type: "assistant",

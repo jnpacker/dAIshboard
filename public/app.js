@@ -1661,6 +1661,12 @@ function handleChoiceListKeydown(event, buttons, onChoose) {
   return true;
 }
 
+function clearCompletedTranscriptCompactionNotice(t) {
+  if (t.compactStatus !== "Context compacted in OpenCode.") return false;
+  t.compactStatus = "";
+  return true;
+}
+
 async function sendTranscriptPrompt() {
   const t = transcript;
   const textarea = $("transcript-prompt");
@@ -1733,6 +1739,7 @@ async function sendTranscriptPrompt() {
     const current = transcript;
     if (current && current.sessionId === t.sessionId) {
       if (accepted) {
+        clearCompletedTranscriptCompactionNotice(current);
         if (textarea.value === attempt.text) textarea.value = "";
         const sentIds = new Set(attempt.files.map((image) => image.id));
         current.images = current.images.filter((image) => !sentIds.has(image.id));

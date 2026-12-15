@@ -4150,6 +4150,20 @@ class TestDashboardServer(unittest.TestCase):
             browser_test_source,
         )
         self.assertIn("question and answer content remains escaped", browser_test_source)
+        self.assertIn(
+            "accepted reply clears the completed-compaction notice",
+            browser_test_source,
+        )
+        _, js, _ = self.get("/app.js")
+        send = js[
+            js.index("async function sendTranscriptPrompt") : js.index(
+                "async function compactTranscriptContext"
+            )
+        ]
+        self.assertIn(
+            "if (accepted) {\n        clearCompletedTranscriptCompactionNotice(current);",
+            send,
+        )
 
     def test_compact_session_selection_and_inline_question_flow(self):
         """Session rows and status squares open chat/questions in one tap,
