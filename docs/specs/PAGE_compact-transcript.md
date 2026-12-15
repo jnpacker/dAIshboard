@@ -26,8 +26,13 @@ compaction without leaving the dashboard.
 - A session row or horizontal status square opens its pending question or
   transcript in one tap. The active workspace occupies the left two-thirds,
   Agents & Sessions occupies the right third, and System is hidden. Opening a
-  completed session marks it viewed from either entry point. Shrink chat closes
-  the transcript and restores the default stats-and-sessions layout.
+  completed session marks it viewed from either entry point. On wide compact
+  displays, selecting the already-open session again closes the conversation
+  view. The “‹ Close” transcript-header control does the same and restores the
+  default stats-and-sessions layout without ending the OpenCode session or
+  discarding its draft. The transcript-header actions share a consistent
+  height on wide compact displays. On phones, the workspace retains its
+  “‹ Sessions” navigation.
 - Creating a session from compact view opens the newly created Plan-agent
   session in the transcript workspace; creating from the full dashboard
   continues to open OpenCode in a new tab.
@@ -216,6 +221,9 @@ compaction content are not written to SQLite or server logs.
 - [ ] Verify row and status-square clicks open the same session/question in one
   tap, mark completed sessions viewed, and switch between default and active
   compact layouts; verify compact New session opens the Plan conversation.
+- [ ] On a wide compact display, verify selecting the open session again or
+  using “‹ Close” returns to the overview without ending the session or losing
+  the draft, and that transcript header actions have matching heights.
 - [ ] Verify compact scrolling and controls on the target short, wide display.
 - [ ] On Android Chrome, dictate a reply while a question arrives. Verify the
   composer retains focus, Return does not send, the action buttons stay above

@@ -1960,12 +1960,6 @@ body.compact-view header .pills { gap: 5px; }
 .compact-question-arrow:hover:not(:disabled) { background: var(--hover); }
 .compact-question-arrow:disabled { opacity: 0.4; cursor: default; }
 .compact-question-arrow:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
-.transcript-shrink-button {
-  width: auto;
-  padding: 0 8px;
-  font-size: 0.78rem;
-}
-
 .compact-detail {
   flex: 1 1 auto;
   min-height: 0;
@@ -2066,6 +2060,22 @@ body.compact-transcript-active .compact-detail {
   gap: 7px;
   flex: none;
   padding-bottom: 4px;
+}
+
+.transcript-header-action {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: 36px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 8px;
+  font-size: 0.8rem;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
 }
 
 .compact-transcript-navigation[hidden] { display: none; }
@@ -2495,10 +2505,6 @@ body.compact-transcript-active .compact-detail {
 
 .transcript-compact-button {
   min-width: 74px;
-  min-height: 36px;
-  height: 36px;
-  padding-inline: 8px;
-  font-size: 0.8rem;
 }
 
 .transcript-compact-button:disabled { opacity: 0.6; cursor: wait; }
@@ -3128,7 +3134,7 @@ body.mobile-compact .new-session-button { min-height: 44px; }
 .mobile-pending-actions { flex: none; flex-wrap: wrap; gap: 6px; padding-bottom: 6px; }
 #mobile-answer-question { border-color: var(--amber); color: var(--amber); }
 
-body.mobile-compact #transcript-back,
+body.mobile-compact #transcript-close,
 body.mobile-compact #compact-question-host #question-close,
 body.mobile-compact .transcript-send svg,
 body.mobile-compact.compact-transcript-active:not(.compact-question-active) .status-detail-heading {
