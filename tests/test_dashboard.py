@@ -4078,11 +4078,16 @@ class TestDashboardServer(unittest.TestCase):
         browser_test_source = browser_test.read_text()
         self.assertIn("inline-code link label remains visible", browser_test_source)
         self.assertIn("response usage aggregates available tokens and cost", browser_test_source)
+        self.assertIn(
+            "completed question prompts and answers appear in the conversation",
+            browser_test_source,
+        )
+        self.assertIn("question and answer content remains escaped", browser_test_source)
 
     def test_compact_session_selection_and_inline_question_flow(self):
         """Session rows and status squares open chat/questions in one tap,
-        mark completed sessions viewed consistently, and preserve question
-        paging and answer-driven forward navigation."""
+        mark completed sessions viewed consistently, and return answered
+        questions to their own session conversation."""
         _, js, _ = self.get("/app.js")
         select = js[
             js.index("function handleCompactSessionSelectClick") : js.index(
@@ -4103,6 +4108,12 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('row.status === "completed"', compact_open)
         self.assertIn("markSessionViewed(sessionId)", compact_open)
         self.assertIn("openTranscript(sessionId)", compact_open)
+
+        question_open = js[
+            js.index("async function openQuestion") : js.index("function setQuestionInteractive")
+        ]
+        self.assertIn("Keep any covered transcript mounted", question_open)
+        self.assertNotIn("closeTranscript()", question_open)
 
         status = js[
             js.index("function handleStatusBlockClick") : js.index(
@@ -4130,11 +4141,34 @@ class TestDashboardServer(unittest.TestCase):
                 "async function submitQuestion"
             )
         ]
-        self.assertIn("const nextQuestion = currentIndex >= 0", submit)
-        self.assertIn("? entries[currentIndex + 1]", submit)
-        self.assertIn("openQuestion(nextQuestion.session_id, nextQuestion.form_id)", submit)
-        self.assertIn("questionSettleTimer = window.setTimeout(closeQuestion, 900)", submit)
+        self.assertIn("markQuestionAnsweredLocally(answeredId, answeredFormId)", submit)
+        self.assertIn("if (wasInline)", submit)
+        self.assertIn("openTranscript(answeredId)", submit)
+        self.assertIn("void refreshTranscript(transcript)", submit)
+        self.assertNotIn("openQuestion(nextQuestion.session_id, nextQuestion.form_id)", submit)
         self.assertIn("if (activeQuestion !== submittedQuestion) return", submit)
+
+        answered = js[
+            js.index("function updateQuestionStatusLocally") : js.index(
+                "function statusBlockClass"
+            )
+        ]
+        self.assertIn("form_status: formStatus", answered)
+        self.assertIn("updatePendingQuestionMap(liveNotifications)", answered)
+        close = js[
+            js.index("function closeQuestion") : js.index(
+                "function processAttentionAlerts"
+            )
+        ]
+        self.assertIn("if (returnToChat || mobileRoute.fromChat)", close)
+        self.assertIn("else if (mobileRoute.fromSessions)", close)
+        self.assertIn("window.history.back()", close)
+        self.assertIn("mobileRoute.questionOrigin", close)
+        route = js[
+            js.index("function openMobileRoute") : js.index("function showMobileChat")
+        ]
+        self.assertIn("fromSessions: Boolean(route.formId && fromSessions)", route)
+        self.assertIn("questionOrigin: route.formId ? { ...mobileRoute }", route)
 
     def test_full_view_actions_advance_selected_session(self):
         """Full-dashboard session actions advance selection by attention
@@ -4186,7 +4220,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("if (compactView)", compact_open)
         self.assertIn("selectLastActioned(sessionId)", compact_open)
         self.assertIn('openTranscript(sessionId, openUrl || "")', compact_open)
-        self.assertIn("if (activeQuestion) closeQuestion(false)", compact_open)
+        self.assertIn("if (activeQuestion) closeQuestion(false, true)", compact_open)
         self.assertIn("if (isMobileCompact())", compact_open)
         self.assertIn(
             'openMobileRoute({ screen: "workspace", sessionId, openUrl })',

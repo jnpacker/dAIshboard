@@ -471,6 +471,19 @@ function updatePendingQuestionMap(notes) {
   updateCompactQuestionNavigation();
 }
 
+function updateQuestionStatusLocally(sessionId, formId, formStatus) {
+  liveNotifications = (liveNotifications || []).map((note) =>
+    note.session_id === sessionId && note.form_id === formId
+      ? { ...note, form_status: formStatus }
+      : note
+  );
+  updatePendingQuestionMap(liveNotifications);
+}
+
+function markQuestionAnsweredLocally(sessionId, formId) {
+  updateQuestionStatusLocally(sessionId, formId, "answered");
+}
+
 function statusBlockClass(row) {
   // A pending question takes precedence over the session's underlying state.
   if (pendingQuestionBySession.has(row.id)) return "question";
@@ -2035,12 +2048,19 @@ function transcriptAssistantRunHtml(turn) {
     return [{ type: "transcript-system", message }];
   });
   const toolParts = parts.filter((part) => part && part.type === "tool");
+  const questionAnswers = new Map(
+    toolParts
+      .map((part) => [part, transcriptQuestionAnswersHtml(part)])
+      .filter(([, html]) => html)
+  );
+  const otherToolParts = toolParts.filter((part) => !questionAnswers.has(part));
   let groupedTools = false;
   const body = parts.map((part) => {
     if (part && part.type === "tool") {
-      if (groupedTools) return "";
+      if (questionAnswers.has(part)) return questionAnswers.get(part);
+      if (groupedTools || !otherToolParts.length) return "";
       groupedTools = true;
-      return transcriptToolGroupHtml(toolParts);
+      return transcriptToolGroupHtml(otherToolParts);
     }
     if (part && part.type === "transcript-system") {
       return transcriptSystemHtml(part.message);
@@ -2053,6 +2073,69 @@ function transcriptAssistantRunHtml(turn) {
     `${transcriptTimeHtml(last)}</div>` +
     `<div class="tmsg-content">${body}</div>` +
     `${transcriptUsageHtml(messages)}</div>`
+  );
+}
+
+function transcriptQuestionAnswersHtml(part) {
+  if (!part || (part.name || part.tool) !== "question") return "";
+  const state = part.state || {};
+  if (state.status !== "completed") return "";
+  const questions = state.input && state.input.questions;
+  if (!Array.isArray(questions) || !questions.length) return "";
+
+  let answers = state.metadata && state.metadata.answers;
+  if (!Array.isArray(answers) && state.output != null) {
+    let output = state.output;
+    if (typeof output === "string") {
+      try {
+        output = JSON.parse(output);
+      } catch (err) {
+        output = null;
+      }
+    }
+    if (output && typeof output === "object") answers = output.answers;
+  }
+  if (!Array.isArray(answers)) return "";
+
+  const answerHtml = questions.map((question, index) => {
+    if (!question || typeof question !== "object") return "";
+    const prompt = question.question || question.header || "Question";
+    const rawAnswer = answers[index];
+    const values = Array.isArray(rawAnswer)
+      ? rawAnswer
+      : rawAnswer == null || rawAnswer === ""
+        ? []
+        : [rawAnswer];
+    const options = Array.isArray(question.options) ? question.options : [];
+    const labels = values.map((value) => {
+      const text = typeof value === "string" ? value : String(value);
+      const option = options.find((item) =>
+        item && typeof item === "object" &&
+        (String(item.value) === text || String(item.label) === text)
+      );
+      return option && typeof option.label === "string" ? option.label : text;
+    });
+    const response = labels.length > 1
+      ? `<ul class="tquestion-response-list">${labels.map((label) =>
+        `<li>${renderMarkdown(label)}</li>`
+      ).join("")}</ul>`
+      : `<div class="tquestion-response-value">${labels.length
+        ? renderMarkdown(labels[0])
+        : "No answer provided"}</div>`;
+    const header = question.header && question.question
+      ? `<div class="tquestion-header">${esc(question.header)}</div>`
+      : "";
+    return (
+      `<article class="tquestion-answer">` +
+      `${header}<div class="tquestion-prompt">${renderMarkdown(prompt)}</div>` +
+      `<div class="tquestion-response"><span class="tquestion-response-label">You answered</span>` +
+      `${response}</div></article>`
+    );
+  }).filter(Boolean).join("");
+  if (!answerHtml) return "";
+  return (
+    `<section class="tquestion-answers" data-transcript-key="question:${esc(part.id || "form")}">` +
+    `<div class="tquestion-answers-title">Question answered</div>${answerHtml}</section>`
   );
 }
 
@@ -2182,7 +2265,7 @@ function transcriptPartHtml(part) {
 /* Tool calls read as one collapsed row: name, status, and the primary input
  * on the summary line; the full input and output expand underneath. */
 function transcriptToolHtml(part) {
-  const name = part.name || "tool";
+  const name = part.name || part.tool || "tool";
   const state = part.state || {};
   const status = state.status || "";
   const icon = status === "error" ? "✗" : status === "completed" ? "✓" : "…";
@@ -2911,7 +2994,7 @@ function recordDesktopNotification() {
 function openSessionInCurrentView(sessionId, openUrl) {
   if (compactView) {
     if (!sessionId) return;
-    if (activeQuestion) closeQuestion(false);
+    if (activeQuestion) closeQuestion(false, true);
     if (isMobileCompact()) {
       openMobileRoute({ screen: "workspace", sessionId, openUrl });
       return;
@@ -3586,11 +3669,9 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
   const dialog = $("question-dialog");
   const request = ++questionRequest;
   activeQuestion = { sessionId, formId, inline };
-  // An inline question takes over the left pane; a transcript left open for
-  // another session would resurface mismatched once the question closes.
-  if (inline && transcript && transcript.sessionId !== sessionId) {
-    closeTranscript();
-  }
+  // Keep any covered transcript mounted so dismissing without an answer can
+  // restore the exact view. A successful answer explicitly opens this
+  // question's session conversation instead.
   selectLastActioned(sessionId);
   setQuestionPresentation(inline);
   $("question-title").textContent = "Loading OpenCode question…";
@@ -3615,6 +3696,7 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
         ? form.state.status
         : "";
     if (settledStatus) {
+      updateQuestionStatusLocally(sessionId, formId, settledStatus);
       // OpenCode can still serve settled forms; show the final state briefly.
       $("question-title").textContent =
         settledStatus === "cancelled" ? "Question cancelled"
@@ -3632,7 +3714,16 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
       if (inline) {
         activeQuestion.settled = true;
         updateCompactQuestionNavigation();
-        questionSettleTimer = window.setTimeout(closeQuestion, 1400);
+        questionSettleTimer = window.setTimeout(() => {
+          if (settledStatus === "answered") {
+            if (!isMobileCompact() && (!transcript || transcript.sessionId !== sessionId)) {
+              openTranscript(sessionId);
+            }
+            closeQuestion(true);
+          } else {
+            closeQuestion();
+          }
+        }, 1400);
       }
       return;
     }
@@ -3719,28 +3810,29 @@ async function submitCurrentQuestion() {
     if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(payload.error || "OpenCode could not accept this answer.");
     const answeredId = submittedQuestion.sessionId;
+    const answeredFormId = submittedQuestion.formId;
     const wasInline = Boolean(submittedQuestion.inline);
     const wasMobile = wasInline && isMobileCompact();
-    const entries = wasInline && !wasMobile ? compactQuestionEntries() : [];
-    const currentIndex = wasInline && !wasMobile
-      ? entries.findIndex((note) =>
-        note.session_id === submittedQuestion.sessionId && note.form_id === submittedQuestion.formId
-      )
-      : -1;
-    const nextQuestion = currentIndex >= 0
-      ? entries[currentIndex + 1]
-      : entries.find((note) =>
-        note.session_id !== submittedQuestion.sessionId || note.form_id !== submittedQuestion.formId
-      );
+    const transcriptWasOpen = Boolean(transcript && transcript.sessionId === answeredId);
     markSessionViewed(answeredId);
     if (wasMobile) {
-      answeredMobileForms.add(questionKey(answeredId, submittedQuestion.formId));
-      updatePendingQuestionMap(liveNotifications);
+      answeredMobileForms.add(questionKey(answeredId, answeredFormId));
       renderMergedSessions();
       submittedQuestion.settled = true;
     }
-    if (wasInline && nextQuestion) {
-      openQuestion(nextQuestion.session_id, nextQuestion.form_id);
+    markQuestionAnsweredLocally(answeredId, answeredFormId);
+    if (wasInline) {
+      // A transcript already open for this session stays mounted beneath the
+      // question pane, preserving its scroll and draft. Questions opened from
+      // the session list, status graph, or an alert must open that same
+      // session's conversation instead of returning to the stats overview.
+      if (!isMobileCompact() && !transcriptWasOpen) {
+        openTranscript(answeredId);
+      }
+      closeQuestion(true);
+      if (transcriptWasOpen && transcript && transcript.sessionId === answeredId) {
+        void refreshTranscript(transcript);
+      }
       return;
     }
 
@@ -3777,9 +3869,17 @@ async function submitQuestion(event) {
   await submitCurrentQuestion();
 }
 
-function closeQuestion(returnToChat = true) {
-  if (returnToChat && isMobileCompact() && mobileRoute.formId) {
-    showMobileChat();
+function closeQuestion(returnToChat = false, force = false) {
+  if (!force && isMobileCompact() && mobileRoute.formId) {
+    if (returnToChat || mobileRoute.fromChat) {
+      showMobileChat();
+    } else if (mobileRoute.fromSessions) {
+      window.history.back();
+    } else if (mobileRoute.questionOrigin) {
+      openMobileRoute(mobileRoute.questionOrigin);
+    } else {
+      openMobileRoute({ screen: "sessions" });
+    }
     return;
   }
   questionRequest += 1;
@@ -4809,7 +4909,7 @@ function applyMobileRoute(route, focus = true) {
   $("mobile-nav-usage").setAttribute("aria-current", onUsage ? "page" : "false");
 
   if (activeQuestion && (!route.formId || activeQuestion.formId !== route.formId ||
-      activeQuestion.sessionId !== route.sessionId)) closeQuestion(false);
+      activeQuestion.sessionId !== route.sessionId)) closeQuestion(false, true);
   if (route.screen === "workspace") {
     if (route.formId) {
       if (!activeQuestion) void openQuestion(route.sessionId, route.formId, true);
@@ -4834,7 +4934,13 @@ function openMobileRoute(route) {
   const fromSessions = mobileRoute.screen === "sessions";
   const fromChat = Boolean(route.formId && route.sessionId === mobileRoute.sessionId && !mobileRoute.formId);
   const push = fromSessions || fromChat;
-  const next = { ...route, fromChat, depth: (mobileRoute.depth || 0) + Number(push) };
+  const next = {
+    ...route,
+    fromChat,
+    fromSessions: Boolean(route.formId && fromSessions),
+    questionOrigin: route.formId ? { ...mobileRoute } : undefined,
+    depth: (mobileRoute.depth || 0) + Number(push),
+  };
   window.history[push ? "pushState" : "replaceState"]({ ...window.history.state, dashboardMobile: next }, "");
   applyMobileRoute(next);
 }

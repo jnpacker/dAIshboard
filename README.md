@@ -128,16 +128,22 @@ A local, dependency-free dashboard that shows, in one page:
   next field; choosing an answer on the final page submits the form.
   Multi-select and typed answers keep explicit next/submit actions so partial
   answers are not sent accidentally. After a form is answered, the next pending
-  question in session-list order appears automatically. While a question is
-  open, its workspace uses the left two-thirds and **Agents & Sessions** the
-  right third; System is hidden. Closing or completing the question restores
-  the default stats-and-sessions layout or the covered transcript at its
-  previous scroll position. The session list scrolls independently inside its
-  panel, and its heading carries **+ New session**.
+  question remains available from its session row, status square, transcript
+  marker, or notification; answering does not unexpectedly switch to another
+  session. Completed question-tool prompts and answers appear inline in the
+  relevant conversation. From any compact question entry point, answering
+  opens that session's conversation; if it was already open, its scroll
+  position and draft are preserved. While a question is open, its workspace
+  uses the left two-thirds and **Agents & Sessions** the right third; System is
+  hidden. Closing an unanswered question returns to its previous conversation
+  when one was open, otherwise to the compact entry view. The session list
+  scrolls independently inside its panel, and its heading carries **+ New
+  session**.
   On phones, the dashboard opens in **Sessions** by default. Tap a session to
   go straight to chat or its pending question. **View chat** opens the
-  conversation for context, and submitting an answer returns to that same
-  conversation. Use **Next pending question** to move to another session. A
+  conversation for context, and submitting an answer from any question entry
+  point returns to that same session's conversation. Use **Next pending
+  question** to move explicitly to another session. A
   question that arrives while typing or dictating appears as an action above
   chat without taking focus. Use Android's keyboard dictation, review the
   draft, then tap **Send** or **Queue reply**; Return adds a newline. **Usage**
@@ -238,10 +244,12 @@ compact layout. Answers render as full cards that show the entire choice
 text for quick scanning; no dropdowns. Selected cards show a checkmark
 alongside the green highlight. In compact view, choosing a single-choice
 answer advances to the next field; choosing an answer on the last page submits
-the form, then moves to the next pending question if one exists. Multi-select
-and typed answers use the page arrows and an explicit **Submit answer** action
-so a partial answer is not sent accidentally. In the full dashboard, picking
-a single-choice card submits immediately when it is the form's only question;
+the form and returns to that session's conversation. Other pending questions
+remain available from their sessions instead of opening automatically.
+Multi-select and typed answers use the page arrows and an explicit
+**Submit answer** action so a partial answer is not sent accidentally. In the
+full dashboard, picking a single-choice card submits immediately when it is
+the form's only question;
 forms with several questions, a multi-select list, or a typed value collect
 answers and submit them together with the **Submit answer** card or Enter. Multi-select
 choices toggle on click or Space. Arrow keys move between answer cards,

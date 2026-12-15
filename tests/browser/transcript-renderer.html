@@ -104,6 +104,64 @@
       rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([noMetadata]);
       check("usage footer is omitted when metadata is absent", !rendered.querySelector(".tmsg-usage"));
 
+      const questionCall = {
+        type: "tool",
+        id: "call_question_1",
+        tool: "question",
+        state: {
+          status: "completed",
+          input: {
+            questions: [
+              {
+                header: "Deployment target",
+                question: "Where should the change be deployed?",
+                options: [{ label: "Canary" }, { label: "Production" }],
+                multiple: true,
+              },
+              { question: "What should the team know?", options: [] },
+            ],
+          },
+          metadata: { answers: [["Production", "Canary"], ["Check the dashboards first."]] },
+        },
+      };
+      const questionTurn = {
+        type: "assistant",
+        agent: "Plan-Sol",
+        time: { created: Date.now() },
+        content: [
+          { type: "text", text: "I need two details before I proceed." },
+          questionCall,
+          { type: "text", text: "Thanks, I’ll proceed with that." },
+        ],
+      };
+      rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([questionTurn]);
+      const questionText = rendered.querySelector(".tmsg-content").textContent;
+      check("completed question prompts and answers appear in the conversation",
+        rendered.querySelectorAll(".tquestion-answer").length === 2 &&
+        questionText.includes("Where should the change be deployed?") &&
+        questionText.includes("Production") &&
+        questionText.includes("Canary") &&
+        questionText.includes("Check the dashboards first."));
+      check("question answers stay in chronology and outside collapsed tool calls",
+        questionText.indexOf("I need two details") <
+          questionText.indexOf("Where should the change be deployed?") &&
+        questionText.indexOf("Production") < questionText.indexOf("Thanks, I’ll proceed") &&
+        !rendered.querySelector(".ttool-group"));
+
+      questionCall.state.metadata.answers[1] = ["<img src=x onerror=alert(1)>"];
+      rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([questionTurn]);
+      check("question and answer content remains escaped", !rendered.querySelector("img"));
+
+      questionCall.state.status = "running";
+      rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([questionTurn]);
+      check("pending question tool calls are not shown as completed exchanges",
+        !rendered.querySelector(".tquestion-answers") &&
+        Boolean(rendered.querySelector(".ttool-group")));
+      questionCall.state.status = "error";
+      rendered.innerHTML = window.transcriptRendererTest.transcriptAssistantRunHtml([questionTurn]);
+      check("cancelled question tool calls are not shown as completed exchanges",
+        !rendered.querySelector(".tquestion-answers"));
+
       const untrusted = {
         type: "assistant",
         agent: "Plan-Sol",

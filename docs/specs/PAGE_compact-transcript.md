@@ -78,6 +78,23 @@ compaction without leaving the dashboard.
 - On wide compact displays, a pending question for the selected session adds
   a clickable marker after the transcript output. It opens the existing inline
   question pane; returning preserves the transcript's scroll position and draft.
+- Completed OpenCode `question` tool calls render their prompts and submitted
+  answers inline at the tool's chronological position in the assistant
+  conversation. Each field shows its question and answer, including selected
+  option labels, multi-select values, and typed/custom text. Completed question
+  calls are shown as question/answer exchanges instead of being hidden inside
+  the collapsed **Tool calls** section. Pending or cancelled calls are not
+  presented as answered. This comes from OpenCode's session-message history;
+  the dashboard does not persist question or answer content.
+- Answering from any compact question entry point (session row, status graph,
+  transcript marker, notification, or the phone workspace) returns to the
+  conversation for that same session. If its transcript was already open,
+  returning preserves the scroll position and draft. Otherwise, the transcript
+  opens at the latest conversation. Other pending questions remain available
+  from their own session or the transcript marker; answering one does not
+  automatically switch to a different session. Closing an unanswered question
+  restores its previously open transcript, or the compact entry view if there
+  was no transcript.
 - The shared New session action creates the session with the Plan agent selected
   from OpenCode's project-scoped agent list. In compact view it opens the
   session in the inline conversation workspace; in full view it opens a new
@@ -120,6 +137,9 @@ compaction without leaving the dashboard.
   replacing the composer. **View chat** returns to that session's conversation.
   A confirmed answer returns to the same conversation; **Next pending
   question** is an explicit action for moving to another session.
+- A completed OpenCode question-tool exchange appears inline in the session
+  conversation with each prompt and its submitted answer. Refreshing the
+  transcript displays the persisted exchange from OpenCode history.
 - Chat text remains per session in page memory. The open transcript keeps its
   reading position while a question covers it. The workspace and question
   transitions use browser history so Back returns to the previous screen;
@@ -184,6 +204,13 @@ compaction content are not written to SQLite or server logs.
   send retry reuses its original request ID.
 - [ ] Verify a transcript question marker opens the inline question pane and
   returning preserves the transcript viewport and draft.
+- [ ] Verify completed question-tool prompts and answers appear inline in
+  transcript order, including multiple questions, option labels, custom text,
+  refreshes, and safe rendering of untrusted content.
+- [ ] Verify answering from session rows, status squares, transcript markers,
+  and question notifications returns to the same session conversation without
+  automatically opening another pending session; preserve an existing draft
+  and scroll position.
 - [ ] Verify row and status-square clicks open the same session/question in one
   tap, mark completed sessions viewed, and switch between default and active
   compact layouts; verify compact New session opens the Plan conversation.
