@@ -58,6 +58,13 @@ compaction without leaving the dashboard.
   from OpenCode's project-scoped agent list. If no eligible Plan agent is
   configured for the selected project, creation fails with an explanatory
   error rather than silently using another agent.
+- A successful New session action opens the new session in the compact
+  transcript when compact view is active; from the full dashboard it continues
+  to open the OpenCode Web UI in a new tab. Completion desktop notifications
+  and the latest-actionable-notification shortcut follow the same view-specific
+  handoff. Compact mode selects the session in the transcript and marks it
+  viewed; full mode opens the Web UI, marks it viewed, and advances the compact
+  selection. Pending-question notifications continue to open the answer form.
 - Drafts and retry IDs live in JavaScript memory, keyed by session ID. Drafts
   survive switching sessions while the page remains open, but are not stored
   in browser storage or the dashboard database. Successful sends clear only
@@ -138,6 +145,9 @@ compaction content are not written to SQLite or server logs.
   an advanced override; changes reflect another OpenCode client.
 - [ ] Verify newly created sessions start on Plan and fail clearly when Plan is
   unavailable for a project.
+- [ ] Verify completion alerts and new-session launches open the compact
+  transcript in compact mode, while full mode keeps the OpenCode Web UI
+  handoff and pending-question alerts keep opening the answer form.
 - [ ] Verify the running spinner, reduced-motion behavior, inline icon Send,
   keyboard tooltip, and right-aligned status row.
 - [ ] Verify Enter sends and Shift+Enter inserts a line break on wide compact
