@@ -40,9 +40,9 @@ compaction without leaving the dashboard.
   an available primary agent before sending.
 - The composer line directly above the text box shows the actual current agent
   and model. The Agent is a custom pop-up listing all eligible project agents
-  returned by OpenCode; the Model control opens a custom searchable override
-  list for enabled chat models. Changing Agent applies its configured model
-  when available. **Use agent default** restores that model after an override.
+  returned by OpenCode; the visible Model button opens a custom searchable
+  override list for enabled chat models. Changing Agent applies its configured
+  model when available. **Use agent default** restores that model after an override.
   If applying the configured model fails, sending is blocked until a model is
   selected successfully. Both menus support pointer/touch selection, Up/Down
   and Home/End navigation, Enter to choose, and Escape to close. The displayed
@@ -51,7 +51,8 @@ compaction without leaving the dashboard.
   dashboard immediately refreshes choices so the displayed model stays
   accurate.
 - The context line shows readiness or `OpenCode is working`. While the live
-  session state is `working`, it adds an OpenCode-style spinner.
+  session state is `working`, it adds the OpenCode-style 5×5 square-grid
+  activity spinner and a Working label.
   The spinner is decorative to assistive technology, which receives the text
   status, and stops under reduced-motion preferences. A pending question
   suppresses the working spinner.
@@ -68,6 +69,12 @@ compaction without leaving the dashboard.
   size, 1.65 line height, normal letter spacing, and accent focus/caret
   treatment. Multiline resizing, touch-sized controls, and existing colors
   remain intact.
+- Pasting PNG, JPEG, or WebP screenshots into the composer stages up to four
+  previews. Each image is limited to 5 MiB and combined image bytes to 10 MiB.
+  Images can be removed before sending, and an image-only reply is valid.
+  OpenCode receives inline data-URL attachments with the prompt retry ID;
+  ambiguous retries preserve the exact text and images. Image understanding
+  depends on the selected model supporting image input.
 - On wide compact displays, a pending question for the selected session adds
   a clickable marker after the transcript output. It opens the existing inline
   question pane; returning preserves the transcript's scroll position and draft.
@@ -97,8 +104,8 @@ compaction without leaving the dashboard.
   acknowledgement.
 - A pending question continues to cover the transcript pane; returning to the
   transcript retains its scroll position and draft.
-- Stop/cancel, attachments, other slash commands, and a full-dashboard composer
-  are not part of this component's contract.
+- Stop/cancel, non-image attachments, other slash commands, and a full-dashboard
+  composer are not part of this component's contract.
 
 ### Phone layout (Android Chrome)
 
@@ -135,7 +142,7 @@ are never returned to the browser.
 | `GET /api/opencode/session/{sessionID}/choices` | `GET /api/session/{sessionID}`, then project-scoped `GET /api/agent` and `GET /api/model` | Returns current agent/model refs plus eligible agent choices, including a configured model ref when available, and enabled chat-model choices. Session directory is resolved server-side, not accepted from the browser. A model-list failure leaves agent choices available and reports `model_error`. |
 | `POST /api/opencode/session/{sessionID}/agent` | `POST /api/session/{sessionID}/agent` | Accepts only `{agent}`; ID is bounded and rejects whitespace/control characters. Returns `{ok: true}` after upstream success. |
 | `POST /api/opencode/session/{sessionID}/model` | `POST /api/session/{sessionID}/model` | Accepts only `{model: {id, providerID, variant?}}`; strings are bounded and control characters are rejected. Returns `{ok: true}` after upstream success. |
-| `POST /api/opencode/session/{sessionID}/prompt` | `POST /api/session/{sessionID}/prompt` | Accepts only `{id, text}`; ID must match `msg_…`, text must be nonblank and within the 64 KiB request/text limits. Forwards `delivery: "queue"` and returns `{ok: true}` without echoing prompt content. |
+| `POST /api/opencode/session/{sessionID}/prompt` | `POST /api/session/{sessionID}/prompt` | Accepts `{id, text}` and optional `files` with up to four inline PNG/JPEG/WebP data URLs. Text is limited to 64 KiB; each image is limited to 5 MiB and aggregate image bytes to 10 MiB. ID must match `msg_…`. Forwards `delivery: "queue"` and returns `{ok: true}` without echoing prompt content. |
 | `POST /api/opencode/session/{sessionID}/compact` | `POST /api/session/{sessionID}/compact` | Accepts only `{id}` with a `msg_…` retry ID. Forwards `delivery: "steer"` and returns `{ok: true}` once accepted. |
 | `POST /api/opencode/session` | `GET /api/agent?location[directory]=…`, then `POST /api/session` | Creates the validated project session with the configured eligible Plan agent. Returns `409` if no Plan agent is available; it never silently falls back to another agent. |
 
@@ -167,8 +174,10 @@ compaction content are not written to SQLite or server logs.
 - [ ] Verify completion alerts and new-session launches open the compact
   transcript in compact mode, while full mode keeps the OpenCode Web UI
   handoff and pending-question alerts keep opening the answer form.
-- [ ] Verify the running spinner, reduced-motion behavior, inline icon Send,
+- [ ] Verify the square-grid working spinner, reduced-motion behavior, inline icon Send,
   keyboard tooltip, and right-aligned status row.
+- [ ] Verify screenshot paste, previews/removal, image limits, image-only
+  prompts, per-session drafts, and same-ID retries.
 - [ ] Verify Enter sends and Shift+Enter inserts a line break on wide compact
   displays, and `/compact` invokes the native action.
 - [ ] Verify drafts remain attached to the correct session and an ambiguous

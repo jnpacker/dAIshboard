@@ -104,15 +104,18 @@ A local, dependency-free dashboard that shows, in one page:
   the Model opens a custom searchable override list; **Use agent default**
   restores the configured model. Both pop-ups support arrow-key navigation,
   Enter to select, and Escape to dismiss. The context line shows whether the
-  session is working, and the activity spinner follows that state. A pending
-  question adds a clickable marker at the end of the transcript to reopen its
-  inline answer controls. The multiline composer uses
-  the transcript's readable prose typography: Enter sends, Shift+Enter inserts
-  a newline, and an icon-only Send button sits beside the text box with keyboard
-  instructions on hover. Reply status is right-aligned beside the current
-  context. Replies are queued through OpenCode, drafts are kept per session in
-  the current page only, and ambiguous delivery can be retried with the same
-  request ID. **Compact** invokes OpenCode's native context-compaction action;
+  session is working, and the OpenCode-style square-grid activity spinner
+  follows that state. A pending question adds a clickable marker at the end of
+  the transcript to reopen its inline answer controls. The multiline composer
+  uses the transcript's readable prose typography: Enter sends and Shift+Enter
+  inserts a newline. On wide displays, an icon-only Send button sits beside the
+  text box with keyboard instructions on hover. Up to four PNG/JPEG/WebP
+  screenshots (5 MiB each, 10 MiB total) can be pasted, previewed, removed, and
+  sent, including image-only replies. Reply status is
+  right-aligned beside the current context. Replies are queued through OpenCode,
+  drafts (including images) are kept per session in the current page only, and
+  ambiguous delivery can be retried with the same request ID. **Compact**
+  invokes OpenCode's native context-compaction action;
   entering `/compact` invokes that action instead of sending it as prompt text.
   New sessions always start with OpenCode's Plan agent. Creating from compact
   view opens that new conversation in the inline workspace; the full dashboard
