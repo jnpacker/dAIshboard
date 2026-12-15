@@ -22,7 +22,9 @@ compaction without leaving the dashboard.
 - The default compact layout uses two columns: System statistics (Hardware,
   Today's usage, and llama.cpp when connected) occupy the left third, and
   Agents & Sessions occupy the right two-thirds. The separate transcript and
-  question workspace is hidden until a session is opened.
+  question workspace is hidden until a session is opened. Today's Usage
+  behavior and budget indicators are specified in
+  [PAGE_today-usage.md](PAGE_today-usage.md).
 - A session row or horizontal status square opens its pending question or
   transcript in one tap. The active workspace occupies the left two-thirds,
   Agents & Sessions occupies the right third, and System is hidden. Opening a

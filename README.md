@@ -53,14 +53,19 @@ A local, dependency-free dashboard that shows, in one page:
 - **Today's usage** — a collapsible daily-totals card at the top of the page:
   cost, tokens in/out, and context-cache traffic for the local day, the
   number of sessions active today, and a 7-day cost trend with today's bar
-  highlighted. A month-to-date cost total sits on the right of the trend
-  row — it runs from the local 1st of the month through today, so it resets
-  at each month boundary. Totals are built from per-message usage metadata
+  highlighted. Daily bars use a $13 target (a $300 monthly allotment divided
+  across 23 average workdays): they turn amber from 10% below to 10% above
+  target, then red above that range. A $300 monthly allotment bar sits on the
+  right of the trend row; it turns amber with 10% remaining and red with 5%
+  or less remaining. Month-to-date usage runs from the local 1st through
+  today and resets at each month boundary. Totals are built from per-message
+  usage metadata
   synced from OpenCode and attributed to the local calendar day each message
   was created, so they include usage from earlier today before the dashboard
   started (message content is never read or stored). While the current
   run's history backfill is still in progress the card says so, since
-  today's numbers may be incomplete until it finishes.
+  today's numbers may be incomplete until it finishes. See the
+  [Today's Usage component spec](docs/specs/PAGE_today-usage.md).
 - **Compact view** — a second layout for short, wide touch displays (the
   little monitor that sits under a main one). A floating button at the
   bottom-right toggles between the main dashboard and compact view, and the
