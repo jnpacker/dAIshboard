@@ -2895,3 +2895,214 @@ body.compact-transcript-active .compact-detail {
   }
   body.compact-transcript-active .transcript-body { max-height: none; }
 }
+
+/* Phone-sized compact view: a single card owns the available viewport.
+   Chrome resizes that viewport when the system keyboard opens. */
+.mobile-only { display: none; }
+
+body.compact-view.mobile-compact {
+  overflow: hidden;
+}
+
+body.compact-view.mobile-compact .wrap {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  padding: 6px 8px max(6px, env(safe-area-inset-bottom));
+}
+
+body.mobile-compact #compact-view {
+  display: flex;
+  flex-direction: column;
+}
+
+body.mobile-compact header {
+  justify-content: flex-end;
+  min-height: 46px;
+  padding-left: 52px;
+}
+
+body.compact-view.mobile-compact header .status-blocks,
+body.mobile-compact .wide-compact-only,
+body.mobile-compact .compact-grid .panel,
+body.mobile-compact .mobile-only[hidden],
+body.mobile-compact #compact-view[data-screen="workspace"] .mobile-nav,
+body.mobile-compact:has(#compact-view[data-screen="workspace"]) header,
+body.mobile-compact:has(#compact-view[data-screen="workspace"]) .view-toggle {
+  display: none;
+}
+
+body.mobile-compact .view-toggle {
+  inset: 6px auto auto 8px;
+  width: 44px;
+  height: 44px;
+}
+
+body.mobile-compact .compact-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+body.mobile-compact [data-screen="sessions"] .compact-sessions-panel,
+body.mobile-compact [data-screen="usage"] .compact-system-panel,
+body.mobile-compact [data-screen="workspace"] .compact-status-panel {
+  display: flex;
+}
+
+body.mobile-compact [data-screen="usage"] .compact-system-panel {
+  overflow-y: auto;
+}
+
+body.mobile-compact .compact-sessions-list,
+body.mobile-compact #status-detail,
+body.mobile-compact .transcript-body {
+  height: auto;
+  max-height: none;
+}
+
+body.mobile-compact .mobile-only:not([hidden]) { display: flex; }
+
+.mobile-control {
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mobile-control:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.mobile-nav {
+  flex: none;
+  gap: 8px;
+}
+
+.mobile-nav button { flex: 1 1 0; }
+.mobile-nav [aria-current="page"] { color: var(--accent); border-color: var(--accent); }
+
+.mobile-idle-usage { margin-bottom: 8px; }
+
+#mobile-usage-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  width: 100%;
+  text-align: left;
+}
+
+#mobile-usage-summary-values { flex: 1 1 auto; color: var(--dim); }
+
+body.mobile-compact .new-session-button { min-height: 44px; }
+
+.mobile-session-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mobile-session-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mobile-session-row:disabled { cursor: default; opacity: 0.75; }
+.mobile-session-row strong { overflow-wrap: anywhere; }
+.mobile-session-row .status, .mobile-session-row .agent { grid-column: 1; }
+.mobile-session-row .agent { color: var(--dim); overflow-wrap: anywhere; }
+.mobile-session-row .mobile-row-action { grid-column: 2; grid-row: 1 / span 3; align-self: center; color: var(--accent); }
+.has-question .mobile-session-row .mobile-row-action { color: var(--amber); }
+.mobile-session-group { padding: 8px; color: var(--dim); font-weight: 600; }
+
+.mobile-workspace-header {
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+
+.mobile-workspace-header button { flex: none; }
+.mobile-session-identity { flex: 1 1 auto; min-width: 0; }
+
+.compact-grid .mobile-session-identity h2,
+.mobile-session-identity p {
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-session-identity p { color: var(--dim); }
+
+.mobile-pending-actions { flex: none; flex-wrap: wrap; gap: 6px; padding-bottom: 6px; }
+#mobile-answer-question { border-color: var(--amber); color: var(--amber); }
+
+body.mobile-compact #transcript-back,
+body.mobile-compact #compact-question-host #question-close,
+body.mobile-compact .transcript-send svg,
+body.mobile-compact.compact-transcript-active:not(.compact-question-active) .status-detail-heading {
+  display: none;
+}
+
+body.mobile-compact .compact-question-arrow,
+body.mobile-compact .transcript-model-toggle,
+body.mobile-compact .transcript-title-agent select,
+body.mobile-compact .transcript-send {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+body.mobile-compact .transcript-title-agent select,
+body.mobile-compact #transcript-model-search,
+body.mobile-compact #transcript-prompt,
+body.mobile-compact #question-fields input {
+  font-size: max(16px, 1rem);
+}
+
+body.mobile-compact .status-detail-heading-row { position: relative; }
+body.mobile-compact .transcript-model-picker { position: static; }
+body.mobile-compact .transcript-model-menu { left: 0; width: auto; }
+
+body.mobile-compact .transcript-send {
+  width: auto;
+  padding-inline: 10px;
+  font: inherit;
+  font-weight: 600;
+}
+
+body.mobile-compact #transcript-prompt {
+  min-height: 44px;
+  max-height: 24dvh;
+  margin: 0;
+  resize: none;
+}
+
+body.mobile-compact #compact-question-host {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+body.mobile-compact #compact-question-host form { height: 100%; min-height: 0; }
+body.mobile-compact #compact-question-host .question-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+body.mobile-compact #compact-question-host #question-submit { flex: none; min-height: 44px; }
+
+@media (max-height: 360px) {
+  body.mobile-compact:has(#transcript-prompt:focus) .status-detail-heading-row {
+    display: none;
+  }
+}

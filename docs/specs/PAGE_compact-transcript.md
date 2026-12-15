@@ -41,13 +41,13 @@ compaction without leaving the dashboard.
   The spinner is decorative to assistive technology, which receives the text
   status, and stops under reduced-motion preferences. A pending question
   suppresses the working spinner.
-- The multiline composer sends to the selected session. **Enter** submits;
-  **Shift+Enter** inserts a newline. OpenCode receives replies with
+- The multiline composer sends to the selected session. On wide compact
+  displays, **Enter** submits and **Shift+Enter** inserts a newline, with an
+  icon-only Send button and keyboard instructions. OpenCode receives replies with
   `delivery: "queue"` so a reply waits for an active run rather than steering
   it. The HTTP acknowledgement means queued, not that the assistant has
-  finished responding. The icon-only Send button is beside the text box; its
-  tooltip and accessible description explain the keyboard controls. A context
-  row above the input keeps `Using…` left and reply/queue status right-aligned.
+  finished responding. A context row above the input keeps `Using…` left and
+  reply/queue status right-aligned.
 - The reply textarea uses the assistant transcript's prose font, 1rem type
   size, 1.65 line height, normal letter spacing, and accent focus/caret
   treatment. Multiline resizing, touch-sized controls, and existing colors
@@ -58,9 +58,9 @@ compaction without leaving the dashboard.
   OpenCode receives inline data-URL attachments with the prompt retry ID;
   ambiguous retries preserve the exact text and images. Image understanding
   depends on the selected model supporting image input.
-- A pending question for the selected session adds a clickable marker after
-  transcript output. It opens the existing inline question pane; returning to
-  the transcript preserves its scroll position and draft.
+- On wide compact displays, a pending question for the selected session adds
+  a clickable marker after the transcript output. It opens the existing inline
+  question pane; returning preserves the transcript's scroll position and draft.
 - The shared New session action creates the session with the Plan agent selected
   from OpenCode's project-scoped agent list. If no eligible Plan agent is
   configured for the selected project, creation fails with an explanatory
@@ -80,6 +80,30 @@ compaction without leaving the dashboard.
   transcript retains its scroll position and draft.
 - Stop/cancel, non-image attachments, other slash commands, and a full-dashboard
   composer are not part of this component's contract.
+
+### Phone layout (Android Chrome)
+
+- Sessions is the default at widths up to 700 CSS pixels, or up to 980 CSS
+  pixels with a coarse pointer. The full/compact switch has a separate phone
+  preference. Sessions groups pending questions first, then other sessions.
+  Tapping a row opens its question or chat in one step. The horizontal session
+  graph is hidden. Usage opens from the bottom navigation or the idle summary;
+  neither is displayed in the session workspace.
+- The workspace identifies its session. A question arriving during chat
+  reveals an **Answer pending question** button without taking focus or
+  replacing the composer. **View chat** returns to that session's conversation.
+  A confirmed answer returns to the same conversation; **Next pending
+  question** is an explicit action for moving to another session.
+- Chat text remains per session in page memory. The open transcript keeps its
+  reading position while a question covers it. The workspace and question
+  transitions use browser history so Back returns to the previous screen;
+  leaving for Sessions restores the list's scroll position.
+- Chrome resizes the page when the system keyboard opens. The transcript or
+  question content scrolls independently of its action button. In the chat
+  composer, Return inserts a newline and only **Send** (or **Queue reply**
+  during an active run) submits. Question navigation does not focus a text
+  input on open, and mobile forms always require **Submit answer**. Dictation
+  is provided by the phone keyboard.
 
 ## API and backend
 
@@ -125,11 +149,16 @@ compaction content are not written to SQLite or server logs.
   keyboard tooltip, and right-aligned status row.
 - [ ] Verify screenshot paste, previews/removal, image limits, image-only
   prompts, per-session drafts, and same-ID retries.
-- [ ] Verify Enter sends, Shift+Enter inserts a line break, and `/compact`
-  invokes the native action.
+- [ ] Verify Enter sends and Shift+Enter inserts a line break on wide compact
+  displays, and `/compact` invokes the native action.
 - [ ] Verify drafts remain attached to the correct session and an ambiguous
   send retry reuses its original request ID.
 - [ ] Verify a transcript question marker opens the inline question pane and
   returning preserves the transcript viewport and draft.
 - [ ] Verify compact scrolling and controls on the target short, wide display.
+- [ ] On Android Chrome, dictate a reply while a question arrives. Verify the
+  composer retains focus, Return does not send, the action buttons stay above
+  the keyboard, and answering returns to the same draft and reading position.
+- [ ] Verify Android Back dismisses the keyboard first and restores the
+  previous dashboard screen and session-list position when used again.
 - [ ] Run `make check`.
