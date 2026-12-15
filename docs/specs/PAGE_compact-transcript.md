@@ -8,11 +8,11 @@ compaction without leaving the dashboard.
 
 ## Sources
 
-- `public/index.html`: transcript header, agent picker, composer, status regions.
+- `public/index.html`: transcript header, agent/model pickers, composer, status regions.
 - `public/app.js`: session-scoped UI state, transcript polling, prompt submission,
   agent switching, and compaction.
-- `public/style.css`: constrained transcript scrolling and touch-friendly
-  composer controls.
+- `public/style.css`: constrained transcript scrolling, compact header pickers,
+  and touch-friendly composer controls.
 - `server.py`: authenticated transcript and action proxy routes.
 - `tests/test_dashboard.py`: proxy validation, auth, upstream behavior, and
   rendered-control assertions.
@@ -38,18 +38,19 @@ compaction without leaving the dashboard.
   model list; disabled and deprecated models are excluded. Names and IDs are
   not hardcoded. If the current agent is not selectable, the user must choose
   an available primary agent before sending.
-- The composer line directly above the text box shows the actual current agent
-  and model. The Agent is a custom pop-up listing all eligible project agents
-  returned by OpenCode; the visible Model button opens a custom searchable
-  override list for enabled chat models. Changing Agent applies its configured
-  model when available. **Use agent default** restores that model after an override.
-  If applying the configured model fails, sending is blocked until a model is
-  selected successfully. Both menus support pointer/touch selection, Up/Down
-  and Home/End navigation, Enter to choose, and Escape to close. The displayed
-  selection changes only after API confirmation. Choices and the active
-  agent/model are refreshed every 15 seconds; after changing the agent, the
-  dashboard immediately refreshes choices so the displayed model stays
-  accurate.
+- The transcript header shows the actual current agent and model as compact
+  `Agent <name> · Model <name>` labels. Clicking either value opens its custom
+  pop-up without moving the controls into the composer. The Agent menu lists
+  all eligible project agents returned by OpenCode; the Model menu provides a
+  searchable override list for enabled chat models. Changing Agent applies its
+  configured model when available. **Use agent default** restores that model
+  after an override. If applying the configured model fails, sending is blocked
+  until a model is selected successfully. Both menus support pointer/touch
+  selection, Up/Down and Home/End navigation, Enter to choose, and Escape to
+  close. The displayed selection changes only after API confirmation. Choices
+  and the active agent/model are refreshed every 15 seconds; after changing
+  the agent, the dashboard immediately refreshes choices so the displayed
+  model stays accurate.
 - The context line shows readiness or `OpenCode is working`. While the live
   session state is `working`, it adds the OpenCode-style 5×5 square-grid
   activity spinner and a Working label.
@@ -166,8 +167,9 @@ compaction content are not written to SQLite or server logs.
 
 ## Acceptance checks
 
-- [ ] Verify the active Agent and Model appear above the composer; custom
-  pop-ups use project-scoped OpenCode choices, apply configured agent models,
+- [ ] Verify the active Agent and Model appear in the transcript header as
+  compact clickable labels; the existing pop-ups use project-scoped OpenCode
+  choices, preserve searchable model selection, apply configured agent models,
   restore agent defaults, and reflect changes made in another client.
 - [ ] Verify newly created sessions start on Plan and fail clearly when Plan is
   unavailable for a project.
