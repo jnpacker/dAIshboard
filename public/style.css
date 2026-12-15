@@ -2623,7 +2623,7 @@ body.compact-transcript-active .compact-detail {
 
 .tquestion-answers-title {
   margin-bottom: 6px;
-  color: var(--text-soft);
+  color: var(--amber);
   font-size: 0.7857rem;
   font-weight: 650;
   letter-spacing: 0.06em;
