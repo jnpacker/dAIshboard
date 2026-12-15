@@ -25,6 +25,7 @@ const RECENT_SESSION_LIMIT = 15;
 const TRANSCRIPT_PAGE_SIZE = 20; // messages per /messages proxy page
 const TRANSCRIPT_TOOL_OUTPUT_MAX = 8000; // chars shown per expanded tool call
 const TRANSCRIPT_REFRESH_MS = 4000; // live-follow poll while a transcript is open
+const TRANSCRIPT_AGENT_REFRESH_MS = 15000; // sync agent selection with other OpenCode clients
 const TRANSCRIPT_FOLLOW_PX = 32; // "at the end" tolerance for following new messages
 const THEMES = new Set([
   "green", "amber", "black", "dark-grey", "lavender", "mint", "rose", "sky",
@@ -68,7 +69,11 @@ let pendingQuestionNotes = []; // pending forms available to the compact questio
 let lastActioned = null; // { id, row } — session the user last acted on
 let lastTodayData = null; // { today, month } for the compact usage line
 let questionSettleTimer = null;
-let transcript = null; // open read-only transcript: { sessionId, messages, olderCursor, loadingOlder, error }
+let transcript = null; // open session transcript and its per-session composer state
+const transcriptDrafts = new Map(); // per-tab drafts, keyed by session ID
+const transcriptSendAttempts = new Map(); // retain idempotency IDs across session switches
+const transcriptCompactAttempts = new Map();
+const transcriptCompactions = new Map(); // session id -> { since, knownIds }
 
 /* ---------- helpers ---------- */
 
@@ -757,12 +762,13 @@ function handleCompactDetailClick(event) {
   openTranscript(sessionId);
 }
 
-/* ---------- compact view: read-only session transcript ---------- */
+/* ---------- compact view: session transcript and reply composer ---------- */
 
 /* Tapping the selected session's detail opens its OpenCode conversation in
  * the left card (the same two-thirds layout the inline question uses).
  * Messages are fetched one page at a time through the dashboard proxy and
- * rendered as untrusted input; nothing is stored in the dashboard. Load
+ * rendered as untrusted input; nothing is stored in the dashboard. Replies
+ * and context actions also go through narrow authenticated proxies. Load
  * older pages back through history with the cursor OpenCode provides.
  * While a pending question is open the transcript merely hides — closing
  * the question restores it at the same scroll position. */
@@ -771,9 +777,21 @@ function transcriptEndpoint(sessionId) {
   return `/api/opencode/session/${encodeURIComponent(sessionId)}/messages`;
 }
 
+function transcriptActionEndpoint(sessionId, action) {
+  return `/api/opencode/session/${encodeURIComponent(sessionId)}/${action}`;
+}
+
+function transcriptActionId() {
+  const random = window.crypto && typeof window.crypto.randomUUID === "function"
+    ? window.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `msg_${random}`;
+}
+
 function openTranscript(sessionId) {
   if (!sessionId) return;
   if (transcript && transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+  const compactState = transcriptCompactions.get(sessionId);
   transcript = {
     sessionId,
     messages: [],
@@ -783,6 +801,23 @@ function openTranscript(sessionId) {
     following: true,
     refreshTimer: null,
     error: "",
+    agents: [],
+    agentId: "",
+    agentLoading: true,
+    agentError: "",
+    agentStatus: "",
+    agentSwitching: false,
+    refreshingAgent: false,
+    lastAgentRefresh: 0,
+    pendingAgentId: "",
+    sending: false,
+    sendAttempt: transcriptSendAttempts.get(sessionId) || null,
+    composeStatus: "",
+    compacting: false,
+    compactAttempt: transcriptCompactAttempts.get(sessionId) || null,
+    compactQueuedSince: compactState ? compactState.since : 0,
+    compactKnownIds: new Set(compactState ? compactState.knownIds : []),
+    compactStatus: "",
   };
   const row = findSessionRow(sessionId);
   const openLink = $("transcript-open");
@@ -793,9 +828,12 @@ function openTranscript(sessionId) {
     openLink.href = row && row.open_url ? row.open_url : "#";
   }
   $("transcript-body").innerHTML = '<div class="compact-hint">Loading conversation…</div>';
+  $("transcript-prompt").value = transcriptDrafts.get(sessionId) || "";
+  renderTranscriptComposer(transcript);
   document.body.classList.add("compact-transcript-active");
   renderCompactStatus();
   void fetchTranscriptPage(transcript, null);
+  void fetchTranscriptAgents(transcript);
   transcript.refreshTimer = setInterval(
     () => void refreshTranscript(transcript),
     TRANSCRIPT_REFRESH_MS
@@ -805,6 +843,7 @@ function openTranscript(sessionId) {
 function closeTranscript() {
   if (!transcript) return;
   if (transcript.refreshTimer) clearInterval(transcript.refreshTimer);
+  transcriptDrafts.set(transcript.sessionId, $("transcript-prompt").value);
   transcript = null;
   document.body.classList.remove("compact-transcript-active");
   renderCompactStatus();
@@ -815,6 +854,330 @@ function closeTranscript() {
 function followTranscriptSelection(sessionId) {
   if (!transcript || transcript.sessionId === sessionId) return;
   openTranscript(sessionId);
+}
+
+function renderTranscriptComposer(t) {
+  if (transcript !== t) return;
+  const select = $("transcript-agent");
+  const textarea = $("transcript-prompt");
+  const send = $("transcript-send");
+  const compact = $("transcript-compact");
+  if (!select || !textarea || !send || !compact) return;
+
+  let options = "";
+  if (t.agentLoading) {
+    options = '<option value="">Loading agents…</option>';
+  } else if (t.agentError) {
+    options = '<option value="">Agents unavailable</option>';
+  } else if (!t.agents.length) {
+    options = '<option value="">No primary agents available</option>';
+  } else {
+    options = t.agentId ? "" : '<option value="" disabled>Select an agent…</option>';
+    options += t.agents.map((agent) =>
+      `<option value="${esc(agent.id)}">${esc(agent.name)}</option>`
+    ).join("");
+  }
+  const optionsKey = `${t.sessionId}:${options}`;
+  if (select.dataset.optionsKey !== optionsKey) {
+    select.innerHTML = options;
+    select.dataset.optionsKey = optionsKey;
+  }
+  select.value = (t.agentSwitching && t.pendingAgentId) || t.agentId || "";
+  select.disabled =
+    t.agentLoading || Boolean(t.agentError) || !t.agents.length ||
+    t.agentSwitching || t.sending || t.compacting;
+
+  const uncertainSend = Boolean(t.sendAttempt && t.sendAttempt.uncertain);
+  textarea.disabled = uncertainSend;
+  send.textContent = t.sending ? "Sending…" : uncertainSend ? "Retry send" : "Send ↵";
+  send.disabled =
+    t.agentLoading || Boolean(t.agentError) || !t.agents.length || !t.agentId ||
+    t.agentSwitching || t.sending || !textarea.value.trim() ||
+    (uncertainSend && textarea.value !== t.sendAttempt.text);
+  compact.disabled = t.compacting || Boolean(t.compactQueuedSince);
+  compact.textContent = t.compacting
+    ? "Compacting…"
+    : t.compactQueuedSince
+      ? "Compaction queued"
+      : t.compactAttempt && t.compactAttempt.uncertain
+        ? "Retry compact"
+        : "Compact";
+  $("transcript-agent-status").textContent =
+    t.agentError || t.agentStatus || (t.agentLoading ? "Loading session agents…" : "");
+  $("transcript-compact-status").textContent = t.compactStatus || "";
+  $("transcript-compose-status").textContent = t.composeStatus || "";
+}
+
+async function fetchTranscriptAgents(t) {
+  try {
+    const response = await fetch(
+      transcriptActionEndpoint(t.sessionId, "agents"),
+      { cache: "no-store" }
+    );
+    const payload = await response.json();
+    if (transcript !== t) return;
+    if (handleAuthLoss(response)) return;
+    if (!response.ok) throw new Error(payload.error || "Could not load session agents.");
+    t.agents = Array.isArray(payload.agents)
+      ? payload.agents.filter((agent) =>
+        agent && typeof agent.id === "string" && typeof agent.name === "string"
+      )
+      : [];
+    t.agentId =
+      typeof payload.agent === "string" &&
+      t.agents.some((agent) => agent.id === payload.agent)
+        ? payload.agent
+        : "";
+    t.agentError = "";
+    t.agentStatus = t.agents.length
+      ? t.agentId
+        ? ""
+        : "Choose an available primary agent before sending."
+      : "OpenCode has no selectable primary agents for this project.";
+  } catch (error) {
+    if (transcript !== t) return;
+    t.agentError = error.message || "Could not load session agents.";
+    t.agentStatus = "";
+  } finally {
+    if (transcript === t) {
+      t.agentLoading = false;
+      t.lastAgentRefresh = Date.now();
+      renderTranscriptComposer(t);
+    }
+  }
+}
+
+async function refreshTranscriptAgent(t) {
+  if (
+    transcript !== t ||
+    t.agentLoading ||
+    t.agentSwitching ||
+    t.refreshingAgent ||
+    Date.now() - t.lastAgentRefresh < TRANSCRIPT_AGENT_REFRESH_MS
+  ) {
+    return;
+  }
+  t.refreshingAgent = true;
+  t.lastAgentRefresh = Date.now();
+  try {
+    const response = await fetch(
+      transcriptActionEndpoint(t.sessionId, "agents"),
+      { cache: "no-store" }
+    );
+    const payload = await response.json();
+    if (transcript !== t || handleAuthLoss(response) || !response.ok) return;
+    if (Array.isArray(payload.agents)) {
+      t.agents = payload.agents.filter((agent) =>
+        agent && typeof agent.id === "string" && typeof agent.name === "string"
+      );
+    }
+    if (typeof payload.agent !== "string" || !payload.agent || payload.agent === t.agentId) {
+      renderTranscriptComposer(t);
+      return;
+    }
+    const selected = t.agents.find((agent) => agent.id === payload.agent);
+    t.agentId = selected ? payload.agent : "";
+    t.agentStatus = selected
+      ? `Session agent changed in OpenCode to ${selected.name}.`
+      : "Session agent changed to an unavailable agent. Choose an available primary agent before sending.";
+    renderTranscriptComposer(t);
+  } catch (_error) {
+    // Agent refresh is advisory; preserve the last confirmed selection.
+  } finally {
+    t.refreshingAgent = false;
+  }
+}
+
+async function changeTranscriptAgent(agentId) {
+  const t = transcript;
+  if (!t || !agentId || agentId === t.agentId || t.agentSwitching || t.sending) return;
+  const previousAgent = t.agentId;
+  const selected = t.agents.find((agent) => agent.id === agentId);
+  const name = selected ? selected.name : agentId;
+  t.agentSwitching = true;
+  t.pendingAgentId = agentId;
+  t.agentStatus = `Switching to ${name}…`;
+  renderTranscriptComposer(t);
+  try {
+    const response = await fetch(transcriptActionEndpoint(t.sessionId, "agent"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent: agentId }),
+    });
+    const payload = await response.json();
+    if (transcript !== t) return;
+    if (handleAuthLoss(response)) return;
+    if (!response.ok) throw new Error(payload.error || "Could not switch session agent.");
+    t.agentId = agentId;
+    t.pendingAgentId = "";
+    t.agentStatus = `Using ${name}.`;
+  } catch (error) {
+    if (transcript !== t) return;
+    t.agentId = previousAgent;
+    t.pendingAgentId = "";
+    t.agentStatus = error.message || "Could not switch session agent.";
+  } finally {
+    if (transcript === t) {
+      t.agentSwitching = false;
+      t.pendingAgentId = "";
+      renderTranscriptComposer(t);
+    }
+  }
+}
+
+async function sendTranscriptPrompt() {
+  const t = transcript;
+  const textarea = $("transcript-prompt");
+  if (!t || !textarea || t.sending || t.agentSwitching) return;
+  const text = textarea.value;
+  if (!text.trim()) return;
+  if (text.trim() === "/compact") {
+    await compactTranscriptContext(text);
+    return;
+  }
+  if (!t.agentId) return;
+  if (t.sendAttempt && t.sendAttempt.text !== text) {
+    t.composeStatus = "Delivery is unconfirmed. Retry the unchanged draft before sending another reply.";
+    renderTranscriptComposer(t);
+    return;
+  }
+  if (!t.sendAttempt) {
+    t.sendAttempt = { id: transcriptActionId(), text, uncertain: false };
+    transcriptSendAttempts.set(t.sessionId, t.sendAttempt);
+  }
+  const attempt = t.sendAttempt;
+  t.sending = true;
+  t.composeStatus = "Sending to OpenCode…";
+  renderTranscriptComposer(t);
+  let definitiveFailure = false;
+  try {
+    const response = await fetch(transcriptActionEndpoint(t.sessionId, "prompt"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: attempt.id, text: attempt.text }),
+    });
+    const payload = await response.json();
+    if (transcript !== t) return;
+    if (handleAuthLoss(response)) return;
+    if (!response.ok) {
+      if (response.status === 502) {
+        attempt.uncertain = true;
+      } else {
+        t.sendAttempt = null;
+        transcriptSendAttempts.delete(t.sessionId);
+        definitiveFailure = true;
+      }
+      throw new Error(payload.error || "OpenCode could not accept this reply.");
+    }
+    t.sendAttempt = null;
+    transcriptSendAttempts.delete(t.sessionId);
+    if (textarea.value === attempt.text) {
+      textarea.value = "";
+      transcriptDrafts.set(t.sessionId, "");
+    }
+    t.composeStatus = "Reply accepted and queued in OpenCode.";
+    void refreshTranscript(t);
+  } catch (error) {
+    if (transcript !== t) return;
+    if (!definitiveFailure && t.sendAttempt) {
+      // A network failure has an ambiguous outcome. Keep this exact request ID
+      // so the user can retry without creating a duplicate OpenCode turn.
+      t.sendAttempt.uncertain = true;
+    }
+    t.composeStatus = error.message || "Delivery is unconfirmed; retry this reply.";
+  } finally {
+    if (transcript === t) {
+      t.sending = false;
+      renderTranscriptComposer(t);
+    }
+  }
+}
+
+async function compactTranscriptContext(commandDraft = null) {
+  const t = transcript;
+  if (!t || t.compacting) return;
+  if (!t.compactAttempt) {
+    t.compactAttempt = { id: transcriptActionId(), uncertain: false };
+    transcriptCompactAttempts.set(t.sessionId, t.compactAttempt);
+    t.compactKnownIds = new Set(
+      t.messages
+        .filter((message) => message && message.type === "compaction" && message.id)
+        .map((message) => message.id)
+    );
+    transcriptCompactions.set(t.sessionId, {
+      since: 0,
+      knownIds: Array.from(t.compactKnownIds),
+    });
+  }
+  const attempt = t.compactAttempt;
+  t.compacting = true;
+  t.compactStatus = "Requesting context compaction…";
+  renderTranscriptComposer(t);
+  let definitiveFailure = false;
+  try {
+    const response = await fetch(transcriptActionEndpoint(t.sessionId, "compact"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: attempt.id }),
+    });
+    const payload = await response.json();
+    if (transcript !== t) return;
+    if (handleAuthLoss(response)) return;
+    if (!response.ok) {
+      if (response.status === 502) {
+        attempt.uncertain = true;
+      } else {
+        t.compactAttempt = null;
+        transcriptCompactAttempts.delete(t.sessionId);
+        transcriptCompactions.delete(t.sessionId);
+        definitiveFailure = true;
+      }
+      throw new Error(payload.error || "OpenCode could not compact this session.");
+    }
+    t.compactAttempt = null;
+    transcriptCompactAttempts.delete(t.sessionId);
+    t.compactQueuedSince = Date.now();
+    transcriptCompactions.set(t.sessionId, {
+      since: t.compactQueuedSince,
+      knownIds: Array.from(t.compactKnownIds),
+    });
+    t.compactStatus = "Compaction queued in OpenCode.";
+    if (commandDraft && $("transcript-prompt").value === commandDraft) {
+      $("transcript-prompt").value = "";
+      transcriptDrafts.set(t.sessionId, "");
+    }
+    void refreshTranscript(t);
+  } catch (error) {
+    if (transcript !== t) return;
+    if (!definitiveFailure && t.compactAttempt) {
+      t.compactAttempt.uncertain = true;
+    }
+    t.compactStatus = error.message || "Compaction delivery is unconfirmed; retry to check.";
+  } finally {
+    if (transcript === t) {
+      t.compacting = false;
+      renderTranscriptComposer(t);
+    }
+  }
+}
+
+function acknowledgeTranscriptCompaction(t) {
+  if (!t.compactQueuedSince) return;
+  const completed = t.messages.some((message) => {
+    if (!message || message.type !== "compaction") return false;
+    const created = Number(message.time && message.time.created);
+    return (
+      Number.isFinite(created) &&
+      created >= t.compactQueuedSince - 60000 &&
+      (!message.id || !t.compactKnownIds.has(message.id))
+    );
+  });
+  if (!completed) return;
+  t.compactQueuedSince = 0;
+  t.compactKnownIds = new Set();
+  t.compactStatus = "Context compacted in OpenCode.";
+  transcriptCompactions.delete(t.sessionId);
+  renderTranscriptComposer(t);
 }
 
 async function fetchTranscriptPage(t, cursor, mode = "page") {
@@ -836,6 +1199,7 @@ async function fetchTranscriptPage(t, cursor, mode = "page") {
     if (mode === "refresh") {
       t.olderCursor = typeof payload.cursor === "string" && payload.cursor ? payload.cursor : null;
       if (mergeTranscriptMessages(t, page)) renderTranscript(t, "refresh");
+      acknowledgeTranscriptCompaction(t);
     } else {
       t.loadingOlder = false;
       if (cursor) {
@@ -861,6 +1225,7 @@ async function fetchTranscriptPage(t, cursor, mode = "page") {
 async function refreshTranscript(t) {
   if (transcript !== t || t.refreshing || t.loadingOlder) return;
   t.refreshing = true;
+  void refreshTranscriptAgent(t);
   try {
     await fetchTranscriptPage(t, null, "refresh");
   } finally {
@@ -3684,6 +4049,33 @@ $("status-blocks").addEventListener("click", handleStatusBlockClick);
 $("compact-question-prev").addEventListener("click", () => navigateCompactQuestion(-1));
 $("compact-question-next").addEventListener("click", () => navigateCompactQuestion(1));
 $("transcript-back").addEventListener("click", closeTranscript);
+$("transcript-agent").addEventListener("change", (event) => {
+  void changeTranscriptAgent(event.currentTarget.value);
+});
+$("transcript-compact").addEventListener("click", () => {
+  void compactTranscriptContext();
+});
+$("transcript-prompt").addEventListener("input", (event) => {
+  if (!transcript) return;
+  transcriptDrafts.set(transcript.sessionId, event.currentTarget.value);
+  renderTranscriptComposer(transcript);
+});
+$("transcript-prompt").addEventListener("keydown", (event) => {
+  if (
+    event.key !== "Enter" ||
+    event.shiftKey ||
+    event.isComposing ||
+    event.keyCode === 229
+  ) {
+    return;
+  }
+  event.preventDefault();
+  $("transcript-prompt-form").requestSubmit();
+});
+$("transcript-prompt-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void sendTranscriptPrompt();
+});
 $("transcript-body").addEventListener("click", (event) => {
   if (event.target.closest(".transcript-older")) loadTranscriptOlder();
 });

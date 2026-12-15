@@ -221,6 +221,9 @@
               <a class="compact-question-arrow transcript-open-link" id="transcript-open" href="#"
                  target="_blank" rel="noopener noreferrer" aria-label="Open this session in OpenCode"
                  title="Open this session in OpenCode">↗</a>
+              <button class="compact-question-arrow transcript-compact-button" id="transcript-compact"
+                      type="button" aria-label="Compact session context"
+                      title="Compact session context">Compact</button>
               <button class="compact-question-arrow" id="transcript-back" type="button"
                       aria-label="Back to session detail" title="Back to session detail">‹</button>
             </div>
@@ -236,6 +239,29 @@
             <div id="compact-session-detail"></div>
             <div id="compact-transcript-host" hidden>
               <div class="transcript-body" id="transcript-body"></div>
+              <div class="transcript-composer">
+                <label class="transcript-agent-picker" for="transcript-agent">
+                  <span>Agent</span>
+                  <select id="transcript-agent" disabled aria-describedby="transcript-agent-status">
+                    <option value="">Loading agents…</option>
+                  </select>
+                </label>
+                <p class="transcript-agent-status" id="transcript-agent-status"
+                   role="status" aria-live="polite"></p>
+                <p class="transcript-compact-status" id="transcript-compact-status"
+                   role="status" aria-live="polite"></p>
+                <form id="transcript-prompt-form">
+                  <label class="sr-only" for="transcript-prompt">Reply to this session</label>
+                  <textarea id="transcript-prompt" rows="2" maxlength="30000"
+                            placeholder="Reply to this session…" disabled></textarea>
+                  <div class="transcript-composer-footer">
+                    <span class="transcript-keyboard-hint">Enter to send · Shift+Enter for a new line</span>
+                    <button class="transcript-send" id="transcript-send" type="submit" disabled>Send ↵</button>
+                  </div>
+                  <p class="transcript-compose-status" id="transcript-compose-status"
+                     role="status" aria-live="polite"></p>
+                </form>
+              </div>
             </div>
             <div id="compact-question-host" hidden></div>
           </div>

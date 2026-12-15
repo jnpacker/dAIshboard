@@ -107,13 +107,18 @@ MAX_NOTIFICATIONS = 50
 MAX_SESSION_ROWS = 14
 MAX_FORM_REPLY_BYTES = 1024 * 1024
 MAX_PROJECT_REQUEST_BYTES = 4096
+MAX_TRANSCRIPT_PROMPT_BYTES = 64 * 1024
 FORM_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+TRANSCRIPT_MESSAGE_ID_RE = re.compile(r"^msg_[A-Za-z0-9_-]{1,190}$")
 
 # Read-only transcript proxy: one page of OpenCode session messages at a time.
 # Messages pass through to the browser and are never written to the store.
 # The cursor is opaque and only ever echoed back to OpenCode fully URL-encoded
 # as a query value, so a generous charset just avoids rejecting valid tokens.
 TRANSCRIPT_ROUTE_RE = re.compile(r"^/api/opencode/session/([^/]+)/messages$")
+TRANSCRIPT_ACTION_ROUTE_RE = re.compile(
+    r"^/api/opencode/session/([^/]+)/(agents|agent|prompt|compact)$"
+)
 TRANSCRIPT_CURSOR_RE = re.compile(r"^[A-Za-z0-9_+=/:.-]{0,2000}$")
 TRANSCRIPT_PAGE_DEFAULT = 20
 TRANSCRIPT_PAGE_MAX = 50
@@ -1750,6 +1755,181 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 },
             )
 
+        def _transcript_route(self):
+            match = TRANSCRIPT_ACTION_ROUTE_RE.fullmatch(
+                urllib.parse.urlsplit(self.path).path
+            )
+            if not match:
+                return None
+            session_id, action = match.groups()
+            if not FORM_ID_RE.fullmatch(session_id):
+                return None
+            return session_id, action
+
+        def _read_transcript_action(self):
+            """Read a small JSON body for a transcript action, never log it."""
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return None
+            if length <= 0 or length > MAX_TRANSCRIPT_PROMPT_BYTES:
+                return None
+            try:
+                payload = json.loads(self.rfile.read(length))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return None
+            return payload if isinstance(payload, dict) else None
+
+        def _transcript_upstream_error(self, exc, action):
+            status_code = exc.code
+            exc.close()
+            if status_code == 404:
+                self._send_json(404, {"error": "Session or OpenCode resource not found."})
+            elif status_code in (400, 422):
+                self._send_json(400, {"error": "OpenCode rejected this request."})
+            elif status_code == 409:
+                self._send_json(
+                    409,
+                    {
+                        "error": (
+                            "OpenCode could not apply this action in the session's current state."
+                        )
+                    },
+                )
+            else:
+                self._send_json(502, {"error": f"OpenCode could not {action}."})
+
+        def _serve_transcript_agents(self, session_id):
+            """Return visible primary agents for the selected session's project."""
+            url, password = opencode_auth()
+            if not url:
+                self._send_json(503, {"error": "OpenCode is not available."})
+                return
+            session_endpoint = (
+                f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}"
+            )
+            try:
+                session = unwrap(opencode_api_request(session_endpoint, password, "GET"))
+            except urllib.error.HTTPError as exc:
+                self._transcript_upstream_error(exc, "load the session")
+                return
+            except NETWORK_ERRORS:
+                self._send_json(502, {"error": "Could not reach OpenCode."})
+                return
+            if not isinstance(session, dict):
+                self._send_json(502, {"error": "OpenCode returned an invalid session."})
+                return
+            location = session.get("location")
+            directory = location.get("directory") if isinstance(location, dict) else None
+            if not isinstance(directory, str) or not directory:
+                self._send_json(502, {"error": "OpenCode did not return the session project."})
+                return
+            query = urllib.parse.urlencode({"location[directory]": directory})
+            try:
+                result = unwrap(opencode_api_request(f"{url}/api/agent?{query}", password, "GET"))
+            except urllib.error.HTTPError as exc:
+                self._transcript_upstream_error(exc, "load available agents")
+                return
+            except NETWORK_ERRORS:
+                self._send_json(502, {"error": "Could not reach OpenCode."})
+                return
+            if not isinstance(result, list):
+                self._send_json(502, {"error": "OpenCode returned an invalid agent list."})
+                return
+            agents = [
+                {
+                    "id": agent["id"],
+                    "name": agent["name"],
+                    "mode": agent.get("mode"),
+                }
+                for agent in result
+                if isinstance(agent, dict)
+                and isinstance(agent.get("id"), str)
+                and isinstance(agent.get("name"), str)
+                and not agent.get("hidden", False)
+                and agent.get("mode") in (None, "primary", "all")
+            ]
+            self._send_json(
+                200,
+                {
+                    "agents": agents,
+                    "agent": session.get("agent") if isinstance(session.get("agent"), str) else "",
+                },
+            )
+
+        def _proxy_transcript_action(self, session_id, action):
+            """Proxy prompt, agent-switch, or context-compaction requests."""
+            payload = self._read_transcript_action()
+            if payload is None:
+                self._send_json(400, {"error": "A valid request body is required."})
+                return
+
+            if action == "prompt":
+                text = payload.get("text")
+                message_id = payload.get("id")
+                try:
+                    text_size = len(text.encode("utf-8")) if isinstance(text, str) else 0
+                except UnicodeEncodeError:
+                    text_size = MAX_TRANSCRIPT_PROMPT_BYTES
+                if (
+                    set(payload) != {"id", "text"}
+                    or not isinstance(text, str)
+                    or not text.strip()
+                    or "\x00" in text
+                    or text_size > MAX_TRANSCRIPT_PROMPT_BYTES - 512
+                    or not isinstance(message_id, str)
+                    or not TRANSCRIPT_MESSAGE_ID_RE.fullmatch(message_id)
+                ):
+                    self._send_json(400, {"error": "A valid message and retry ID are required."})
+                    return
+                body = {"id": message_id, "text": text, "delivery": "queue"}
+            elif action == "agent":
+                agent_id = payload.get("agent")
+                if (
+                    set(payload) != {"agent"}
+                    or not isinstance(agent_id, str)
+                    or not 1 <= len(agent_id) <= 200
+                    or agent_id.strip() != agent_id
+                    or any(ord(char) < 32 for char in agent_id)
+                ):
+                    self._send_json(400, {"error": "A valid agent is required."})
+                    return
+                body = {"agent": agent_id}
+            elif action == "compact":
+                message_id = payload.get("id")
+                if (
+                    set(payload) != {"id"}
+                    or not isinstance(message_id, str)
+                    or not TRANSCRIPT_MESSAGE_ID_RE.fullmatch(message_id)
+                ):
+                    self._send_json(400, {"error": "A valid compaction request ID is required."})
+                    return
+                body = {"id": message_id, "delivery": "steer"}
+            else:
+                self._send_json(404, {"error": "Not found."})
+                return
+
+            url, password = opencode_auth()
+            if not url:
+                self._send_json(503, {"error": "OpenCode is not available."})
+                return
+            endpoint = (
+                f"{url}/api/session/{urllib.parse.quote(session_id, safe='')}/{action}"
+            )
+            try:
+                opencode_api_request(endpoint, password, "POST", body)
+            except urllib.error.HTTPError as exc:
+                self._transcript_upstream_error(exc, action)
+                return
+            except NETWORK_ERRORS:
+                self._send_json(
+                    502,
+                    {"error": "Could not reach OpenCode; delivery is unconfirmed."},
+                )
+                return
+            # Do not echo prompt bodies or persist message/compaction content.
+            self._send_json(200, {"ok": True})
+
         def _proxy_form(self, method: str) -> None:
             route = self._form_route()
             if not route:
@@ -1871,6 +2051,14 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
             if TRANSCRIPT_ROUTE_RE.fullmatch(path):
                 self._serve_transcript(urllib.parse.parse_qs(parsed.query))
                 return
+            transcript_route = self._transcript_route()
+            if transcript_route:
+                session_id, action = transcript_route
+                if action != "agents":
+                    self._send_json(405, {"error": "Method not allowed."})
+                    return
+                self._serve_transcript_agents(session_id)
+                return
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("GET")
                 return
@@ -1919,6 +2107,14 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 self._auth_logout()
                 return
             if not self._allowed(path, True):
+                return
+            transcript_route = self._transcript_route()
+            if transcript_route:
+                session_id, action = transcript_route
+                if action == "agents":
+                    self._send_json(405, {"error": "Method not allowed."})
+                    return
+                self._proxy_transcript_action(session_id, action)
                 return
             viewed = re.fullmatch(r"/api/opencode/session/([^/]+)/viewed", path)
             if viewed:

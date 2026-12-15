@@ -78,7 +78,7 @@ A local, dependency-free dashboard that shows, in one page:
   carry no launch indicator since tapping them only selects. The left card
   wraps long titles, agent and model names, and metadata to use its width, and
   it scrolls when the content is taller than the card; tapping the left detail
-  opens that session's conversation as a read-only transcript in the left card
+  opens that session's conversation in a transcript pane in the left card
   (expanding it to two-thirds of the compact layout, with **Agents & Sessions**
   still on the right and the **System** card hidden) and marks it viewed. The
   transcript renders in the OpenCode web UI output style — user and assistant
@@ -97,7 +97,20 @@ A local, dependency-free dashboard that shows, in one page:
   fetched through the dashboard's own authenticated proxy, rendered as
   untrusted input, and never written to the dashboard database. Selecting a
   pending question instead shows its details and answer controls in the left
-  card, with long question text wrapping the same way. Previous/next arrows
+  card, with long question text wrapping the same way. The transcript composer
+  can send a multiline follow-up to the same session: Enter sends, Shift+Enter
+  inserts a newline, and the agent picker lists eligible primary agents
+  configured in OpenCode for that session's project rather than a dashboard
+  hardcoded list. The composer uses the transcript's readable prose typography.
+  Replies are queued through OpenCode, drafts are kept per
+  session in the current page only, and an ambiguous network result can be
+  retried with the same request ID. **Compact** invokes OpenCode's native
+  context-compaction action; entering `/compact` invokes that same action
+  instead of sending the command as prompt text. Stop/cancel and general
+  slash-command support are not included. See the
+  [compact transcript interaction spec](docs/specs/PAGE_compact-transcript.md)
+  for the API and behavior contract.
+  Previous/next arrows
   page through the
   form's individual questions; choosing a single-choice answer moves forward
   automatically, and choosing an answer on the final page submits the form.
@@ -493,7 +506,11 @@ server-side OpenCode form routes:
 transcript proxy
 `GET /api/opencode/session/{sessionID}/messages?limit&cursor` (one
 cursor-paginated page of OpenCode message history at a time; content passes
-straight to the browser and is never persisted), and read-only
+straight to the browser and is never persisted), transcript interaction
+routes `GET /api/opencode/session/{sessionID}/agents` and
+`POST /api/opencode/session/{sessionID}/{agent|prompt|compact}` (agent choices
+are scoped to the session's OpenCode project, and prompt text is proxied but
+never persisted), and read-only
 views over the persistent history:
 `GET /api/history/sessions?limit&offset&status&agent&model&project&q`,
 `GET /api/history/notifications?limit&offset&kind`, and `GET /api/costs`
@@ -502,7 +519,8 @@ current month, with `earliest_month` and `current_month` for the pager —
 plus a `today` section for the daily card). Session creation rechecks the
 selected directory against the current OpenCode project list and workspace
 folders before sending the request upstream. The server attaches local
-OpenCode credentials to upstream form and session requests.
+OpenCode credentials to upstream form, session, agent, prompt, and compaction
+requests.
 
 The sign-in API is the only part served without a session:
 `GET /api/auth/status` (what the gate should show), `POST /api/auth/setup`
