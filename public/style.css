@@ -827,6 +827,7 @@ ul.sessions, ul.notes {
 }
 
 .session-done-toggle {
+  --session-toggle-chevron-active: #334155;
   position: absolute;
   z-index: 1;
   top: 5px;
@@ -863,7 +864,7 @@ ul.sessions, ul.notes {
 
 .session-done-toggle [data-direction="up"] .done-chevron-up,
 .session-done-toggle [data-direction="down"] .done-chevron-down {
-  stroke: var(--session-toggle-mark);
+  stroke: var(--session-toggle-chevron-active);
   stroke-width: 2.75;
 }
 
