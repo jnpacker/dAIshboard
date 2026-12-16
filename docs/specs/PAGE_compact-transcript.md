@@ -79,12 +79,13 @@ compaction without leaving the dashboard.
   tooltip and accessible description explain the keyboard controls.
 - The reply textarea uses the assistant transcript's prose font, 1rem type
   size, 1.65 line height, normal letter spacing, and accent focus/caret
-  treatment. A custom, keyboard-accessible resize handle sits at the textarea's
-  top-right corner instead of the browser's bottom-right grip. Dragging upward
-  expands the box while its bottom edge stays anchored; dragging downward
-  shrinks it. Arrow keys adjust by 16px, Page Up/Down by 64px, and Home/End set
-  the minimum/maximum height. Desktop height is bounded by 320px and 40dvh,
-  with a 58px minimum; phone height uses a 44px minimum and 24dvh maximum.
+  treatment. A thick, keyboard-accessible horizontal drag bar is centered on
+  the textarea's top edge instead of a boxed button or the browser's
+  bottom-right grip. Dragging upward expands the box while its bottom edge stays
+  anchored; dragging downward shrinks it. Arrow keys adjust by 16px, Page Up/Down
+  by 64px, and Home/End set the minimum/maximum height. Desktop height is bounded
+  by 320px and 40dvh, with a 58px minimum; phone height uses a 44px minimum and
+  24dvh maximum.
   Touch input, visible keyboard focus, and viewport changes are supported.
 - Pasting PNG, JPEG, or WebP screenshots into the composer stages up to four
   previews. Each image is limited to 5 MiB and combined image bytes to 10 MiB.

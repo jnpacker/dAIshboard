@@ -1291,7 +1291,8 @@ function renderTranscriptComposer(t) {
   const uncertainSend = Boolean(t.sendAttempt && t.sendAttempt.uncertain);
   const canRetryUnchanged = !uncertainSend || transcriptDraftMatchesAttempt(t, t.sendAttempt);
   textarea.disabled = uncertainSend;
-  resizeHandle.disabled = textarea.disabled;
+  resizeHandle.setAttribute("aria-disabled", String(textarea.disabled));
+  resizeHandle.tabIndex = textarea.disabled ? -1 : 0;
   updateTranscriptPromptResizeValue();
   renderTranscriptSendLabel(t);
   send.disabled =
@@ -1399,7 +1400,13 @@ function initializeTranscriptPromptResize() {
   };
 
   handle.addEventListener("pointerdown", (event) => {
-    if (handle.disabled || !event.isPrimary || event.button !== 0) return;
+    if (
+      handle.getAttribute("aria-disabled") === "true" ||
+      !event.isPrimary ||
+      event.button !== 0
+    ) {
+      return;
+    }
     event.preventDefault();
     handle.focus({ preventScroll: true });
     drag = {
@@ -1413,7 +1420,7 @@ function initializeTranscriptPromptResize() {
   });
 
   handle.addEventListener("keydown", (event) => {
-    if (handle.disabled) return;
+    if (handle.getAttribute("aria-disabled") === "true") return;
     const { minHeight, maxHeight } = transcriptPromptResizeBounds(textarea);
     const currentHeight = textarea.getBoundingClientRect().height;
     let nextHeight;
