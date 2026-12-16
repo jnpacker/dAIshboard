@@ -92,7 +92,10 @@ compaction without leaving the dashboard.
   Images can be removed before sending, and an image-only reply is valid.
   OpenCode receives inline data-URL attachments with the prompt retry ID;
   ambiguous retries preserve the exact text and images. Image understanding
-  depends on the selected model supporting image input.
+  depends on the selected model supporting image input. The composer blocks
+  image pastes when the selected model is GLM 5.3 from the `enmaas` provider
+  and explains that a vision-capable model is needed; any plain text included
+  in the same clipboard paste is still inserted into the prompt.
 - On wide compact displays, a pending question for the selected session adds
   a clickable marker after the transcript output. It opens the existing inline
   question pane; returning preserves the transcript's scroll position and draft.
@@ -227,7 +230,10 @@ compaction content are not written to SQLite or server logs.
 - [ ] Verify the square-grid working spinner, reduced-motion behavior, inline
   icon Send, keyboard tooltip, and right-aligned reply status on the context line.
 - [ ] Verify screenshot paste, previews/removal, image limits, image-only
-  prompts, per-session drafts, and same-ID retries.
+  prompts, per-session drafts, and same-ID retries. With EnMaaS GLM 5.3
+  selected, verify pasted images are blocked with an explanation while any
+  accompanying plain text is preserved; verify a vision-capable model still
+  accepts image pastes.
 - [ ] Verify Enter sends and Shift+Enter inserts a line break on wide compact
   displays, and `/compact` invokes the native action.
 - [ ] Verify drafts remain attached to the correct session and an ambiguous
