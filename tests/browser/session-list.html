@@ -69,6 +69,24 @@
           weight(markDone, ".done-chevron-down") > weight(markDone, ".done-chevron-up") &&
           reopenDone.getAttribute("aria-label") === "Reopen age-0" &&
           weight(reopenDone, ".done-chevron-up") > weight(reopenDone, ".done-chevron-down"));
+        const pathBounds = (button, selector) =>
+          button.querySelector(selector).getBBox();
+        const markCheckBounds = pathBounds(markDone, ".done-check");
+        const markDownBounds = pathBounds(markDone, ".done-chevron-down");
+        const reopenUpBounds = pathBounds(reopenDone, ".done-chevron-up");
+        check(`${layout}: both chevrons are larger without resizing the checkmark`,
+          markDownBounds.width >= 12 && markDownBounds.height >= 6 &&
+          reopenUpBounds.width >= 12 && reopenUpBounds.height >= 6 &&
+          markCheckBounds.width === 8 && markCheckBounds.height === 6);
+        const color = (button, selector) =>
+          getComputedStyle(button.querySelector(selector)).stroke;
+        check(`${layout}: Mark done is green on pastel green and Reopen is blue on pastel blue`,
+          markDone.classList.contains("session-done-toggle--above-done") &&
+          getComputedStyle(markDone).backgroundColor === "rgb(220, 252, 231)" &&
+          color(markDone, ".done-check") === "rgb(22, 163, 74)" &&
+          reopenDone.classList.contains("session-done-toggle--below-done") &&
+          getComputedStyle(reopenDone).backgroundColor === "rgb(219, 234, 254)" &&
+          color(reopenDone, ".done-check") === "rgb(37, 99, 235)");
         const ageMarker = fixture.querySelector(".session-age-rule > span");
         check(`${layout}: age markers accept a Done drop`, sessionDropTarget(fixture, ageMarker).done);
         check(`${layout}: action-required and unviewed completion rows say why they are prominent`,

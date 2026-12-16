@@ -3050,13 +3050,14 @@ function sessionDoneToggleHtml(s) {
   const done = isSessionDone(s);
   const action = done ? "Reopen" : "Mark done";
   const direction = done ? "up" : "down";
-  return `<button class="session-done-toggle" type="button" draggable="true" data-session-done-toggle` +
+  const position = sessionGroupKey(s) === "done" ? "below-done" : "above-done";
+  return `<button class="session-done-toggle session-done-toggle--${position}" type="button" draggable="true" data-session-done-toggle` +
     ` data-session-id="${esc(s.id)}" aria-label="${action} ${esc(s.title || "session")}"` +
     ` title="${action}; drag anywhere on the row to move">` +
     `<svg aria-hidden="true" focusable="false" viewBox="0 0 20 28" data-direction="${direction}">` +
-    '<path class="done-chevron-up" d="M6 7l4-4 4 4"/>' +
+    '<path class="done-chevron-up" d="M4 8l6-6 6 6"/>' +
     '<path class="done-check" d="M6 14l3 3 5-6"/>' +
-    '<path class="done-chevron-down" d="M6 21l4 4 4-4"/>' +
+    '<path class="done-chevron-down" d="M4 20l6 6 6-6"/>' +
     '</svg></button>';
 }
 

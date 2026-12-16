@@ -3895,6 +3895,12 @@ class TestDashboardServer(unittest.TestCase):
         _, css, _ = self.get("/style.css")
         for expected in (
             ".session-done-toggle svg",
+            ".session-done-toggle--above-done",
+            ".session-done-toggle--below-done",
+            "--session-toggle-mark: #16a34a",
+            "--session-toggle-bg: #dcfce7",
+            "--session-toggle-mark: #2563eb",
+            "--session-toggle-bg: #dbeafe",
             ".sessions:not(.session-dragging) li.reopen-drop-empty",
             '.session-dragging li.session-group-rule[data-drop-group="done"]',
             ".session-draft-indicator",
@@ -3902,6 +3908,10 @@ class TestDashboardServer(unittest.TestCase):
             "@media (hover: none)",
         ):
             self.assertIn(expected, css)
+        fixture = (Path(__file__).parent / "browser" / "session-list.html").read_text()
+        self.assertIn("markDownBounds.width >= 12", fixture)
+        self.assertIn("rgb(220, 252, 231)", fixture)
+        self.assertIn("rgb(219, 234, 254)", fixture)
 
     def test_compact_view_toggle_and_session_cards(self):
         """The compact view for short, wide touch displays: a floating toggle,
