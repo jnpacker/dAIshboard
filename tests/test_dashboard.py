@@ -3871,6 +3871,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-prompt"', body)
         self.assertIn('id="transcript-prompt-resize"', body)
         self.assertIn('role="slider" aria-label="Reply box height"', body)
+        self.assertIn('class="transcript-prompt-resize-grip" aria-hidden="true"', body)
+        self.assertNotIn('<button class="transcript-prompt-resize"', body)
         self.assertIn('aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Home End"', body)
         self.assertLess(
             body.index('id="status-detail-heading"'),
@@ -4196,6 +4198,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".transcript-input-row {", css)
         self.assertIn(".transcript-prompt-field {", css)
         self.assertIn(".transcript-prompt-resize {", css)
+        self.assertIn("left: 50%;", css)
+        self.assertIn(".transcript-prompt-resize-grip {", css)
         self.assertIn("max-height: min(320px, max(58px, 40dvh));", css)
         self.assertIn("max-height: max(44px, 24dvh);", css)
         self.assertRegex(
@@ -4228,7 +4232,11 @@ class TestDashboardServer(unittest.TestCase):
         self.assertTrue(browser_test.exists())
         browser_test_source = browser_test.read_text()
         self.assertIn(
-            "dragging the top-right handle upward grows the reply box",
+            "resize affordance is a centered horizontal drag bar",
+            browser_test_source,
+        )
+        self.assertIn(
+            "dragging the centered handle upward grows the reply box",
             browser_test_source,
         )
         self.assertIn("keyboard resize is limited to the configured maximum", browser_test_source)

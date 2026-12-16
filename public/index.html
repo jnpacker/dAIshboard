@@ -321,17 +321,16 @@
                     <div class="transcript-prompt-field">
                       <textarea id="transcript-prompt" rows="2" maxlength="30000"
                                 placeholder="Reply to this session… (paste a screenshot)" disabled></textarea>
-                      <button class="transcript-prompt-resize" id="transcript-prompt-resize"
-                              type="button" role="slider" aria-label="Reply box height"
-                              aria-orientation="vertical" aria-valuemin="58" aria-valuemax="320"
-                              aria-valuenow="72" aria-valuetext="72 pixels high"
-                              aria-describedby="transcript-resize-help"
-                              aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Home End"
-                              title="Drag up to enlarge · Use arrow keys to resize" disabled>
-                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                          <path d="M8 9h8M8 13h8M9 5l3-3 3 3M9 19l3 3 3-3" />
-                        </svg>
-                      </button>
+                      <div class="transcript-prompt-resize" id="transcript-prompt-resize"
+                           role="slider" aria-label="Reply box height" aria-orientation="vertical"
+                           aria-valuemin="58" aria-valuemax="320" aria-valuenow="72"
+                           aria-valuetext="72 pixels high" aria-disabled="true" tabindex="-1"
+                           aria-controls="transcript-prompt"
+                           aria-describedby="transcript-resize-help"
+                           aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Home End"
+                           title="Drag up to enlarge · Use arrow keys to resize">
+                        <span class="transcript-prompt-resize-grip" aria-hidden="true"></span>
+                      </div>
                     </div>
                     <button class="transcript-send" id="transcript-send" type="submit"
                             aria-label="Send reply" aria-describedby="transcript-keyboard-help"
