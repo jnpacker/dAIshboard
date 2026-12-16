@@ -45,16 +45,17 @@ A local, dependency-free dashboard that shows, in one page:
   the notifications panel, and each click moves both one page; a list that
   runs out holds its empty state while the other keeps paging, a button
   disables only when neither list can move that way, and the filter or
-  search returns both lists to their newest page. Horizontal day rulers separate
-  each day's sessions, with stronger month rulers while paging back;
-  timestamps stay relative ("2h ago") for the last day and switch to
-  absolute dates for older items, and live rows overlay the stored ones so
+  search returns both lists to their newest page. Timestamps stay relative
+  ("2h ago") for the last day and switch to absolute dates for older items,
+  and live rows overlay the stored ones so
   status and totals stay fresh between history refreshes. Sessions are grouped
   by attention and state: Questions, Completed · not viewed, Working,
-  Completed · viewed, other recent sessions, then Done / older. A session
-  becomes Done after 24 hours without updates unless it is working, has a pending
-  question, or has an unsent draft; users can also mark Done early or reopen
-  it. Drag a row across a group divider, use its far-right Done/Reopen control,
+  Completed · viewed, other recent sessions, then Done / older. Only Done has
+  a heading, with Yesterday, Last week, and Last month markers as applicable.
+  A session becomes Done after 24 hours without updates unless it is working,
+  has a pending question, or has an unsent draft; users can also mark Done
+  early or reopen it. Drag a row across the Done divider, tap its far-right
+  checkmark control,
   or press **d** for the selected session. The dashboard-only Done choice
   persists and resets when new session activity arrives. Normal row clicks and
   taps continue opening the session or its pending question. See the
