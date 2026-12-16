@@ -24,6 +24,23 @@
       This page loads the production transcript renderer and checks the actual DOM.
     </p>
     <ul id="results"></ul>
+    <span class="sr-only" id="transcript-resize-help">
+      Drag upward to enlarge. Use arrows, Page Up/Down, Home, and End to resize.
+    </span>
+    <section aria-label="Composer resize regression">
+      <div class="transcript-input-row">
+        <div class="transcript-prompt-field">
+          <textarea id="transcript-prompt" aria-label="Reply" rows="2"></textarea>
+          <div class="transcript-prompt-resize" id="transcript-prompt-resize"
+               role="slider" aria-label="Reply box height" aria-orientation="vertical"
+               aria-valuemin="58" aria-valuemax="320" aria-valuenow="72"
+               aria-valuetext="72 pixels high" aria-disabled="false" tabindex="0"
+               aria-controls="transcript-prompt" aria-describedby="transcript-resize-help">
+            <span class="transcript-prompt-resize-grip" aria-hidden="true"></span>
+          </div>
+        </div>
+      </div>
+    </section>
     <section id="rendered" aria-label="Rendered assistant reply"></section>
   </main>
   <script>
@@ -45,8 +62,93 @@
       const script = document.createElement("script");
       script.textContent =
         source.slice(0, bootstrapAt) +
-        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml, transcriptUserHtml, clearCompletedTranscriptCompactionNotice, transcriptChoiceMenuPosition };";
+        "\nwindow.transcriptRendererTest = { transcriptAssistantRunHtml, transcriptUserHtml, clearCompletedTranscriptCompactionNotice, transcriptChoiceMenuPosition, transcriptPromptHeightAfterDrag };";
       document.head.append(script);
+
+      const resizeHandle = document.getElementById("transcript-prompt-resize");
+      const resizePrompt = document.getElementById("transcript-prompt");
+      const gripStyle = getComputedStyle(
+        resizeHandle.querySelector(".transcript-prompt-resize-grip"),
+      );
+      const handleStyle = getComputedStyle(resizeHandle);
+      const handleRect = resizeHandle.getBoundingClientRect();
+      const fieldRect = resizeHandle.parentElement.getBoundingClientRect();
+      check(
+        "resize affordance is a centered horizontal drag bar, not a boxed button",
+        resizeHandle.tagName !== "BUTTON" &&
+          Math.abs(
+            handleRect.left + handleRect.width / 2 -
+              (fieldRect.left + fieldRect.width / 2),
+          ) < 1 &&
+          handleStyle.borderWidth === "0px" &&
+          gripStyle.width === "48px" &&
+          gripStyle.height === "7px" &&
+          resizeHandle.querySelector("svg") === null,
+      );
+      const initialHeight = resizePrompt.getBoundingClientRect().height;
+      resizeHandle.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true,
+        pointerId: 17,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: 0,
+        clientY: 120,
+      }));
+      window.dispatchEvent(new PointerEvent("pointermove", {
+        bubbles: true,
+        pointerId: 17,
+        pointerType: "mouse",
+        isPrimary: true,
+        buttons: 1,
+        button: 0,
+        clientY: 80,
+      }));
+      const grownHeight = resizePrompt.getBoundingClientRect().height;
+      window.dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true,
+        pointerId: 17,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: 0,
+        clientY: 80,
+      }));
+      check(
+        "dragging the centered handle upward grows the reply box",
+        grownHeight > initialHeight &&
+          resizeHandle.getAttribute("aria-valuenow") === String(Math.round(grownHeight)),
+      );
+
+      resizeHandle.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true,
+        key: "ArrowDown",
+      }));
+      check(
+        "keyboard arrow keys resize the reply box",
+        resizePrompt.getBoundingClientRect().height < grownHeight,
+      );
+      resizeHandle.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true,
+        key: "End",
+      }));
+      const maxHeight = Number(resizeHandle.getAttribute("aria-valuemax"));
+      check(
+        "keyboard resize is limited to the configured maximum",
+        Math.round(resizePrompt.getBoundingClientRect().height) === maxHeight,
+      );
+      resizeHandle.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true,
+        key: "Home",
+      }));
+      check(
+        "keyboard resize is limited to the configured minimum",
+        Math.round(resizePrompt.getBoundingClientRect().height) ===
+          Number(resizeHandle.getAttribute("aria-valuemin")),
+      );
+      check(
+        "upward drag height is clamped at both limits",
+        window.transcriptRendererTest.transcriptPromptHeightAfterDrag(100, 50, 500, 58, 180) === 58 &&
+          window.transcriptRendererTest.transcriptPromptHeightAfterDrag(100, 50, -500, 58, 180) === 180,
+      );
 
       const clippedModelPosition = window.transcriptRendererTest.transcriptChoiceMenuPosition({
         anchor: { left: 8, right: 48, top: 600 },

@@ -3967,6 +3967,11 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-activity-spinner"', body)
         self.assertIn('id="transcript-using-status"', body)
         self.assertIn('id="transcript-prompt"', body)
+        self.assertIn('id="transcript-prompt-resize"', body)
+        self.assertIn('role="slider" aria-label="Reply box height"', body)
+        self.assertIn('class="transcript-prompt-resize-grip" aria-hidden="true"', body)
+        self.assertNotIn('<button class="transcript-prompt-resize"', body)
+        self.assertIn('aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Home End"', body)
         self.assertLess(
             body.index('id="status-detail-heading"'),
             body.index('id="compact-transcript-navigation"'),
@@ -3994,6 +3999,16 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="transcript-compose-status"', body)
         self.assertIn('title="Enter to send · Shift+Enter for a new line"', body)
         self.assertIn('aria-label="Send reply"', body)
+        _, js, _ = self.get("/app.js")
+        self.assertIn("function transcriptPromptHeightAfterDrag(", js)
+        self.assertIn("function initializeTranscriptPromptResize()", js)
+        self.assertIn('case "ArrowUp":', js)
+        self.assertIn('case "ArrowDown":', js)
+        self.assertIn('case "PageUp":', js)
+        self.assertIn('case "PageDown":', js)
+        self.assertIn('case "Home":', js)
+        self.assertIn('case "End":', js)
+        self.assertIn("initializeTranscriptPromptResize();\ntick();", js)
         # System card: hardware first, llama.cpp last, each its own section.
         self.assertIn('id="compact-hw"', body)
         self.assertIn('id="compact-today"', body)
@@ -4005,7 +4020,6 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("compact-sessions-list", body)
         self.assertIn('class="new-session-button" id="compact-new-session-button"', body)
         self.assertIn("A new session will open in OpenCode with the Plan agent.", body)
-        _, js, _ = self.get("/app.js")
         self.assertIn("async function changeTranscriptAgent", js)
         self.assertIn("Agent changes use their configured model when available.", js)
         self.assertIn("function transcriptNoticeMessage", js)
@@ -4280,6 +4294,17 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".transcript-model-option", css)
         self.assertIn(".transcript-context-row {", css)
         self.assertIn(".transcript-input-row {", css)
+        self.assertIn(".transcript-prompt-field {", css)
+        self.assertIn(".transcript-prompt-resize {", css)
+        self.assertIn("left: 50%;", css)
+        self.assertIn(".transcript-prompt-resize-grip {", css)
+        self.assertIn("max-height: min(320px, max(58px, 40dvh));", css)
+        self.assertIn("max-height: max(44px, 24dvh);", css)
+        self.assertRegex(
+            css,
+            r"#transcript-prompt\s*\{[^}]*resize:\s*none;",
+        )
+        self.assertIn("touch-action: none;", css)
         self.assertIn(".transcript-spinner {", css)
         self.assertIn("@keyframes transcript-grid-pulse", css)
         self.assertIn(".transcript-attachment {", css)
@@ -4304,6 +4329,17 @@ class TestDashboardServer(unittest.TestCase):
         browser_test = Path(__file__).parent / "browser" / "transcript-renderer.html"
         self.assertTrue(browser_test.exists())
         browser_test_source = browser_test.read_text()
+        self.assertIn(
+            "resize affordance is a centered horizontal drag bar",
+            browser_test_source,
+        )
+        self.assertIn(
+            "dragging the centered handle upward grows the reply box",
+            browser_test_source,
+        )
+        self.assertIn("keyboard resize is limited to the configured maximum", browser_test_source)
+        self.assertIn("keyboard resize is limited to the configured minimum", browser_test_source)
+        self.assertIn("upward drag height is clamped at both limits", browser_test_source)
         self.assertIn("inline-code link label remains visible", browser_test_source)
         self.assertIn("model menu is clamped to the viewport", browser_test_source)
         self.assertIn("response usage aggregates available tokens and cost", browser_test_source)

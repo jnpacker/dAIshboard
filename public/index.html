@@ -317,9 +317,25 @@
                   <span class="sr-only" id="transcript-keyboard-help">
                     Paste screenshots here. Enter to send. Shift plus Enter inserts a new line.
                   </span>
+                  <span class="sr-only" id="transcript-resize-help">
+                    Drag upward to enlarge. Use Up and Down arrows to resize, Page Up and Page Down
+                    for larger steps, Home for minimum height, and End for maximum height.
+                  </span>
                   <div class="transcript-input-row">
-                    <textarea id="transcript-prompt" rows="2" maxlength="30000"
-                              placeholder="Reply to this session… (paste a screenshot)" disabled></textarea>
+                    <div class="transcript-prompt-field">
+                      <textarea id="transcript-prompt" rows="2" maxlength="30000"
+                                placeholder="Reply to this session… (paste a screenshot)" disabled></textarea>
+                      <div class="transcript-prompt-resize" id="transcript-prompt-resize"
+                           role="slider" aria-label="Reply box height" aria-orientation="vertical"
+                           aria-valuemin="58" aria-valuemax="320" aria-valuenow="72"
+                           aria-valuetext="72 pixels high" aria-disabled="true" tabindex="-1"
+                           aria-controls="transcript-prompt"
+                           aria-describedby="transcript-resize-help"
+                           aria-keyshortcuts="ArrowUp ArrowDown PageUp PageDown Home End"
+                           title="Drag up to enlarge · Use arrow keys to resize">
+                        <span class="transcript-prompt-resize-grip" aria-hidden="true"></span>
+                      </div>
+                    </div>
                     <button class="transcript-send" id="transcript-send" type="submit"
                             aria-label="Send reply" aria-describedby="transcript-keyboard-help"
                             title="Enter to send · Shift+Enter for a new line" disabled>
