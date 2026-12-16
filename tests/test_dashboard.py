@@ -4103,6 +4103,21 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('text.trim() === "/compact"', js)
         self.assertIn("files: attempt.files.map(({ data, mime, name })", js)
         self.assertIn("function pasteTranscriptImages(event)", js)
+        self.assertIn("function transcriptModelBlocksImages(t)", js)
+        self.assertIn('ref.providerID.toLocaleLowerCase() !== "enmaas"', js)
+        self.assertIn('identity.includes("glm-5-3")', js)
+        paste_start = js.index("async function pasteTranscriptImages(event)")
+        paste_end = js.index("\nfunction openTranscript(", paste_start)
+        paste_handler = js[paste_start:paste_end]
+        self.assertIn("if (transcriptModelBlocksImages(t))", paste_handler)
+        self.assertLess(
+            paste_handler.index('textarea.setRangeText(clipboardText, start, end, "end")'),
+            paste_handler.index("if (transcriptModelBlocksImages(t))"),
+        )
+        self.assertIn(
+            "EnMaaS GLM 5.3 does not support images. Choose a vision-capable model",
+            paste_handler,
+        )
         self.assertIn("transcriptDrafts.set(t.sessionId", js)
         self.assertIn("TRANSCRIPT_IMAGE_BYTES_MAX = 5 * 1024 * 1024", js)
         self.assertIn("body: JSON.stringify({ id: attempt.id })", js)

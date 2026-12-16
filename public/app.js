@@ -910,6 +910,19 @@ function readTranscriptImage(file) {
   });
 }
 
+function transcriptModelBlocksImages(t) {
+  const ref = currentTranscriptModelRef(t);
+  if (!ref || typeof ref.providerID !== "string" ||
+      ref.providerID.toLocaleLowerCase() !== "enmaas") return false;
+  const model = currentTranscriptModel(t);
+  const identity = [ref.id, model && model.modelID, model && model.name]
+    .filter((value) => typeof value === "string")
+    .join(" ")
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
+  return identity.includes("glm-5-3");
+}
+
 async function pasteTranscriptImages(event) {
   const t = transcript;
   if (!t || t.sending || (t.sendAttempt && t.sendAttempt.uncertain)) return;
@@ -925,8 +938,6 @@ async function pasteTranscriptImages(event) {
     renderTranscriptComposer(t);
     return;
   }
-  t.pasting = true;
-
   const clipboardText = event.clipboardData.getData("text/plain");
   if (clipboardText) {
     const textarea = $("transcript-prompt");
@@ -936,6 +947,15 @@ async function pasteTranscriptImages(event) {
     transcriptDraft(t);
   }
 
+  if (transcriptModelBlocksImages(t)) {
+    t.composeStatus =
+      "EnMaaS GLM 5.3 does not support images. Choose a vision-capable model to paste a screenshot.";
+    transcriptDraft(t);
+    renderTranscriptComposer(t);
+    return;
+  }
+
+  t.pasting = true;
   renderTranscriptComposer(t);
   try {
     for (const file of images) {
