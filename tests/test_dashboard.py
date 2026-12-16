@@ -91,7 +91,7 @@ class TestAlertSoundRules(unittest.TestCase):
 
 
 class TestQuestionSubmitFlow(unittest.TestCase):
-    """Model question-dialog submit gating; app.js is syntax-checked separately."""
+    """Model question-form submit gating; app.js is syntax-checked separately."""
 
     @staticmethod
     def answerable(fields):
@@ -157,7 +157,7 @@ class TestQuestionSubmitFlow(unittest.TestCase):
 
 
 class TestQuestionDelineation(unittest.TestCase):
-    """Model question-dialog delineation; app.js is syntax-checked separately."""
+    """Model question-form delineation; app.js is syntax-checked separately."""
 
     @classmethod
     def visible_fields(cls, fields, answers):
@@ -3307,7 +3307,6 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="completion-sound"', body)
         self.assertIn('class="bell-slash"', body)
         self.assertNotIn("Enable alerts", body)
-        self.assertIn('id="question-dialog"', body)
         self.assertIn('id="question-form"', body)
         self.assertIn('id="question-submit"', body)
         self.assertIn('id="new-session-button"', body)
@@ -3432,51 +3431,57 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".costs-heading h3", css)
 
     def test_shared_history_pager_layout(self):
-        """The standalone Notification History panel is gone; notifications
-        page in place, and one shared pager — Older on the sessions side,
-        Newer on the notifications side — reads in the direction it steps."""
+        """The always-visible Notifications column is gone; notifications
+        live in the header bell's drawer, and each list pages only itself —
+        the sessions panel and the drawer each carry a directional pair."""
         _, body, _ = self.get("/")
-        # the standalone Notification History panel and its own pager are gone
-        self.assertNotIn("Notification History", body)
-        self.assertNotIn('id="history-notes"', body)
-        self.assertNotIn('id="notes-prev"', body)
-        self.assertNotIn('id="notes-next"', body)
+        # the always-visible Notifications panel is gone from the main layout
+        main_view = body[body.index('<main id="main-view">') : body.index("</main>")]
+        self.assertNotIn('id="notes"', main_view)
+        self.assertNotIn('id="notes-status"', main_view)
+        self.assertNotIn("<h2>Notifications</h2>", main_view)
+        # the bell and its drawer carry the notifications surface
+        self.assertIn('id="notifications-bell"', body)
+        self.assertIn('aria-controls="notifications-drawer"', body)
+        self.assertIn('id="bell-count"', body)
+        self.assertIn('id="notifications-drawer"', body)
+        self.assertIn('id="notifications-drawer-close"', body)
+        drawer = body[
+            body.index('id="notifications-drawer"') : body.index('<div class="session-control">')
+        ]
+        self.assertIn('id="notes-status"', drawer)
+        self.assertIn('id="notes"', drawer)
+        self.assertIn('id="notes-prev"', drawer)
+        self.assertIn('id="notes-range"', drawer)
+        self.assertIn('id="notes-next"', drawer)
+        # the sessions panel keeps its own complete pager
+        sessions_at = body.index('id="sessions-panel"')
+        self.assertIn('id="history-prev">\u2039 Older</button>', body)
+        self.assertIn('id="history-next">Newer \u203a</button>', body)
+        self.assertIn('id="history-range"', body)
+        self.assertLess(sessions_at, body.index('id="history-prev">'))
         # no reversed pager labels anywhere on the page
         self.assertNotIn("\u2039 Newer", body)
         self.assertNotIn("Older \u203a", body)
-        # the Older button lives at the bottom of the sessions panel, with
-        # sessions range beside it
-        sessions_at = body.index('id="sessions"')
-        older_at = body.index('id="history-prev">\u2039 Older</button>')
-        range_at = body.index('id="history-range"')
-        self.assertLess(sessions_at, older_at)
-        self.assertLess(older_at, range_at)
-        # the Newer button lives at the bottom of the notifications panel,
-        # notifications range beside it
-        notes_at = body.index('id="notes"')
-        notes_range_at = body.index('id="notes-range"')
-        newer_at = body.index('id="history-next">Newer \u203a</button>')
-        self.assertLess(range_at, notes_at)
-        self.assertLess(notes_at, notes_range_at)
-        self.assertLess(notes_range_at, newer_at)
         _, js, _ = self.get("/app.js")
-        # both lists step together from the shared pair of buttons
+        # each list steps only itself from its own pair of buttons
         self.assertIn("renderNotesPanel", js)
         self.assertIn("sessionsCanGoOlder", js)
         self.assertIn("sessionsCanGoNewer", js)
         self.assertIn("notesCanGoOlder", js)
         self.assertIn("notesCanGoNewer", js)
         self.assertIn("resetNotesToLivePage", js)
-        # the live page holds exactly one shared page, so stepping back
-        # never skips recorded events
+        self.assertIn('$("history-prev").disabled = !sessionsCanGoOlder();', js)
+        self.assertIn('$("history-next").disabled = !sessionsCanGoNewer();', js)
+        self.assertIn('$("notes-prev").disabled = !notesCanGoOlder();', js)
+        self.assertIn('$("notes-next").disabled = !notesCanGoNewer();', js)
+        # the live page holds exactly one page, so stepping back never skips
+        # recorded events
         self.assertIn("liveNotes.slice(-HISTORY_PAGE_SIZE)", js)
-        # a list that runs out holds its empty state while the other pages on
+        # a list that runs out holds its empty state at its own boundary
         self.assertIn("No notifications on this page.", js)
         self.assertIn("No sessions on this page", js)
-        # the pager never clamps mid-travel; each list stops at its own end
         self.assertNotIn("clampToLastPage", js)
-        self.assertNotIn('"notes-prev"', js)
-        self.assertNotIn('"notes-next"', js)
 
     def test_cost_table_scroll_cap_and_collapsed_month(self):
         """Breakdown tables cap at eight rows inside a slim scrollbar region
@@ -3568,8 +3573,9 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("FONT_SIZE_MAX = 1.5", body)
         self.assertIn("document.documentElement.style.fontSize", body)
         self.assertIn("markCompletionMuted(completionNoteKey(note))", body)
-        self.assertIn("function openSessionInCurrentView(sessionId, openUrl)", body)
-        self.assertIn('if (openUrl) window.open(openUrl, "_blank", "noopener")', body)
+        self.assertIn('function openSessionInCurrentView(sessionId, openUrl = "")', body)
+        self.assertIn('openTranscript(sessionId, openUrl || "")', body)
+        self.assertNotIn('window.open(openUrl, "_blank", "noopener")', body)
         self.assertIn("NOTIFICATION_DISPLAY_MS = 30 * 1000", body)
         self.assertIn("function showDesktopNotification", body)
         self.assertIn("requireInteraction: true", body)
@@ -3821,7 +3827,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("MUTED_COMPLETIONS_PREFERENCE_KEY", js)
         self.assertIn("loadMutedCompletionKeys", js)
         self.assertIn("data-note-key", js)
-        self.assertIn('aria-label="Open completed session in OpenCode"', js)
+        self.assertIn('aria-label="Open completed session conversation"', js)
         self.assertIn('status !== "pending"', js)
         self.assertIn("li[data-note-key]", js)
         _, css, _ = self.get("/style.css")
@@ -3840,15 +3846,11 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("const viewedAt = Date.now();", js)
         self.assertIn("row.viewed_ms = viewedAt;", js)
         self.assertIn("renderCompactStatus();\n  fetch(sessionViewedEndpoint(sessionId)", js)
-        # The desktop completion pop-up opens the session, ages it, and only
-        # advances selection in the full dashboard.
-        self.assertIn("if (note.session_id) {", js)
+        # The desktop completion pop-up opens the conversation in the shared
+        # workspace, which selects the session and ages it.
+        self.assertIn("markCompletionMuted(completionNoteKey(note));", js)
         self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", js)
-        self.assertIn(
-            "markSessionViewed(note.session_id);\n"
-            "        if (!compactView) advanceLastActioned(note.session_id);",
-            js,
-        )
+        self.assertNotIn("advanceLastActioned", js)
         self.assertIn('data-view-session-id="${esc(n.session_id)}"', js)
         self.assertIn('closest("li[data-view-session-id]")', js)
         self.assertIn('closest(".session-card[data-session-id]")', js)
@@ -4036,7 +4038,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn('id="compact-sessions"', body)
         self.assertIn("compact-sessions-list", body)
         self.assertIn('class="new-session-button" id="compact-new-session-button"', body)
-        self.assertIn("A new session will open in OpenCode with the Plan agent.", body)
+        self.assertIn("The new session opens here with OpenCode's Plan agent.", body)
         self.assertIn("async function changeTranscriptAgent", js)
         self.assertIn("Agent changes use their configured model when available.", js)
         self.assertIn("function transcriptNoticeMessage", js)
@@ -4046,10 +4048,24 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("t.statusErrors.agentStatus || t.statusErrors.modelStatus", js)
         self.assertIn("clearTranscriptStatusTimers(transcript)", js)
         self.assertIn("function restoreTranscriptAgentModel", js)
-        # The toggle swaps body classes and remembers the choice.
+        # The toggle swaps body classes and remembers the choice. One shared
+        # workspace panel moves between the active view's grid, and the full
+        # view keeps an open conversation across the switch.
         self.assertIn("VIEW_MODE_PREFERENCE_KEY", js)
         self.assertIn("function applyViewMode", js)
         self.assertIn('document.body.classList.toggle("compact-view", compactView)', js)
+        self.assertIn("function mountWorkspacePanel", js)
+        self.assertIn("grid.insertBefore(panel, grid.firstChild)", js)
+        self.assertIn('id="workspace-panel"', body)
+        self.assertIn('id="workspace-empty"', body)
+        self.assertIn("No conversation open", body)
+        self.assertIn('$("workspace-empty").hidden = !emptyActive;', js)
+        self.assertIn(
+            "const emptyActive = Boolean(!compactView && !questionActive && !transcript);",
+            js,
+        )
+        self.assertIn("workspaceRestorePending", js)
+        self.assertNotIn("if (!compactView && transcript) closeTranscript();", js)
         self.assertIn("function initializeViewToggle", js)
         self.assertIn('button.setAttribute("aria-pressed", String(compactView))', js)
         # The status graph is bounded to fifteen sessions and prioritizes
@@ -4061,15 +4077,12 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("function renderCompactBlocks", js)
         self.assertIn("function handleStatusBlockClick", js)
         self.assertIn('$("status-blocks").addEventListener("click", handleStatusBlockClick)', js)
-        self.assertIn("openQuestion(note.session_id, note.form_id, true)", js)
+        self.assertIn("openQuestion(note.session_id, note.form_id)", js)
         self.assertIn("markSessionViewed(sessionId)", js)
-        # The recent-session limit still bounds auto-advance candidates.
-        self.assertIn("RECENT_SESSION_LIMIT = 15", js)
-        self.assertIn(".slice(0, RECENT_SESSION_LIMIT)", js)
         self.assertIn("function updatePendingQuestionMap", js)
         self.assertIn("pendingQuestionBySession", js)
         self.assertIn("function handleCompactSessionSelectClick", js)
-        self.assertIn("function openCompactSession(sessionId)", js)
+        self.assertIn("function openSessionFromList(sessionId)", js)
         self.assertIn("function isMobileCompact()", js)
         self.assertIn("function applyMobileRoute(route, focus = true)", js)
         self.assertIn("function openMobileRoute(route)", js)
@@ -4089,7 +4102,7 @@ class TestDashboardServer(unittest.TestCase):
             js.index("if (transcript && transcript.sessionId === sessionId)"),
             js.index(
                 "markSessionViewed(sessionId)",
-                js.index("function openCompactSession"),
+                js.index("function openSessionFromList"),
             ),
         )
         self.assertIn(
@@ -4097,7 +4110,10 @@ class TestDashboardServer(unittest.TestCase):
             js,
         )
         self.assertIn("function closeTranscriptFromControl()", js)
-        self.assertIn('$("compact-sessions-title").focus()', js)
+        self.assertIn(
+            '(compactView ? $("compact-sessions-title") : $("sessions-title")).focus();',
+            js,
+        )
         self.assertIn("function fetchTranscriptChoices(t)", js)
         self.assertIn("function refreshTranscriptChoices(t)", js)
         self.assertIn("function changeTranscriptAgent(agentId)", js)
@@ -4157,8 +4173,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("activeQuestion.currentFieldIndex = currentIndex + 1", js)
         self.assertIn("const onLastPage = visibleGroups.length <= 1", js)
         self.assertIn("function setQuestionPresentation", js)
-        self.assertIn("function renderCompactSessionSelection", js)
-        self.assertIn("renderCompactSessionSelection();\n  renderCompactStatus();", js)
+        self.assertIn("function renderSessionSelection", js)
+        self.assertIn("renderSessionSelection();\n  renderCompactStatus();", js)
         self.assertIn("markSessionViewed(sessionId)", js)
         # Tool calls from an assistant turn collapse under one group, while
         # the live transcript follows new messages only if already at the end.
@@ -4262,7 +4278,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".sessions li.has-question .status {", css)
         # Compact rows open the inline transcript and omit the external
         # OpenCode launch hint.
-        self.assertIn("#compact-sessions .session-open-hint { display: none; }", css)
+        self.assertIn(".sessions .session-open-hint { display: none; }", css)
         # Session cards with pending questions keep their orange row tint.
         self.assertIn("#compact-sessions li.has-question", css)
         # The lists scroll inside their cards, and the toggle mirrors its state.
@@ -4406,46 +4422,44 @@ class TestDashboardServer(unittest.TestCase):
             )
         ]
         self.assertIn("event.preventDefault();", select)
-        self.assertIn("openCompactSession(sessionId)", select)
+        self.assertIn("openSessionFromList(sessionId)", select)
         self.assertIn('openMobileRoute({ screen: "workspace"', select)
 
-        compact_open = js[
-            js.index("function openCompactSession") : js.index(
+        session_open = js[
+            js.index("function openSessionFromList") : js.index(
                 "function handleCompactSessionSelectClick"
             )
         ]
-        self.assertIn("openQuestion(note.session_id, note.form_id, true)", compact_open)
-        self.assertIn("selectLastActioned(sessionId)", compact_open)
-        self.assertIn('row.status === "completed"', compact_open)
-        self.assertIn("markSessionViewed(sessionId)", compact_open)
-        self.assertIn("openTranscript(sessionId)", compact_open)
+        self.assertIn("openQuestion(note.session_id, note.form_id)", session_open)
+        self.assertIn("selectLastActioned(sessionId)", session_open)
+        self.assertIn('row.status === "completed"', session_open)
+        self.assertIn("markSessionViewed(sessionId)", session_open)
+        self.assertIn("openTranscript(sessionId)", session_open)
 
         question_open = js[
             js.index("async function openQuestion") : js.index("function setQuestionInteractive")
         ]
         self.assertIn("Keep any covered transcript mounted", question_open)
         self.assertNotIn("closeTranscript()", question_open)
+        self.assertIn("activeQuestion = { sessionId, formId, inline: true };", question_open)
+        self.assertIn("setQuestionPresentation(true);", question_open)
 
         status = js[
             js.index("function handleStatusBlockClick") : js.index(
                 "/* ---------- compact view: session transcript"
             )
         ]
-        self.assertIn("openCompactSession(block.dataset.sessionId)", status)
+        self.assertIn("openSessionFromList(block.dataset.sessionId)", status)
 
-        # Compact creation opens the new Plan-agent session in the inline
-        # workspace; the full dashboard keeps its new-tab behavior.
+        # Creating a session opens the new Plan-agent session in the shared
+        # conversation workspace from either view.
         creation = js[
             js.index("async function createAndOpenSession") : js.index(
                 "function initializeNewSession"
             )
         ]
-        self.assertIn(
-            'const sessionTab = compactView ? null : window.open("about:blank", "_blank")',
-            creation,
-        )
+        self.assertNotIn("window.open(", creation)
         self.assertIn("openSessionInCurrentView(payload.session_id, payload.open_url)", creation)
-        self.assertIn("sessionTab.location.replace(payload.open_url)", creation)
 
         submit = js[
             js.index("async function submitCurrentQuestion") : js.index(
@@ -4453,7 +4467,6 @@ class TestDashboardServer(unittest.TestCase):
             )
         ]
         self.assertIn("markQuestionAnsweredLocally(answeredId, answeredFormId)", submit)
-        self.assertIn("if (wasInline)", submit)
         self.assertIn("openTranscript(answeredId)", submit)
         self.assertIn("void refreshTranscript(transcript)", submit)
         self.assertNotIn("openQuestion(nextQuestion.session_id, nextQuestion.form_id)", submit)
@@ -4473,87 +4486,79 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("fromSessions: Boolean(route.formId && fromSessions)", route)
         self.assertIn("questionOrigin: route.formId ? { ...mobileRoute }", route)
 
-    def test_full_view_actions_advance_selected_session(self):
-        """Full-dashboard session actions advance selection by attention
-        priority: questions, then complete, then done, oldest first."""
+    def test_full_view_workspace_and_selection(self):
+        """The full view opens sessions in the shared workspace: rows select
+        directly, linked notifications close the drawer and highlight their
+        session, and questions always present inline."""
+        _, body, _ = self.get("/")
+        # The stats cards stay above the workspace + sessions grid, and the
+        # grid hosts the shared workspace panel as its first cell.
+        self.assertLess(body.index('id="card-llm"'), body.index('id="main-cols"'))
+        self.assertIn('id="sessions-panel"', body)
         _, js, _ = self.get("/app.js")
-        # The advance walks the recent sessions, skipping the one just acted on.
-        self.assertIn("function advanceLastActioned", js)
-        self.assertIn("row.id !== fromSessionId && !row.deleted", js)
-        self.assertIn("compactSessionRows\n    .slice(0, RECENT_SESSION_LIMIT)", js)
-        # Precedence: pending questions outrank fresh completions, which
-        # outrank already-viewed (done) ones.
-        self.assertIn(".filter((row) => pendingQuestionBySession.has(row.id))", js)
-        self.assertIn('.filter((row) => row.status === "completed" && !isAgedCompleted(row))', js)
-        self.assertIn(".filter((row) => isAgedCompleted(row))", js)
-        # Oldest first within each group: questions by ask time, the rest by
-        # last update.
-        self.assertIn("const byUpdatedAge = (a, b) =>", js)
-        self.assertIn("const byQuestionAge = (a, b) =>", js)
-        self.assertIn(".sort(byQuestionAge)", js)
-        self.assertIn(".sort(byUpdatedAge)", js)
-        # Answering a question in the full-view dialog marks it done and
-        # advances selection.
-        self.assertIn("markSessionViewed(answeredId);", js)
-        self.assertIn("advanceLastActioned(answeredId);", js)
-        # Full-view session links, notification links, the latest-note
-        # shortcut, and the desktop completion pop-up advance selection.
+        # Full-view session rows open the conversation in the workspace;
+        # modified clicks keep the OpenCode Web UI handoff via the row link.
+        sessions_click = js[
+            js.index('$("sessions").addEventListener("click"') : js.index(
+                '$("notes").addEventListener("click"'
+            )
+        ]
+        self.assertIn('closest(".session-card[data-session-id]")', sessions_click)
         self.assertIn(
-            "markSessionViewed(card.dataset.sessionId);\n"
-            "  advanceLastActioned(card.dataset.sessionId);",
-            js,
+            "if (event.button !== 0 || event.metaKey || event.ctrlKey || "
+            + "event.shiftKey || event.altKey)",
+            sessions_click,
         )
-        self.assertIn("markSessionViewed(card.dataset.sessionId);", js)
-        self.assertIn("advanceLastActioned(card.dataset.sessionId);", js)
-        self.assertIn("markSessionViewed(viewed.dataset.viewSessionId);", js)
-        self.assertIn("advanceLastActioned(viewed.dataset.viewSessionId);", js)
-        self.assertIn("if (!compactView) advanceLastActioned(note.session_id);", js)
-        # Compact session taps mark viewed without advancing full-view
-        # selection; that behavior is asserted in the shared compact handler.
+        self.assertIn("event.preventDefault();", sessions_click)
+        self.assertIn("openSessionFromList(card.dataset.sessionId)", sessions_click)
+        # Selecting a session highlights its row in either list.
+        self.assertIn("function renderSessionSelection", js)
+        self.assertIn('for (const list of [$("sessions"), $("compact-sessions")])', js)
+        self.assertIn('item.classList.toggle(\n        "selected"', js)
+        # Answering a question marks the session viewed.
+        self.assertIn("markSessionViewed(answeredId);", js)
+        # The last-viewed conversation reopens once in the full view.
+        self.assertIn("workspaceRestorePending = Boolean(lastActioned && lastActioned.id);", js)
+        self.assertIn("openTranscript(lastActioned.id);", js)
 
-    def test_session_launches_use_compact_chat_or_full_webui(self):
-        """App-launched sessions stay in compact chat but retain full-view
-        OpenCode handoffs."""
+    def test_session_launches_use_shared_workspace(self):
+        """App-launched sessions open the shared conversation workspace from
+        either view; only explicit escape hatches hand off to OpenCode."""
         _, js, _ = self.get("/app.js")
-        compact_open = js[
+        open_view = js[
             js.index("function openSessionInCurrentView") : js.index(
                 "function showDesktopNotification"
             )
         ]
-        self.assertIn("if (compactView)", compact_open)
-        self.assertIn("selectLastActioned(sessionId)", compact_open)
-        self.assertIn('openTranscript(sessionId, openUrl || "")', compact_open)
-        self.assertIn("if (activeQuestion) closeQuestion(false, true)", compact_open)
-        self.assertIn("if (isMobileCompact())", compact_open)
+        self.assertIn("if (activeQuestion) closeQuestion(false, true)", open_view)
+        self.assertIn("if (isMobileCompact())", open_view)
         self.assertIn(
             'openMobileRoute({ screen: "workspace", sessionId, openUrl })',
-            compact_open,
+            open_view,
         )
-        self.assertIn('if (openUrl) window.open(openUrl, "_blank", "noopener")', compact_open)
+        self.assertIn("selectLastActioned(sessionId)", open_view)
+        self.assertIn('openTranscript(sessionId, openUrl || "")', open_view)
+        self.assertNotIn('window.open(openUrl, "_blank", "noopener")', open_view)
 
         completion = js[
             js.index("function alertForCompletedSession") : js.index("function alertForQuestion")
         ]
         self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", completion)
-        self.assertIn("if (!compactView) advanceLastActioned(note.session_id)", completion)
+        self.assertNotIn("advanceLastActioned", completion)
 
         shortcut = js[
             js.index("function openLatestActiveNotification") : js.index("function isTypingTarget")
         ]
         self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", shortcut)
-        self.assertIn("if (!compactView) advanceLastActioned(note.session_id)", shortcut)
+        self.assertNotIn("advanceLastActioned", shortcut)
 
         create = js[
             js.index("async function createAndOpenSession") : js.index(
                 "function initializeNewSession"
             )
         ]
-        self.assertIn(
-            'const sessionTab = compactView ? null : window.open("about:blank", "_blank")',
-            create,
-        )
+        self.assertNotIn("window.open(", create)
         self.assertIn("openSessionInCurrentView(payload.session_id, payload.open_url)", create)
-        self.assertIn("sessionTab.location.replace(payload.open_url)", create)
 
     def test_dashboard_started_note_uses_green_dot(self):
         """The "Dashboard started" system notification renders a green dot in
@@ -4568,7 +4573,7 @@ class TestDashboardServer(unittest.TestCase):
 
     def test_open_latest_notification_shortcut(self):
         """The n shortcut opens the newest actionable notification, and the
-        Notifications panel explains keyboard navigation without redundant
+        notifications drawer explains keyboard navigation without redundant
         Open latest or shortcut-toggle controls."""
         _, body, _ = self.get("/")
         self.assertNotIn('id="open-latest"', body)
@@ -4601,19 +4606,20 @@ class TestDashboardServer(unittest.TestCase):
         # Questions and completions reuse the exact row interactions.
         self.assertIn("openQuestion(note.session_id, note.form_id)", js)
         self.assertIn("markCompletionMuted(completionNoteKey(note))", js)
-        self.assertIn("markSessionViewed(note.session_id)", js)
         self.assertIn("openSessionInCurrentView(note.session_id, note.open_url)", js)
-        # Quiet fallbacks instead of acting on stale or missing data.
+        # Quiet fallbacks instead of acting on stale or missing data; the
+        # full view shows the drawer so the spoken feedback is visible.
         self.assertIn("No active notifications", js)
         self.assertIn("Backend offline — notifications may be stale", js)
         self.assertIn("Connecting to the dashboard backend", js)
+        self.assertIn("if (!compactView) setNotificationsDrawer(true);", js)
         # The key never fires while typing, holding modifiers, mid-IME, or
-        # while a question dialog or inline answer pane is active.
+        # while an inline answer pane is active.
         self.assertIn("event.ctrlKey || event.altKey || event.metaKey", js)
         self.assertIn("event.repeat || event.isComposing", js)
         self.assertIn('"INPUT" || tag === "TEXTAREA" || tag === "SELECT"', js)
         self.assertIn('event.key.toLowerCase() !== "n"', js)
-        self.assertIn('$("question-dialog").open', js)
+        self.assertIn("if (activeQuestion) return false; // never steal keys mid-answer", js)
         # Selection is independent of the alert/sound preferences.
         block = js[
             js.index("function openLatestActiveNotification") : js.index(
@@ -4631,6 +4637,69 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".shortcut-help-trigger", css)
         self.assertIn(".notes-status", css)
         self.assertIn(".notes-status:empty", css)
+
+    def test_notification_bell_and_drawer(self):
+        """The full view carries notifications in a header bell drawer: an
+        attention count badge, a dismissible panel with sound controls, and
+        rows that open their session's conversation with the drawer closed."""
+        _, body, _ = self.get("/")
+        # the bell and drawer live in the header, not the main grid
+        header = body[body.index("<header>") : body.index("</header>")]
+        self.assertIn('id="notifications-bell"', header)
+        self.assertIn('id="bell-count"', header)
+        self.assertIn('id="notifications-drawer"', header)
+        self.assertIn('aria-controls="notifications-drawer"', header)
+        # the drawer keeps the sound controls, shortcut help, feed, and pager
+        drawer = body[
+            body.index('id="notifications-drawer"') : body.index('<div class="session-control">')
+        ]
+        self.assertIn('id="question-sound"', drawer)
+        self.assertIn('id="completion-sound"', drawer)
+        self.assertIn('<details class="shortcut-help">', drawer)
+        self.assertIn('id="notes-status"', drawer)
+        self.assertIn('id="notes"', drawer)
+        self.assertIn('id="notes-prev"', drawer)
+        self.assertIn('id="notes-range"', drawer)
+        self.assertIn('id="notes-next"', drawer)
+        _, js, _ = self.get("/app.js")
+        # the badge counts pending questions plus unattended completions
+        self.assertIn("function actionableNoteCount", js)
+        self.assertIn("isActionableQuestion(note) || isActionableCompletion(note)", js)
+        self.assertIn("function updateBellCount", js)
+        self.assertIn("badge.textContent = String(count);", js)
+        self.assertIn("badge.hidden = count === 0;", js)
+        self.assertIn("Notifications — ${count} need attention", js)
+        # opening resets to the live page and reflects in aria state
+        self.assertIn("function setNotificationsDrawer", js)
+        self.assertIn("resetNotesToLivePage();", js)
+        self.assertIn("drawer.hidden = !open;", js)
+        self.assertIn('$("notifications-bell").setAttribute("aria-expanded", String(open));', js)
+        self.assertIn("function closeNotificationsDrawer", js)
+        self.assertIn("function initializeNotificationsDrawer", js)
+        # the drawer closes on outside click, Escape, its close button, and
+        # any row interaction that opens a session
+        self.assertIn('$("notifications-drawer-close")', js)
+        self.assertIn('event.target.closest("#notifications-control")', js)
+        self.assertIn("closeNotificationsDrawer({ focus: false });", js)
+        # linked rows open the conversation and highlight their session
+        notes_click = js[
+            js.index('$("notes").addEventListener("click"') : js.index(
+                '$("notes").addEventListener("keydown"'
+            )
+        ]
+        self.assertIn('closest("li[data-note-key]")', notes_click)
+        self.assertIn("markCompletionMuted(completion.dataset.noteKey);", notes_click)
+        self.assertIn('closest("li[data-view-session-id]")', notes_click)
+        self.assertIn("markSessionViewed(linked.dataset.viewSessionId);", notes_click)
+        self.assertIn("openSessionInCurrentView(linked.dataset.viewSessionId);", notes_click)
+        self.assertIn("openQuestion(item.dataset.sessionId, item.dataset.formId);", notes_click)
+        _, css, _ = self.get("/style.css")
+        self.assertIn(".notifications-control { position: relative; }", css)
+        self.assertIn("body.compact-view .notifications-control { display: none; }", css)
+        self.assertIn(".notifications-bell", css)
+        self.assertIn(".bell-count", css)
+        self.assertIn(".notifications-drawer", css)
+        self.assertIn(".notifications-drawer[hidden] { display: none; }", css)
 
     def test_systemd_make_install_and_remove_targets(self):
         root = Path(server.BASE_DIR)

@@ -25,6 +25,9 @@ session-opening behavior.
 - The same session list is used in full, compact, and phone layouts. History
   remains paginated and searchable; the server orders rows by group before
   applying the page window so the group order is consistent across pages.
+  The sessions panel carries its own ‹ Older / Newer › pager that steps only
+  the sessions list; the notification drawer's pager steps notification
+  history separately.
 - Sessions are ordered by these groups, newest first within each group:
   1. **Questions** — any session with a pending question; its row says **Needs
      answer**.
@@ -74,8 +77,11 @@ session-opening behavior.
 - A pencil **Draft** marker appears beside a session title when its unsent
   composer contains text or images. It updates as drafts change and disappears
   when the submitted draft is cleared or the user removes the remaining draft.
-- Session row clicks and taps continue to open the selected session or its
-  pending question. Done controls are siblings of the existing session
+- Session row clicks and taps open the selected session's conversation — or
+  its pending question's answer controls — in the shared conversation
+  workspace, and highlight the selected row in whichever list it appears.
+  Modified clicks (middle-click, Ctrl/Cmd-click) still open the OpenCode Web
+  UI from the row link. Done controls are siblings of the existing session
   navigation control, not nested inside it.
 
 ## API and persistence

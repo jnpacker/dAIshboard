@@ -57,6 +57,72 @@
       <div class="status-blocks" id="status-blocks" role="group"
            aria-label="Fifteen recent session statuses: green active, blue fresh completion, grey viewed or aged completion, orange pending question, red failed"></div>
       <div class="header-actions">
+        <div class="notifications-control" id="notifications-control">
+          <button class="notifications-bell" id="notifications-bell" type="button"
+                  aria-expanded="false" aria-controls="notifications-drawer" aria-label="Notifications">
+            <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path>
+            </svg>
+            <span class="bell-count" id="bell-count" hidden></span>
+          </button>
+          <div class="notifications-drawer" id="notifications-drawer" hidden role="dialog"
+               aria-label="Notifications">
+            <div class="drawer-heading">
+              <h2>Notifications</h2>
+              <button class="drawer-close" id="notifications-drawer-close" type="button"
+                      aria-label="Close notifications">✕</button>
+            </div>
+            <div class="alert-controls">
+              <details class="shortcut-help">
+                <summary class="sound-control shortcut-help-trigger">Shortcuts</summary>
+                <div class="shortcut-help-popover">
+                  <p>Keyboard shortcuts</p>
+                  <dl>
+                    <div>
+                      <dt><kbd>n</kbd></dt>
+                      <dd>Open the newest question or unattended completion. Inactive while typing or answering.</dd>
+                    </div>
+                    <div>
+                      <dt><kbd>↑</kbd> <kbd>↓</kbd><br><kbd>←</kbd> <kbd>→</kbd></dt>
+                      <dd>Move between choices in the current question.</dd>
+                    </div>
+                    <div>
+                      <dt><kbd>Enter</kbd></dt>
+                      <dd>Select a single choice or submit an answer. Use <kbd>Space</kbd> to toggle a multi-select choice.</dd>
+                    </div>
+                    <div>
+                      <dt><kbd>d</kbd></dt>
+                      <dd>Mark the selected session Done or reopen it. Inactive while typing or answering.</dd>
+                    </div>
+                  </dl>
+                </div>
+              </details>
+              <button class="sound-control" id="question-sound" type="button" aria-pressed="true">
+                <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path>
+                  <path class="bell-slash" d="M3 3l18 18"></path>
+                </svg>
+                <span>Question</span>
+                <span class="sound-state">On</span>
+              </button>
+              <button class="sound-control" id="completion-sound" type="button" aria-pressed="true">
+                <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path>
+                  <path class="bell-slash" d="M3 3l18 18"></path>
+                </svg>
+                <span>Completion</span>
+                <span class="sound-state">On</span>
+              </button>
+            </div>
+            <p id="notes-status" class="notes-status" role="status" aria-live="polite"></p>
+            <ul class="notes" id="notes"></ul>
+            <div class="history-pager">
+              <button type="button" class="pager-button" id="notes-prev" disabled>‹ Older</button>
+              <span class="pager-range" id="notes-range"></span>
+              <button type="button" class="pager-button" id="notes-next" disabled>Newer ›</button>
+            </div>
+          </div>
+        </div>
         <div class="session-control">
           <button class="session-lock" id="session-lock" type="button"
                   title="End this dashboard session now">
@@ -136,10 +202,12 @@
       </div>
     </section>
 
-    <div class="cols">
-      <section class="panel">
+    <div class="cols main-cols" id="main-cols">
+      <!-- The shared conversation workspace (#workspace-panel) is mounted here
+           as the first grid cell while the full view is active. -->
+      <section class="panel sessions-panel" id="sessions-panel">
         <div class="sessions-panel-heading">
-          <h2>Agents &amp; Sessions <span class="count" id="agent-count"></span></h2>
+          <h2 id="sessions-title" tabindex="-1">Agents &amp; Sessions <span class="count" id="agent-count"></span></h2>
           <button class="new-session-button" id="new-session-button" type="button">New session</button>
         </div>
         <div class="history-controls">
@@ -158,58 +226,6 @@
         <div class="history-pager">
           <button type="button" class="pager-button" id="history-prev">‹ Older</button>
           <span class="pager-range" id="history-range"></span>
-        </div>
-      </section>
-      <section class="panel">
-        <div class="panel-heading">
-          <h2>Notifications</h2>
-          <div class="alert-controls">
-            <details class="shortcut-help">
-              <summary class="sound-control shortcut-help-trigger">Shortcuts</summary>
-              <div class="shortcut-help-popover">
-                <p>Keyboard shortcuts</p>
-                <dl>
-                  <div>
-                    <dt><kbd>n</kbd></dt>
-                    <dd>Open the newest question or unattended completion. Inactive while typing or answering.</dd>
-                  </div>
-                  <div>
-                    <dt><kbd>↑</kbd> <kbd>↓</kbd><br><kbd>←</kbd> <kbd>→</kbd></dt>
-                    <dd>Move between choices in the current question.</dd>
-                  </div>
-                  <div>
-                    <dt><kbd>Enter</kbd></dt>
-                    <dd>Select a single choice or submit an answer. Use <kbd>Space</kbd> to toggle a multi-select choice.</dd>
-                  </div>
-                  <div>
-                    <dt><kbd>d</kbd></dt>
-                    <dd>Mark the selected session Done or reopen it. Inactive while typing or answering.</dd>
-                  </div>
-                </dl>
-              </div>
-            </details>
-            <button class="sound-control" id="question-sound" type="button" aria-pressed="true">
-              <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path>
-                <path class="bell-slash" d="M3 3l18 18"></path>
-              </svg>
-              <span>Question</span>
-              <span class="sound-state">On</span>
-            </button>
-            <button class="sound-control" id="completion-sound" type="button" aria-pressed="true">
-              <svg class="bell-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path>
-                <path class="bell-slash" d="M3 3l18 18"></path>
-              </svg>
-              <span>Completion</span>
-              <span class="sound-state">On</span>
-            </button>
-          </div>
-        </div>
-        <p id="notes-status" class="notes-status" role="status" aria-live="polite"></p>
-        <ul class="notes" id="notes"></ul>
-        <div class="history-pager">
-          <span class="pager-range" id="notes-range"></span>
           <button type="button" class="pager-button" id="history-next">Newer ›</button>
         </div>
       </section>
@@ -218,7 +234,7 @@
 
     <section id="compact-view" aria-label="Compact dashboard view">
       <div class="compact-grid">
-        <section class="panel compact-panel compact-status-panel"
+        <section class="panel compact-panel compact-status-panel workspace-panel" id="workspace-panel"
                  aria-label="Conversation or question workspace">
           <div class="mobile-only mobile-workspace-header">
             <button class="mobile-control" id="mobile-workspace-back" type="button">‹ Sessions</button>
@@ -255,6 +271,15 @@
             <button class="mobile-control" id="mobile-next-question" type="button" hidden>Next pending question ›</button>
           </div>
           <div class="compact-detail" id="status-detail">
+            <div class="workspace-empty" id="workspace-empty" hidden>
+              <div class="workspace-empty-glyph" aria-hidden="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                </svg>
+              </div>
+              <p class="workspace-empty-title">No conversation open</p>
+              <p class="workspace-empty-hint">Select a session from Agents &amp; Sessions to read and reply here.</p>
+            </div>
             <div id="compact-transcript-host" hidden>
               <div class="transcript-body" id="transcript-body"></div>
               <div class="transcript-composer">
@@ -348,7 +373,22 @@
                 </form>
               </div>
             </div>
-            <div id="compact-question-host" hidden></div>
+            <div id="compact-question-host" hidden>
+              <form id="question-form">
+                <div class="question-content">
+                  <div class="question-heading">
+                    <div>
+                      <h2 id="question-title">OpenCode question</h2>
+                      <p id="question-description"></p>
+                    </div>
+                    <button id="question-close" class="dialog-close" type="button" aria-label="Close question">×</button>
+                  </div>
+                  <div id="question-fields"></div>
+                </div>
+                <button id="question-submit" type="submit" class="answer-card submit-card" hidden>Submit answer ↵</button>
+                <p id="question-status" class="question-status" role="status" aria-live="polite"></p>
+              </form>
+            </div>
           </div>
         </section>
         <section class="panel compact-panel compact-system-panel">
@@ -388,23 +428,6 @@
       </nav>
     </section>
 
-    <dialog id="question-dialog" aria-labelledby="question-title">
-      <form id="question-form">
-        <div class="question-content">
-          <div class="question-heading">
-            <div>
-              <h2 id="question-title">OpenCode question</h2>
-              <p id="question-description"></p>
-            </div>
-            <button id="question-close" class="dialog-close" type="button" aria-label="Close question">×</button>
-          </div>
-          <div id="question-fields"></div>
-        </div>
-        <button id="question-submit" type="submit" class="answer-card submit-card" hidden>Submit answer ↵</button>
-        <p id="question-status" class="question-status" role="status" aria-live="polite"></p>
-      </form>
-    </dialog>
-
     <button class="view-toggle" id="view-toggle" type="button" aria-pressed="false"
             aria-label="Switch to compact dashboard view">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -418,7 +441,7 @@
         <div class="question-heading">
           <div>
             <h2 id="new-session-title">Start an OpenCode session</h2>
-            <p>Choose a project folder. A new session will open in OpenCode with the Plan agent.</p>
+            <p>Choose a project folder. The new session opens here with OpenCode's Plan agent.</p>
           </div>
           <button id="new-session-close" class="dialog-close" type="button" aria-label="Close">×</button>
         </div>

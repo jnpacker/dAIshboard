@@ -20,9 +20,6 @@ const VIEW_MODE_PREFERENCE_KEY = "agent-dashboard.view-mode";
 const mobileLayout = window.matchMedia("(max-width: 700px), (max-width: 980px) and (pointer: coarse)");
 const LAST_ACTIONED_PREFERENCE_KEY = "agent-dashboard.last-actioned";
 const STATUS_BLOCK_COUNT = 15;
-// How many of the newest sessions advanceLastActioned() considers when it
-// moves the compact detail to the next session worth acting on.
-const RECENT_SESSION_LIMIT = 15;
 const TRANSCRIPT_PAGE_SIZE = 20; // messages per /messages proxy page
 const TRANSCRIPT_TOOL_OUTPUT_MAX = 8000; // chars shown per expanded tool call
 const TRANSCRIPT_REFRESH_MS = 4000; // live-follow poll while a transcript is open
@@ -78,6 +75,7 @@ let compactSessionRows = []; // merged rows currently listed, newest first
 let pendingQuestionBySession = new Map(); // session id -> pending question note
 let pendingQuestionNotes = []; // pending forms available to the compact question pager
 let lastActioned = null; // { id, row } — session the user last acted on
+let workspaceRestorePending = false; // reopen lastActioned's conversation once in full view
 let lastTodayData = null; // { today, month } for the compact usage line
 let questionSettleTimer = null;
 let transcript = null; // open session transcript and its per-session composer state
@@ -645,19 +643,9 @@ function focusQuestionPage(group) {
 }
 
 function setQuestionPresentation(inline) {
-  const form = $("question-form");
-  const dialog = $("question-dialog");
   const host = $("compact-question-host");
-  if (inline) {
-    host.appendChild(form);
-    host.hidden = false;
-    if (dialog.open) dialog.close();
-    document.body.classList.add("compact-question-active");
-  } else {
-    dialog.appendChild(form);
-    host.hidden = true;
-    document.body.classList.remove("compact-question-active");
-  }
+  host.hidden = !inline;
+  document.body.classList.toggle("compact-question-active", Boolean(inline));
   renderQuestionPage();
 }
 
@@ -668,10 +656,14 @@ function renderCompactStatus() {
   const transcriptWasVisible = !transcriptHost.hidden;
   const transcriptActive = Boolean(transcript && !questionActive &&
     (!isMobileCompact() || mobileRoute.screen === "workspace"));
+  // The full view always shows the workspace; without a conversation it
+  // explains what to select instead.
+  const emptyActive = Boolean(!compactView && !questionActive && !transcript);
   $("status-detail-heading").textContent = questionActive
     ? "Pending question"
     : "Conversation";
   transcriptHost.hidden = !transcriptActive;
+  $("workspace-empty").hidden = !emptyActive;
   $("transcript-choice-controls").hidden = !transcriptActive;
   if (!transcriptActive && transcript) {
     transcript.agentMenuOpen = false;
@@ -732,18 +724,23 @@ function saveLastActioned() {
   }
 }
 
-function renderCompactSessionSelection() {
-  for (const item of $("compact-sessions").querySelectorAll("li")) {
-    const card = item.querySelector(".session-card[data-session-id]");
-    item.classList.toggle(
-      "selected",
-      Boolean(card && lastActioned && card.dataset.sessionId === lastActioned.id)
-    );
+function renderSessionSelection() {
+  // Both lists bake the selection into their row HTML at render time; this
+  // refreshes the highlight immediately after an explicit selection.
+  for (const list of [$("sessions"), $("compact-sessions")]) {
+    for (const item of list.querySelectorAll("li")) {
+      const card = item.querySelector(".session-card[data-session-id]");
+      item.classList.toggle(
+        "selected",
+        Boolean(card && lastActioned && card.dataset.sessionId === lastActioned.id)
+      );
+    }
   }
 }
 
 function selectLastActioned(sessionId) {
   if (!sessionId) return;
+  workspaceRestorePending = false;
   const row = findSessionRow(sessionId);
   if (row) {
     lastActioned = { id: sessionId, row };
@@ -751,52 +748,19 @@ function selectLastActioned(sessionId) {
     lastActioned = { id: sessionId };
   }
   saveLastActioned();
-  renderCompactSessionSelection();
+  renderSessionSelection();
   renderCompactStatus();
 }
 
-/* Retained for actions originating outside compact selection, such as the
- * full dashboard's session links and completion notifications. */
-function advanceLastActioned(fromSessionId) {
-  if (!fromSessionId) return;
-  const candidates = compactSessionRows
-    .slice(0, RECENT_SESSION_LIMIT)
-    .filter((row) => row.id !== fromSessionId && !row.deleted);
-  const byUpdatedAge = (a, b) => (a.updated_ms || a.updated || 0) - (b.updated_ms || b.updated || 0);
-  const byQuestionAge = (a, b) => {
-    const noteA = pendingQuestionBySession.get(a.id);
-    const noteB = pendingQuestionBySession.get(b.id);
-    return (noteA && noteA.ts ? noteA.ts : 0) - (noteB && noteB.ts ? noteB.ts : 0);
-  };
-  const questions = candidates
-    .filter((row) => pendingQuestionBySession.has(row.id))
-    .sort(byQuestionAge);
-  if (questions.length) {
-    selectLastActioned(questions[0].id);
-    return;
-  }
-  const unviewed = candidates
-    .filter((row) => row.status === "completed" && !isAgedCompleted(row))
-    .sort(byUpdatedAge);
-  if (unviewed.length) {
-    selectLastActioned(unviewed[0].id);
-    return;
-  }
-  const done = candidates
-    .filter((row) => isAgedCompleted(row))
-    .sort(byUpdatedAge);
-  if (done.length) selectLastActioned(done[0].id);
-  // Nothing else to act on: keep the current selection.
-}
-
-/* One tap from either compact session affordance opens the question or
- * conversation. Tapping the selected conversation again returns to the
- * overview; completed sessions are marked viewed consistently. */
-function openCompactSession(sessionId) {
+/* One tap from either session-list affordance opens the question or
+ * conversation in the shared workspace. Tapping the selected conversation
+ * again returns to the empty workspace; completed sessions are marked viewed
+ * consistently. */
+function openSessionFromList(sessionId) {
   if (!sessionId) return;
   const note = pendingQuestionBySession.get(sessionId);
   if (note) {
-    openQuestion(note.session_id, note.form_id, true);
+    openQuestion(note.session_id, note.form_id);
     return;
   }
   if (document.body.classList.contains("compact-question-active")) closeQuestion();
@@ -824,13 +788,13 @@ function handleCompactSessionSelectClick(event) {
     openMobileRoute({ screen: "workspace", sessionId, formId: pending && pending.form_id });
     return;
   }
-  openCompactSession(sessionId);
+  openSessionFromList(sessionId);
 }
 
 function handleStatusBlockClick(event) {
   const block = event.target.closest(".status-block[data-session-id]");
   if (!block) return;
-  openCompactSession(block.dataset.sessionId);
+  openSessionFromList(block.dataset.sessionId);
 }
 
 /* ---------- compact view: session transcript and reply composer ---------- */
@@ -1069,7 +1033,7 @@ function closeTranscript() {
 
 function closeTranscriptFromControl() {
   closeTranscript();
-  $("compact-sessions-title").focus();
+  (compactView ? $("compact-sessions-title") : $("sessions-title")).focus();
 }
 
 function transcriptAgentModel(t, agentId = t.agentId) {
@@ -3298,6 +3262,14 @@ function renderMergedSessions() {
   if (rows.length) html = renderGroupedSessions(rows);
   el.innerHTML = html;
   compactSessionRows = rows;
+  // The full view reopens the last-viewed conversation once its row is
+  // available; any explicit selection cancels the pending restore.
+  if (workspaceRestorePending && !compactView && !isMobileCompact() &&
+      lastActioned && lastActioned.id && findSessionRow(lastActioned.id) &&
+      !transcript && !activeQuestion) {
+    selectLastActioned(lastActioned.id);
+    openTranscript(lastActioned.id);
+  }
   if (isMobileCompact()) {
     renderMobileSessions(compactEl, rows, liveRows);
   } else {
@@ -3354,10 +3326,10 @@ function noteRowHtml(n, interactive) {
       ${meta ? `<div class="nmeta">${meta}</div>` : ""}
     </div>`;
   if (completionLink) {
-    return `<li class="${classes}" data-note-key="${esc(completionNoteKey(n))}"${viewAttrs}><a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open completed session in OpenCode">${content}</a></li>`;
+    return `<li class="${classes}" data-note-key="${esc(completionNoteKey(n))}"${viewAttrs}><a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open completed session conversation">${content}</a></li>`;
   }
   const link = sessionLink
-    ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session in OpenCode">${content}</a>`
+    ? `<a class="notification-session-link" href="${esc(n.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Open failed session conversation">${content}</a>`
     : content;
   return `<li class="${classes}"${openAttrs}${viewAttrs}>${link}</li>`;
 }
@@ -3396,6 +3368,68 @@ function resetNotesToLivePage() {
   noteHistory.remote = false;
   noteHistory.offset = 0;
   renderNotesPanel();
+}
+
+/* ---------- notification bell and drawer (full view) ---------- */
+
+/* The header bell carries the attention count: pending questions plus
+ * completions not yet opened. */
+function actionableNoteCount() {
+  let count = 0;
+  for (const note of liveNotifications) {
+    if (isActionableQuestion(note) || isActionableCompletion(note)) count += 1;
+  }
+  return count;
+}
+
+function updateBellCount() {
+  const badge = $("bell-count");
+  if (!badge) return;
+  const count = actionableNoteCount();
+  badge.textContent = String(count);
+  badge.hidden = count === 0;
+  $("notifications-bell").setAttribute(
+    "aria-label",
+    count ? `Notifications — ${count} need attention` : "Notifications"
+  );
+}
+
+/* The drawer is the full view's only notifications surface: live feed,
+ * stored history, sound controls, and shortcut help. */
+function setNotificationsDrawer(open) {
+  const drawer = $("notifications-drawer");
+  if (!drawer) return;
+  drawer.hidden = !open;
+  $("notifications-bell").setAttribute("aria-expanded", String(open));
+  if (open) {
+    // Opening always lands on the newest events.
+    resetNotesToLivePage();
+  }
+}
+
+function closeNotificationsDrawer({ focus = true } = {}) {
+  if ($("notifications-drawer").hidden) return;
+  setNotificationsDrawer(false);
+  if (focus) $("notifications-bell").focus();
+}
+
+function initializeNotificationsDrawer() {
+  $("notifications-bell").addEventListener("click", () => {
+    const opening = $("notifications-drawer").hidden;
+    setNotificationsDrawer(opening);
+    if (!opening) $("notifications-bell").focus();
+  });
+  $("notifications-drawer-close").addEventListener("click", () => closeNotificationsDrawer());
+  document.addEventListener("click", (event) => {
+    if ($("notifications-drawer").hidden) return;
+    if (event.target.closest("#notifications-control")) return;
+    closeNotificationsDrawer({ focus: false });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || $("notifications-drawer").hidden) return;
+    event.preventDefault();
+    closeNotificationsDrawer();
+  });
 }
 
 function isAttentionNote(note) {
@@ -3484,21 +3518,22 @@ function recordDesktopNotification() {
   return questionSoundAllowed;
 }
 
-function openSessionInCurrentView(sessionId, openUrl) {
-  if (compactView) {
-    if (!sessionId) return;
-    if (activeQuestion) closeQuestion(false, true);
-    if (isMobileCompact()) {
-      openMobileRoute({ screen: "workspace", sessionId, openUrl });
-      return;
-    }
-    selectLastActioned(sessionId);
-    if (transcript && transcript.sessionId === sessionId) return;
-    if (transcript) closeTranscript();
-    openTranscript(sessionId, openUrl || "");
+function openSessionInCurrentView(sessionId, openUrl = "") {
+  // Both views share the conversation workspace: notifications, shortcuts,
+  // and new sessions open the conversation in place. Modified clicks on
+  // linked rows keep the OpenCode Web UI handoff.
+  if (!sessionId) return;
+  if (activeQuestion) closeQuestion(false, true);
+  if (isMobileCompact()) {
+    openMobileRoute({ screen: "workspace", sessionId, openUrl });
     return;
   }
-  if (openUrl) window.open(openUrl, "_blank", "noopener");
+  if (transcript && transcript.sessionId === sessionId) return;
+  selectLastActioned(sessionId);
+  const row = findSessionRow(sessionId);
+  if (row && !row.deleted && row.status === "completed") markSessionViewed(sessionId);
+  if (row && row.deleted) return;
+  openTranscript(sessionId, openUrl || "");
 }
 
 function showDesktopNotification(title, options) {
@@ -3525,10 +3560,6 @@ function alertForCompletedSession(note) {
       window.focus();
       markCompletionMuted(completionNoteKey(note));
       openSessionInCurrentView(note.session_id, note.open_url);
-      if (note.session_id) {
-        markSessionViewed(note.session_id);
-        if (!compactView) advanceLastActioned(note.session_id);
-      }
     };
   } catch (err) {
     // Keep the chime useful even if the browser blocks the desktop notification.
@@ -3946,11 +3977,15 @@ function openLatestActiveNotification() {
         ? "Connecting to the dashboard backend…"
         : "Backend offline — notifications may be stale."
     );
+    // Show the drawer so the spoken feedback is visible too.
+    if (!compactView) setNotificationsDrawer(true);
     return;
   }
   const latest = latestActionableNote(liveNotifications);
   if (!latest) {
     setNotesStatus("No active notifications.");
+    // Show the drawer so the spoken feedback is visible too.
+    if (!compactView) setNotificationsDrawer(true);
     return;
   }
   setNotesStatus("");
@@ -3959,12 +3994,10 @@ function openLatestActiveNotification() {
     openQuestion(note.session_id, note.form_id);
     return;
   }
-  // Same semantics as clicking the completion row (or its pop-up): open the
+  // Same semantics as clicking the completion row in the drawer: open the
   // conversation, then age the card and dim its rows.
   markCompletionMuted(completionNoteKey(note));
   openSessionInCurrentView(note.session_id, note.open_url);
-  markSessionViewed(note.session_id);
-  if (!compactView) advanceLastActioned(note.session_id);
 }
 
 function isTypingTarget(target) {
@@ -3976,7 +4009,7 @@ function isTypingTarget(target) {
 }
 
 function notificationShortcutShouldFire(event) {
-  if ($("question-dialog").open || activeQuestion) return false; // never steal keys mid-answer
+  if (activeQuestion) return false; // never steal keys mid-answer
   if (event.ctrlKey || event.altKey || event.metaKey) return false;
   if (event.repeat || event.isComposing) return false;
   if (typeof event.key !== "string" || event.key.toLowerCase() !== "n") return false;
@@ -4013,12 +4046,7 @@ function syncActiveQuestionStatus(notes) {
   );
   if (!note || !["answered", "cancelled", "closed"].includes(note.form_status)) return;
   const status = note.form_status;
-  const inline = Boolean(activeQuestion.inline);
-  if (inline) {
-    activeQuestion.settled = true;
-  } else {
-    activeQuestion = null;
-  }
+  activeQuestion.settled = true;
   $("question-submit").disabled = true;
   $("question-title").textContent =
     status === "cancelled" ? "Question cancelled"
@@ -4035,10 +4063,8 @@ function syncActiveQuestionStatus(notes) {
     element.disabled = true;
   });
   updateCompactQuestionNavigation();
-  if (inline) {
-    window.clearTimeout(questionSettleTimer);
-    questionSettleTimer = window.setTimeout(closeQuestion, 1400);
-  }
+  window.clearTimeout(questionSettleTimer);
+  questionSettleTimer = window.setTimeout(closeQuestion, 1400);
 }
 
 function appendQuestionField(container, field, index) {
@@ -4431,9 +4457,9 @@ function updateQuestionVisibility() {
   renderQuestionPage();
 }
 
-async function openQuestion(sessionId, formId, inlineMode = compactView) {
-  const inline = Boolean(inlineMode);
-  if (inline && isMobileCompact() &&
+async function openQuestion(sessionId, formId) {
+  // Questions always present inline in the shared workspace panel.
+  if (isMobileCompact() &&
       (mobileRoute.sessionId !== sessionId || mobileRoute.formId !== formId)) {
     openMobileRoute({ screen: "workspace", sessionId, formId });
     return;
@@ -4442,14 +4468,13 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
     window.clearTimeout(questionSettleTimer);
     questionSettleTimer = null;
   }
-  const dialog = $("question-dialog");
   const request = ++questionRequest;
-  activeQuestion = { sessionId, formId, inline };
+  activeQuestion = { sessionId, formId, inline: true };
   // Keep any covered transcript mounted so dismissing without an answer can
   // restore the exact view. A successful answer explicitly opens this
   // question's session conversation instead.
   selectLastActioned(sessionId);
-  setQuestionPresentation(inline);
+  setQuestionPresentation(true);
   $("question-title").textContent = "Loading OpenCode question…";
   $("question-description").textContent = "";
   $("question-fields").replaceChildren();
@@ -4457,7 +4482,6 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
   $("question-submit").hidden = true;
   $("question-submit").disabled = true;
   setQuestionStatus("Loading question…");
-  if (!inline && !dialog.open) dialog.showModal();
 
   try {
     const response = await fetch(questionEndpoint(sessionId, formId), { cache: "no-store" });
@@ -4487,20 +4511,18 @@ async function openQuestion(sessionId, formId, inlineMode = compactView) {
         true
       );
       $("question-submit").disabled = true;
-      if (inline) {
-        activeQuestion.settled = true;
-        updateCompactQuestionNavigation();
-        questionSettleTimer = window.setTimeout(() => {
-          if (settledStatus === "answered") {
-            if (!isMobileCompact() && (!transcript || transcript.sessionId !== sessionId)) {
-              openTranscript(sessionId);
-            }
-            closeQuestion(true);
-          } else {
-            closeQuestion();
+      activeQuestion.settled = true;
+      updateCompactQuestionNavigation();
+      questionSettleTimer = window.setTimeout(() => {
+        if (settledStatus === "answered") {
+          if (!isMobileCompact() && (!transcript || transcript.sessionId !== sessionId)) {
+            openTranscript(sessionId);
           }
-        }, 1400);
-      }
+          closeQuestion(true);
+        } else {
+          closeQuestion();
+        }
+      }, 1400);
       return;
     }
     if (!form || !Array.isArray(form.fields) || !form.fields.length) {
@@ -4533,7 +4555,7 @@ async function submitCurrentQuestion() {
   const submittedQuestion = activeQuestion;
   const form = $("question-form");
   const incompleteIndex = firstIncompleteQuestionIndex();
-  if (submittedQuestion.inline && incompleteIndex >= 0) {
+  if (incompleteIndex >= 0) {
     const visibleGroups = [
       ...$("question-fields").querySelectorAll(".question-field:not([hidden])"),
     ];
@@ -4587,8 +4609,7 @@ async function submitCurrentQuestion() {
     if (!response.ok) throw new Error(payload.error || "OpenCode could not accept this answer.");
     const answeredId = submittedQuestion.sessionId;
     const answeredFormId = submittedQuestion.formId;
-    const wasInline = Boolean(submittedQuestion.inline);
-    const wasMobile = wasInline && isMobileCompact();
+    const wasMobile = isMobileCompact();
     const transcriptWasOpen = Boolean(transcript && transcript.sessionId === answeredId);
     markSessionViewed(answeredId);
     if (wasMobile) {
@@ -4597,37 +4618,16 @@ async function submitCurrentQuestion() {
       submittedQuestion.settled = true;
     }
     markQuestionAnsweredLocally(answeredId, answeredFormId);
-    if (wasInline) {
-      // A transcript already open for this session stays mounted beneath the
-      // question pane, preserving its scroll and draft. Questions opened from
-      // the session list, status graph, or an alert must open that same
-      // session's conversation instead of returning to the stats overview.
-      if (!isMobileCompact() && !transcriptWasOpen) {
-        openTranscript(answeredId);
-      }
-      closeQuestion(true);
-      if (transcriptWasOpen && transcript && transcript.sessionId === answeredId) {
-        void refreshTranscript(transcript);
-      }
-      return;
+    // A transcript already open for this session stays mounted beneath the
+    // question pane, preserving its scroll and draft. Questions opened from
+    // the session list, notifications, or an alert open that same session's
+    // conversation instead of returning to the empty workspace.
+    if (!isMobileCompact() && !transcriptWasOpen) {
+      openTranscript(answeredId);
     }
-
-    setQuestionStatus("Answer submitted. OpenCode confirmed the reply.");
-    $("question-title").textContent = "Question answered";
-    $("question-description").textContent = "";
-    $("question-fields").replaceChildren();
-    $("question-submit").hidden = true;
-    if (wasInline) {
-      if (!wasMobile) activeQuestion = null;
-      updateCompactQuestionNavigation();
-      window.clearTimeout(questionSettleTimer);
-      questionSettleTimer = window.setTimeout(closeQuestion, 900);
-    } else {
-      advanceLastActioned(answeredId);
-      activeQuestion = null;
-      window.setTimeout(() => {
-        if ($("question-dialog").open) closeQuestion();
-      }, 900);
+    closeQuestion(true);
+    if (transcriptWasOpen && transcript && transcript.sessionId === answeredId) {
+      void refreshTranscript(transcript);
     }
   } catch (error) {
     if (activeQuestion !== submittedQuestion) return;
@@ -4664,7 +4664,6 @@ function closeQuestion(returnToChat = false, force = false) {
   activeQuestion = null;
   $("question-submit").hidden = true;
   setQuestionPresentation(false);
-  if ($("question-dialog").open) $("question-dialog").close();
   renderCompactStatus();
 }
 
@@ -4937,11 +4936,10 @@ function initializeCollapsibleCards() {
 
 /* ---------- history & costs (persistent) ---------- */
 
-/* One shared pager with one button on each panel: ‹ Older on the
- * bottom-left of the sessions panel, Newer › on the bottom-right of the
- * notifications panel. Both buttons step both lists one page per click;
- * a button disables only when neither list can move in that direction,
- * so one list can keep paging while the other waits on its empty state. */
+/* Each list pages independently: ‹ Older / Newer › on the sessions panel
+ * steps session history, and the drawer's pair steps notification history.
+ * A button disables only when its own list cannot move that way, so a list
+ * that runs out holds its empty state at its own boundary. */
 function pagerRangeText(offset, shown, total) {
   if (!total) return "0 recorded";
   if (!shown) return `${total} recorded`;
@@ -4973,16 +4971,19 @@ function notesCanGoNewer() {
 }
 
 function updateHistoryPager() {
-  $("history-prev").disabled = !sessionsCanGoOlder() && !notesCanGoOlder();
-  $("history-next").disabled = !sessionsCanGoNewer() && !notesCanGoNewer();
+  $("history-prev").disabled = !sessionsCanGoOlder();
+  $("history-next").disabled = !sessionsCanGoNewer();
   $("history-range").textContent = sessionHistory.available
     ? pagerRangeText(sessionHistory.offset, sessionHistory.items.length, sessionHistory.total)
     : "unavailable";
+  $("notes-prev").disabled = !notesCanGoOlder();
+  $("notes-next").disabled = !notesCanGoNewer();
   $("notes-range").textContent = !noteHistory.available
     ? "unavailable"
     : noteHistory.remote
       ? pagerRangeText(noteHistory.offset, noteHistory.items.length, noteHistory.total)
       : "live";
+  updateBellCount();
 }
 
 async function fetchSessionHistory(offset = sessionHistory.offset) {
@@ -5466,15 +5467,6 @@ async function createAndOpenSession(event) {
     return;
   }
 
-  // Reserve a tab in the click gesture only when handing off to the full
-  // OpenCode Web UI. Compact mode opens the in-dashboard transcript instead.
-  const sessionTab = compactView ? null : window.open("about:blank", "_blank");
-  if (!compactView && !sessionTab) {
-    setNewSessionStatus("Allow pop-ups for this dashboard, then try again.", true);
-    return;
-  }
-  if (sessionTab) sessionTab.opener = null;
-
   newSessionState.submitting = true;
   $("new-session-project").disabled = true;
   updateNewSessionSubmit();
@@ -5485,10 +5477,7 @@ async function createAndOpenSession(event) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ directory: selected.directory }),
     });
-    if (handleAuthLoss(response)) {
-      if (sessionTab) sessionTab.close();
-      return;
-    }
+    if (handleAuthLoss(response)) return;
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || "Could not create the OpenCode session.");
     if (
@@ -5500,13 +5489,10 @@ async function createAndOpenSession(event) {
     }
     $("new-session-dialog").close();
     fetchSessionHistory(0);
-    if (compactView) {
-      openSessionInCurrentView(payload.session_id, payload.open_url);
-    } else {
-      sessionTab.location.replace(payload.open_url);
-    }
+    // Both views carry the shared workspace, so the new Plan-agent session
+    // opens its conversation in place.
+    openSessionInCurrentView(payload.session_id, payload.open_url);
   } catch (err) {
-    if (sessionTab) sessionTab.close();
     setNewSessionStatus(err.message || "Could not create the OpenCode session.", true);
   } finally {
     newSessionState.submitting = false;
@@ -5710,7 +5696,7 @@ function applyMobileRoute(route, focus = true) {
       activeQuestion.sessionId !== route.sessionId)) closeQuestion(false, true);
   if (route.screen === "workspace") {
     if (route.formId) {
-      if (!activeQuestion) void openQuestion(route.sessionId, route.formId, true);
+      if (!activeQuestion) void openQuestion(route.sessionId, route.formId);
     } else {
       selectLastActioned(route.sessionId);
       const needsTranscript = !transcript || transcript.sessionId !== route.sessionId;
@@ -5785,6 +5771,18 @@ function initializeMobileNavigation() {
   });
 }
 
+/* One workspace panel serves both views: applyViewMode moves it into the
+ * active view's grid so compact layout rules and the full view's
+ * stats-plus-workspace grid each own it in turn. */
+function mountWorkspacePanel() {
+  const panel = $("workspace-panel");
+  const grid = compactView
+    ? document.querySelector("#compact-view .compact-grid")
+    : $("main-cols");
+  if (!panel || !grid || panel.parentElement === grid) return;
+  grid.insertBefore(panel, grid.firstChild);
+}
+
 /* The floating button switches between the main dashboard and the compact
  * strip. Its icon mirrors the active view: one horizontal line while the
  * main view shows, two while the compact view shows; the choice persists
@@ -5792,6 +5790,7 @@ function initializeMobileNavigation() {
 function applyViewMode(compact) {
   compactView = Boolean(compact);
   document.body.classList.toggle("compact-view", compactView);
+  mountWorkspacePanel();
   const mobile = isMobileCompact();
   document.body.classList.toggle("mobile-compact", mobile);
   $("transcript-send").type = mobile ? "button" : "submit";
@@ -5802,12 +5801,11 @@ function applyViewMode(compact) {
   $("question-submit").textContent = mobile ? "Submit answer" : "Submit answer ↵";
   if (mobile) $("transcript-prompt").enterKeyHint = "enter";
   else $("transcript-prompt").removeAttribute("enterkeyhint");
-  if (!compactView && transcript) closeTranscript();
+  // The conversation workspace is shared: an open transcript or question
+  // stays with its session across the view switch.
   if (activeQuestion) {
-    activeQuestion.inline = compactView;
-    setQuestionPresentation(compactView);
-    if (!compactView && !$("question-dialog").open) $("question-dialog").showModal();
-  } else if (!compactView && document.body.classList.contains("compact-question-active")) {
+    setQuestionPresentation(true);
+  } else if (document.body.classList.contains("compact-question-active")) {
     closeQuestion();
   }
   renderMergedSessions();
@@ -5859,7 +5857,6 @@ $("completion-sound").addEventListener("click", () => toggleSoundPreference("com
 $("history-status").addEventListener("change", () => {
   sessionHistory.status = $("history-status").value;
   fetchSessionHistory(0);
-  resetNotesToLivePage();
 });
 $("history-search").addEventListener("input", () => {
   window.clearTimeout(historySearchTimer);
@@ -5868,29 +5865,30 @@ $("history-search").addEventListener("input", () => {
     if (value === sessionHistory.query) return;
     sessionHistory.query = value;
     fetchSessionHistory(0);
-    resetNotesToLivePage();
   }, HISTORY_SEARCH_DEBOUNCE_MS);
 });
-/* The shared pager buttons step both lists together: ‹ Older pages back
- * through recorded history, Newer › pages forward, and each list stops at
- * its own boundary. */
+/* Each pager steps only its own list: the sessions panel pages session
+ * history, and the drawer's pair steps notification history. Each list
+ * stops at its own boundary. */
 $("history-prev").addEventListener("click", () => {
   if (sessionsCanGoOlder()) fetchSessionHistory(sessionHistory.offset + HISTORY_PAGE_SIZE);
-  if (notesCanGoOlder()) {
-    const target = noteHistory.remote ? noteHistory.offset + HISTORY_PAGE_SIZE : 0;
-    noteHistory.remote = true;
-    fetchNoteHistory(target);
-  }
 });
 $("history-next").addEventListener("click", () => {
   if (sessionsCanGoNewer()) fetchSessionHistory(sessionHistory.offset - HISTORY_PAGE_SIZE);
-  if (notesCanGoNewer()) {
-    if (noteHistory.offset > 0) {
-      fetchNoteHistory(noteHistory.offset - HISTORY_PAGE_SIZE);
-    } else {
-      // One step forward from the newest stored page is the live view.
-      resetNotesToLivePage();
-    }
+});
+$("notes-prev").addEventListener("click", () => {
+  if (!notesCanGoOlder()) return;
+  const target = noteHistory.remote ? noteHistory.offset + HISTORY_PAGE_SIZE : 0;
+  noteHistory.remote = true;
+  fetchNoteHistory(target);
+});
+$("notes-next").addEventListener("click", () => {
+  if (!notesCanGoNewer()) return;
+  if (noteHistory.offset > 0) {
+    fetchNoteHistory(noteHistory.offset - HISTORY_PAGE_SIZE);
+  } else {
+    // One step forward from the newest stored page is the live view.
+    resetNotesToLivePage();
   }
 });
 $("cost-prev").addEventListener("click", () => {
@@ -5909,8 +5907,10 @@ initializeNotificationShortcut();
 initializeSessionDoneInteractions();
 initializeSavedAlerts();
 initializeCollapsibleCards();
-initializeViewToggle();
 loadLastActioned();
+workspaceRestorePending = Boolean(lastActioned && lastActioned.id);
+initializeViewToggle();
+initializeNotificationsDrawer();
 $("compact-sessions").addEventListener("click", handleCompactSessionSelectClick);
 $("status-blocks").addEventListener("click", handleStatusBlockClick);
 $("compact-question-prev").addEventListener("click", () => navigateCompactQuestion(-1));
@@ -6012,7 +6012,7 @@ $("transcript-body").addEventListener("click", (event) => {
   if (marker) {
     const note = pendingQuestionBySession.get(marker.dataset.sessionId);
     if (note && note.form_id === marker.dataset.formId) {
-      void openQuestion(note.session_id, note.form_id, true);
+      void openQuestion(note.session_id, note.form_id);
     }
     return;
   }
@@ -6030,25 +6030,52 @@ initializeNewSession();
 $("sessions").addEventListener("click", (event) => {
   const card = event.target.closest(".session-card[data-session-id]");
   if (!card) return;
-  markSessionViewed(card.dataset.sessionId);
-  advanceLastActioned(card.dataset.sessionId);
+  // Modified clicks keep the OpenCode Web UI handoff via the row link.
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return;
+  }
+  event.preventDefault();
+  openSessionFromList(card.dataset.sessionId);
 });
 $("notes").addEventListener("click", (event) => {
   const completion = event.target.closest("li[data-note-key]");
   if (completion) markCompletionMuted(completion.dataset.noteKey);
-  const viewed = event.target.closest("li[data-view-session-id]");
-  if (viewed) {
-    markSessionViewed(viewed.dataset.viewSessionId);
-    advanceLastActioned(viewed.dataset.viewSessionId);
+  const linked = event.target.closest("li[data-view-session-id]");
+  if (linked) {
+    if (event.target.closest("a")) {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey ||
+          event.shiftKey || event.altKey) {
+        return; // Modified clicks keep the OpenCode Web UI handoff.
+      }
+      event.preventDefault();
+    }
+    // Linked rows open the session's conversation in the workspace and
+    // highlight it in Agents & Sessions.
+    markSessionViewed(linked.dataset.viewSessionId);
+    closeNotificationsDrawer({ focus: false });
+    openSessionInCurrentView(linked.dataset.viewSessionId);
+    return;
   }
   const item = event.target.closest("li[data-session-id]");
-  if (item) openQuestion(item.dataset.sessionId, item.dataset.formId);
+  if (item) {
+    closeNotificationsDrawer({ focus: false });
+    openQuestion(item.dataset.sessionId, item.dataset.formId);
+  }
 });
 $("notes").addEventListener("keydown", (event) => {
   if (event.key !== "Enter" && event.key !== " ") return;
+  const linked = event.target.closest("li[data-view-session-id]");
+  if (linked) {
+    event.preventDefault();
+    markSessionViewed(linked.dataset.viewSessionId);
+    closeNotificationsDrawer({ focus: false });
+    openSessionInCurrentView(linked.dataset.viewSessionId);
+    return;
+  }
   const item = event.target.closest("li[data-session-id]");
   if (!item) return;
   event.preventDefault();
+  closeNotificationsDrawer({ focus: false });
   openQuestion(item.dataset.sessionId, item.dataset.formId);
 });
 $("question-fields").addEventListener("keydown", (event) => {
@@ -6078,10 +6105,6 @@ $("question-submit").addEventListener("click", (event) => {
   if (isMobileCompact()) void submitQuestion(event);
 });
 $("question-close").addEventListener("click", closeQuestion);
-$("question-dialog").addEventListener("cancel", (event) => {
-  event.preventDefault();
-  closeQuestion();
-});
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !activeQuestion || !activeQuestion.inline) return;
   event.preventDefault();
