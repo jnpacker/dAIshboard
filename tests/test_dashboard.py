@@ -3388,8 +3388,8 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("overflow: hidden;", css)
 
     def test_merged_session_panel_and_month_costs(self):
-        """Session history is browsed inside the main sessions panel with day
-        and month rulers, and monthly Costs & Usage lives inside the Today's
+        """Session history is browsed inside the main sessions panel, and
+        monthly Costs & Usage lives inside the Today's
         Usage card with a correctly-labeled Older/Newer month pager."""
         _, body, _ = self.get("/")
         # the standalone Session History panel is gone; its controls and
@@ -3414,9 +3414,6 @@ class TestDashboardServer(unittest.TestCase):
         _, js, _ = self.get("/app.js")
         self.assertIn("renderMergedSessions", js)
         self.assertIn("mergeLiveRow", js)  # live rows overlay stored history
-        self.assertIn("month-rule", js)
-        self.assertIn("day-rule", js)
-        self.assertIn("dayRuleLabel", js)
         self.assertIn("shiftMonth", js)
         self.assertIn('params.set("month", costs.month)', js)
         self.assertIn("monthLabel(", js)
@@ -3431,7 +3428,6 @@ class TestDashboardServer(unittest.TestCase):
         # the sessions/notifications row spans exactly the cards' width
         self.assertIn("grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr)", css)
         self.assertIn(".sessions li.rule", css)
-        self.assertIn(".sessions li.month-rule", css)
         self.assertIn(".costs-heading", css)
         self.assertIn(".costs-heading h3", css)
 
@@ -3869,12 +3865,17 @@ class TestDashboardServer(unittest.TestCase):
         for expected in (
             "SESSION_DONE_AFTER_MS = 24 * 60 * 60 * 1000",
             "function isSessionDone(s)",
-            'label: "Questions"',
-            'label: "Completed · not viewed"',
-            'label: "Working"',
-            'label: "Completed · viewed"',
-            'label: "Done / older"',
+            "<span>Done / older</span>",
+            'label: "Yesterday"',
+            'label: "Last week"',
+            'label: "Last month"',
+            'done ? "up" : "down"',
+            'class="done-chevron-up"',
+            'class="done-check"',
+            'class="done-chevron-down"',
             "function sessionGroupKey(s)",
+            '"Needs answer"',
+            '"Completed · not viewed"',
             "function initializeSessionDoneInteractions()",
             "touchSessionDrag",
             "doneShortcutShouldFire",
@@ -3884,13 +3885,17 @@ class TestDashboardServer(unittest.TestCase):
         ):
             self.assertIn(expected, js)
         self.assertIn("data-session-done-toggle", js)
+        self.assertNotIn('label: "Completed · not viewed"', js)
+        self.assertNotIn("day-rule", js)
+        self.assertNotIn("month-rule", js)
         self.assertIn("event.preventDefault();\n      event.stopPropagation();", js)
         _, body, _ = self.get("/")
         self.assertIn("<kbd>d</kbd>", body)
         self.assertIn("Mark the selected session Done or reopen it", body)
         _, css, _ = self.get("/style.css")
         for expected in (
-            ".session-done-toggle",
+            ".session-done-toggle svg",
+            ".sessions:not(.session-dragging) li.reopen-drop-empty",
             '.session-dragging li.session-group-rule[data-drop-group="done"]',
             ".session-draft-indicator",
             ".session-action-feedback",

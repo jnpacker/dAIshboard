@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sessions list browser regression</title>
+  <link rel="stylesheet" href="../../public/style.css">
+</head>
+<body>
+  <h1>Sessions list browser regression</h1>
+  <p>Serve the repository root with <code>python3 -m http.server 8000</code>, then open
+    <code>http://127.0.0.1:8000/tests/browser/session-list.html</code>.</p>
+  <ul id="results"></ul>
+  <ul id="fixture" class="sessions"></ul>
+  <script>
+    const results = document.getElementById("results");
+    const fixture = document.getElementById("fixture");
+    const check = (name, condition) => {
+      const li = document.createElement("li");
+      li.textContent = `${condition ? "PASS" : "FAIL"} ${name}`;
+      results.append(li);
+    };
+
+    async function run() {
+      const source = await fetch("../../public/app.js").then((response) => response.text());
+      const bootstrapAt = source.indexOf("\ntick();\nsetInterval(tick, POLL_MS);");
+      if (bootstrapAt < 0) throw new Error("Could not find app.js startup boundary");
+      const script = document.createElement("script");
+      script.textContent = source.slice(0, bootstrapAt) +
+        "\nwindow.sessionListTest = { renderGroupedSessions, sessionDropTarget };";
+      document.head.append(script);
+      const { renderGroupedSessions, sessionDropTarget } = window.sessionListTest;
+      const now = new Date(2026, 2, 9, 12);
+      const ms = (days) => now.getTime() - days * 24 * 60 * 60 * 1000;
+      const row = (id, updated_ms, extra) => ({
+        id, title: id, updated_ms, status: "completed", done_state: 0, ...extra,
+      });
+      const active = [
+        row("viewed", ms(0), { viewed_ms: ms(0) }),
+        row("working", ms(0), { status: "working" }),
+        row("unviewed", ms(1)),
+        row("question", ms(7), { has_question: true }),
+        row("idle", ms(0), { status: "idle" }),
+      ];
+      const done = [
+        row("age-0", ms(0), { done_state: 1 }),
+        row("age-23h", now.getTime() - 23 * 60 * 60 * 1000, { done_state: 1 }),
+        ...[1, 6, 7, 29, 30, 60].map((days) =>
+          row(`age-${days}`, ms(days), { done_state: 1 })),
+      ];
+      const list = () => Array.from(fixture.children, (li) =>
+        li.classList.contains("reopen-drop-empty") ? null : li.dataset.sessionId || li.textContent.trim()
+      ).filter(Boolean).join(",");
+      const expected = "question,unviewed,working,viewed,idle,Done / older,age-0,age-23h," +
+        "Yesterday,age-1,age-6,Last week,age-7,age-29,Last month,age-30,age-60";
+      for (const mobile of [false, true]) {
+        const layout = mobile ? "phone" : "desktop";
+        fixture.innerHTML = renderGroupedSessions([...done, ...active], mobile, now);
+        check(`${layout}: priorities are unchanged and only Done has age markers`, list() === expected);
+        const toggle = (id) => fixture.querySelector(`li[data-session-id="${id}"] .session-done-toggle`);
+        const markDone = toggle("unviewed");
+        const reopenDone = toggle("age-0");
+        const weight = (button, path) => parseFloat(getComputedStyle(button.querySelector(path)).strokeWidth);
+        check(`${layout}: one button contains an up chevron, a checkmark, and a down chevron`,
+          [...markDone.querySelectorAll("path")].map((path) => path.getAttribute("class")).join(",") ===
+            "done-chevron-up,done-check,done-chevron-down");
+        check(`${layout}: down is emphasized to mark Done, up is emphasized to reopen`,
+          markDone.getAttribute("aria-label") === "Mark done unviewed" &&
+          weight(markDone, ".done-chevron-down") > weight(markDone, ".done-chevron-up") &&
+          reopenDone.getAttribute("aria-label") === "Reopen age-0" &&
+          weight(reopenDone, ".done-chevron-up") > weight(reopenDone, ".done-chevron-down"));
+        const ageMarker = fixture.querySelector(".session-age-rule > span");
+        check(`${layout}: age markers accept a Done drop`, sessionDropTarget(fixture, ageMarker).done);
+        check(`${layout}: action-required and unviewed completion rows say why they are prominent`,
+          fixture.querySelector('li[data-session-id="question"] .status').textContent === "Needs answer" &&
+          fixture.querySelector('li[data-session-id="unviewed"] .status').textContent ===
+            "Completed · not viewed");
+        check(`${layout}: the Done control has a comfortable tap target`,
+          toggle("unviewed").getBoundingClientRect().width >= 40 &&
+          toggle("unviewed").getBoundingClientRect().height >= 40);
+
+        fixture.innerHTML = renderGroupedSessions(active, mobile, now);
+        check(`${layout}: the Done drop target remains when no rows are Done`,
+          fixture.lastElementChild.dataset.dropGroup === "done");
+        fixture.innerHTML = renderGroupedSessions([done[5]], mobile, now);
+        check(`${layout}: sparse history skips empty age ranges`, list() === "Done / older,Last month,age-30");
+        const reopen = fixture.querySelector(".reopen-drop-empty");
+        check(`${layout}: the empty Reopen target is hidden at rest`, getComputedStyle(reopen).display === "none");
+        fixture.classList.add("session-dragging");
+        check(`${layout}: the Reopen target appears during drag on a Done-only page`,
+          getComputedStyle(reopen).display !== "none" && !sessionDropTarget(fixture, reopen).done);
+        fixture.classList.remove("session-dragging");
+      }
+    }
+    run().catch((error) => check(error.message, false));
+  </script>
+</body>
+</html>

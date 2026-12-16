@@ -207,10 +207,7 @@ const MONTHS_SHORT = [
   "Jan", "Feb", "Mar", "Apr", "May", "Jun",
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/* Absolute date for items older than a day; day and month rulers share the
- * format so the list reads consistently while scanning back. */
+/* Absolute date for items older than a day. */
 const fmtDate = (ts) => {
   if (!ts) return "—";
   const d = new Date(ts);
@@ -228,17 +225,6 @@ const fmtTime = (ts) => {
   );
 };
 
-/* Local calendar keys and labels for the session list rulers. */
-const dayKey = (ts) => {
-  const d = new Date(ts);
-  return (
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` +
-    `-${String(d.getDate()).padStart(2, "0")}`
-  );
-};
-
-const monthKey = (ts) => dayKey(ts).slice(0, 7);
-
 const monthLabel = (key) => {
   const [year, month] = key.split("-").map(Number);
   return month >= 1 && month <= 12 ? `${MONTHS[month - 1]} ${year}` : key;
@@ -248,16 +234,6 @@ const monthLabel = (key) => {
 const shortMonthLabel = (key) => {
   const [year, month] = key.split("-").map(Number);
   return month >= 1 && month <= 12 ? `${MONTHS_SHORT[month - 1]} ${year}` : key;
-};
-
-const dayRuleLabel = (key) => {
-  const d = new Date(`${key}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return key;
-  const today = new Date();
-  if (key === dayKey(today.getTime())) return "Today";
-  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (key === dayKey(yesterday.getTime())) return "Yesterday";
-  return `${DAYS[d.getDay()]} ${fmtDate(d.getTime())}`;
 };
 
 /* A completed session reads as fresh (blue) until the user views it or ten
@@ -3017,14 +2993,15 @@ function renderMarkdownInline(raw, spans = []) {
   return html;
 }
 
-const SESSION_GROUPS = [
-  { key: "questions", label: "Questions" },
-  { key: "completed-unviewed", label: "Completed · not viewed" },
-  { key: "working", label: "Working" },
-  { key: "completed-viewed", label: "Completed · viewed" },
-  { key: "other", label: "Other recent sessions" },
-  { key: "done", label: "Done / older" },
-];
+// Priority affects order, not which dividers are visible.
+const SESSION_GROUP_RANK = new Map([
+  ["questions", 0],
+  ["completed-unviewed", 1],
+  ["working", 2],
+  ["completed-viewed", 3],
+  ["other", 4],
+  ["done", 5],
+]);
 
 function sessionGroupKey(s) {
   const question = Boolean(s.has_question || pendingQuestionBySession.has(s.id));
@@ -3037,23 +3014,30 @@ function sessionGroupKey(s) {
   return "done";
 }
 
+const sessionUpdatedMs = (row) =>
+  Number(row.updated_ms || row.updated || row.created_ms || row.created || 0);
+
 function sortSessionRows(rows) {
-  const rank = new Map(SESSION_GROUPS.map((group, index) => [group.key, index]));
   return rows.slice().sort((a, b) => {
-    const groupDiff = rank.get(sessionGroupKey(a)) - rank.get(sessionGroupKey(b));
+    const groupDiff =
+      SESSION_GROUP_RANK.get(sessionGroupKey(a)) - SESSION_GROUP_RANK.get(sessionGroupKey(b));
     if (groupDiff) return groupDiff;
-    const updatedA = Number(a.updated_ms || a.updated || a.created_ms || a.created || 0);
-    const updatedB = Number(b.updated_ms || b.updated || b.created_ms || b.created || 0);
-    return updatedB - updatedA || String(a.id).localeCompare(String(b.id));
+    return sessionUpdatedMs(b) - sessionUpdatedMs(a) || String(a.id).localeCompare(String(b.id));
   });
 }
 
 function sessionDoneToggleHtml(s) {
   const done = isSessionDone(s);
   const action = done ? "Reopen" : "Mark done";
+  const direction = done ? "up" : "down";
   return `<button class="session-done-toggle" type="button" draggable="true" data-session-done-toggle` +
-  ` data-session-id="${esc(s.id)}" aria-label="${action} ${esc(s.title || "session")}"` +
-    ` title="${action}; drag anywhere on the row to move"><span aria-hidden="true">⠿</span></button>`;
+    ` data-session-id="${esc(s.id)}" aria-label="${action} ${esc(s.title || "session")}"` +
+    ` title="${action}; drag anywhere on the row to move">` +
+    `<svg aria-hidden="true" focusable="false" viewBox="0 0 20 28" data-direction="${direction}">` +
+    '<path class="done-chevron-up" d="M6 7l4-4 4 4"/>' +
+    '<path class="done-check" d="M6 14l3 3 5-6"/>' +
+    '<path class="done-chevron-down" d="M6 21l4 4 4-4"/>' +
+    '</svg></button>';
 }
 
 /* One session card, shared by the merged panel. Pending questions outrank all
@@ -3072,8 +3056,10 @@ function sessionCardContentHtml(s) {
   const aged = isAgedCompleted({ ...s, updated: updatedTs });
   const hasQuestion = Boolean(s.has_question || pendingQuestionBySession.has(s.id));
   const statusText = hasQuestion
-    ? "Question"
-    : status.charAt(0).toUpperCase() + status.slice(1);
+    ? "Needs answer"
+    : status === "completed" && !s.viewed_ms && !isSessionDone(s)
+      ? "Completed · not viewed"
+      : status.charAt(0).toUpperCase() + status.slice(1);
   const draft = sessionDraftExists(s.id);
   const draftMark = draft
     ? '<span class="session-draft-indicator" aria-label="Unsent draft" title="Unsent draft">✎ Draft</span>'
@@ -3122,7 +3108,11 @@ function mobileSessionRowHtml(row) {
   const selected = lastActioned && lastActioned.id === row.id ? " selected" : "";
   const done = isSessionDone(row);
   const draft = sessionDraftExists(row.id);
-  const statusLabel = pending ? "Needs answer" : status.charAt(0).toUpperCase() + status.slice(1);
+  const statusLabel = pending
+    ? "Needs answer"
+    : status === "completed" && !row.viewed_ms && !done
+      ? "Completed · not viewed"
+      : status.charAt(0).toUpperCase() + status.slice(1);
   const action = pending ? "Answer ›" : row.deleted ? "" : "Chat ›";
   const draftMark = draft
     ? '<span class="session-draft-indicator" aria-label="Unsent draft" title="Unsent draft">✎ Draft</span>'
@@ -3141,51 +3131,43 @@ function mobileSessionRowHtml(row) {
   );
 }
 
-function renderGroupedSessions(rows, mobile = false) {
+function doneAgeMarkers() {
+  return [
+    { label: "Last month", olderThan: 30 * 24 * 60 * 60 * 1000 },
+    { label: "Last week", olderThan: 7 * 24 * 60 * 60 * 1000 },
+    { label: "Yesterday", olderThan: SESSION_DONE_AFTER_MS },
+  ];
+}
+
+function renderGroupedSessions(rows, mobile = false, now = new Date()) {
   const ordered = sortSessionRows(rows);
   if (!ordered.length) return "";
+  const doneRule = '<li class="rule session-group-rule" data-drop-group="done"><span>Done / older</span></li>';
+  const markers = doneAgeMarkers();
   let html = "";
-  let previousGroup = "";
-  let prevDay = null;
-  let prevMonth = null;
-  const groupsShown = new Set(ordered.map(sessionGroupKey));
-  if (groupsShown.size === 1 && groupsShown.has("done")) {
-    html += '<li class="rule session-group-rule reopen-drop-empty" data-drop-group="completed-viewed">' +
+  let shownDone = false;
+  let previousAge = "";
+  if (sessionGroupKey(ordered[0]) === "done") {
+    html += '<li class="rule session-group-rule reopen-drop-empty" data-drop-group="active">' +
       "<span>Drop here to reopen</span></li>";
   }
   for (const row of ordered) {
-    const group = sessionGroupKey(row);
-    if (group !== previousGroup) {
-      const groupDef = SESSION_GROUPS.find((item) => item.key === group);
-      html += `<li class="rule session-group-rule" data-drop-group="${group}"` +
-        ` aria-label="${esc(groupDef.label)}"><span>${esc(groupDef.label)}</span></li>`;
-      previousGroup = group;
-      prevDay = null;
-      prevMonth = null;
-    }
-    if (!mobile) {
-      const updatedTs = row.updated_ms || row.updated || row.created_ms || row.created || 0;
-      if (updatedTs) {
-        const day = dayKey(updatedTs);
-        const month = day.slice(0, 7);
-        const currentMonth = monthKey(Date.now());
-        const monthChanged = month !== prevMonth && (prevDay !== null || month !== currentMonth);
-        if (monthChanged) {
-          html += `<li class="rule month-rule" aria-hidden="true"><span>${esc(monthLabel(month))}</span></li>`;
-        } else if (day !== prevDay) {
-          html += `<li class="rule day-rule" aria-hidden="true"><span>${esc(dayRuleLabel(day))}</span></li>`;
-        }
-        prevDay = day;
-        prevMonth = month;
+    if (sessionGroupKey(row) === "done") {
+      if (!shownDone) {
+        html += doneRule;
+        shownDone = true;
+      }
+      const updatedMs = sessionUpdatedMs(row);
+      const ageMs = now.getTime() - updatedMs;
+      const age = updatedMs && markers.find((marker) => ageMs >= marker.olderThan);
+      if (age && age.label !== previousAge) {
+        html += `<li class="rule session-age-rule" data-drop-group="done"><span>${age.label}</span></li>`;
+        previousAge = age.label;
       }
     }
     html += mobile ? mobileSessionRowHtml(row) : sessionCardHtml(row);
   }
-  if (!groupsShown.has("done")) {
-    html += '<li class="rule session-group-rule done-drop-empty" data-drop-group="done">' +
-      "<span>Done / older</span></li>";
-  }
-  return html;
+  return shownDone ? html : html + doneRule;
 }
 
 function renderMobileSessions(list, rows, liveRows) {
@@ -3681,7 +3663,7 @@ function clearSessionDrag(list) {
 }
 
 function sessionDropTarget(list, target) {
-  const item = target && target.closest("li.session-group-rule[data-drop-group], li[data-session-group]");
+  const item = target && target.closest("li[data-drop-group], li[data-session-group]");
   if (!item || !list.contains(item)) return null;
   const group = item.dataset.dropGroup || item.dataset.sessionGroup;
   return group ? { item, done: group === "done" } : null;

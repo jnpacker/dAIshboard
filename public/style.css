@@ -752,7 +752,7 @@ ul.sessions, ul.notes {
 
 .session-card {
   display: block;
-  padding: 8px 38px 8px 2px;
+  padding: 8px 48px 8px 2px;
   color: inherit;
   text-decoration: none;
 }
@@ -770,8 +770,7 @@ ul.sessions, ul.notes {
 
 .sessions li:last-child { border-bottom: none; }
 
-/* Horizontal rulers between session groups: a small centered label between
- * hairlines, one per day, with a stronger rule when the month changes. */
+/* The Done boundary and its quieter age markers. */
 .sessions li.rule {
   display: flex;
   align-items: center;
@@ -791,16 +790,6 @@ ul.sessions, ul.notes {
   border-top: 1px solid var(--border-soft);
 }
 
-.sessions li.month-rule {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.sessions li.month-rule::before,
-.sessions li.month-rule::after {
-  border-top-color: var(--border);
-}
-
 .sessions li.session-group-rule {
   min-height: 34px;
   padding: 11px 0 5px;
@@ -812,6 +801,13 @@ ul.sessions, ul.notes {
 }
 
 .sessions li.session-group-rule span { white-space: nowrap; }
+.sessions li.session-age-rule {
+  padding: 7px 0 2px;
+  color: var(--dim);
+  font-size: 0.65rem;
+  letter-spacing: 0.06em;
+  text-transform: none;
+}
 .sessions li.session-group-rule[data-drop-group="done"] { cursor: default; }
 .sessions li.session-group-rule.drop-target {
   color: var(--accent);
@@ -828,21 +824,37 @@ ul.sessions, ul.notes {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  min-height: 30px;
+  width: 42px;
+  min-height: 42px;
   padding: 2px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 5px;
-  background: var(--panel);
+  background: transparent;
   color: var(--dim);
-  font: inherit;
-  line-height: 1;
   opacity: 0;
   pointer-events: none;
-  cursor: grab;
+  cursor: pointer;
 }
 
-.session-done-toggle:active { cursor: grabbing; }
+.session-done-toggle svg {
+  width: 18px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.session-done-toggle .done-check { stroke-width: 2; }
+
+.session-done-toggle [data-direction="up"] .done-chevron-up,
+.session-done-toggle [data-direction="down"] .done-chevron-down {
+  stroke: var(--accent);
+  stroke-width: 2.75;
+}
+
+.session-done-toggle:active { cursor: pointer; }
 
 .sessions li:hover > .session-done-toggle,
 .sessions li:focus-within > .session-done-toggle,
@@ -875,6 +887,15 @@ ul.sessions, ul.notes {
   white-space: nowrap;
 }
 
+.sessions:not(.session-dragging) li.reopen-drop-empty { display: none; }
+
+.session-dragging li.reopen-drop-empty {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--panel);
+}
+
 .session-dragging li.session-group-rule[data-drop-group="done"] {
   position: sticky;
   z-index: 2;
@@ -884,7 +905,7 @@ ul.sessions, ul.notes {
   color: var(--accent);
 }
 
-.session-dragging .session-group-rule.drop-target,
+.session-dragging li[data-drop-group].drop-target,
 .session-dragging li[data-session-group].drop-target {
   background: var(--hover);
   outline: 1px dashed var(--accent);
@@ -927,7 +948,7 @@ ul.sessions, ul.notes {
     opacity: 1;
     pointer-events: auto;
   }
-  .session-card { padding-right: 42px; }
+  .session-card { padding-right: 48px; }
 }
 
 .line1 {
@@ -3174,7 +3195,7 @@ body.compact-transcript-active .compact-detail {
   overflow-y: auto;
 }
 
-.compact-sessions-list .session-card { padding: 9px 2px; }
+.compact-sessions-list .session-card { padding: 9px 48px 9px 2px; }
 
 /* A pending question paints its row orange in Agents & Sessions. */
 #compact-sessions li.has-question {
@@ -3327,7 +3348,7 @@ body.mobile-compact .new-session-button { min-height: 44px; }
   gap: 4px 8px;
   width: 100%;
   min-height: 52px;
-  padding: 8px 42px 8px 8px;
+  padding: 8px 48px 8px 8px;
   border: 0;
   border-radius: 4px;
   background: transparent;

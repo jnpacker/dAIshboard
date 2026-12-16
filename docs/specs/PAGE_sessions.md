@@ -17,22 +17,31 @@ session-opening behavior.
   ordering, and paginated session history.
 - `tests/test_dashboard.py` and `tests/test_store.py`: endpoint, persistence,
   grouping, interaction-contract, and regression coverage.
+- [`tests/browser/session-list.html`](../../tests/browser/session-list.html):
+  rendered order, age boundaries, chevrons, and drop-target regression fixture.
 
 ## Behavior
 
 - The same session list is used in full, compact, and phone layouts. History
   remains paginated and searchable; the server orders rows by group before
   applying the page window so the group order is consistent across pages.
-- Groups appear in this order, newest first within each group:
-  1. **Questions** — any session with a pending question.
+- Sessions are ordered by these groups, newest first within each group:
+  1. **Questions** — any session with a pending question; its row says **Needs
+     answer**.
   2. **Completed · not viewed** — completed sessions without a stored viewed
-     timestamp.
+     timestamp; its row says **Completed · not viewed**.
   3. **Working** — active runs.
   4. **Completed · viewed** — completed sessions the user has opened.
   5. **Other recent sessions** — recent failed, idle, and other non-completed
      states.
   6. **Done / older** — user-marked Done sessions and eligible sessions with no
      update for 24 hours.
+- **Done / older** is the only visible group divider. Within Done, age markers
+  label the first row on the page in each non-empty range: **Yesterday** (24
+  hours to under 7 days), **Last week** (7 to under 30 days), and **Last month**
+  (30 days or more). The thresholds use elapsed time, matching the 24-hour
+  automatic Done rule; there are no markers for newer Done rows or higher-
+  priority groups.
 - A pending question or working state stays in its prominent group even when a
   manual Done override exists. The execution status from OpenCode remains
   distinct from the dashboard's Done organization state.
@@ -46,9 +55,12 @@ session-opening behavior.
   the usual groups. Reopening an old session suppresses automatic aging until
   new upstream activity arrives.
 - Mouse users can start a drag anywhere on a session row and drop it on Done or
-  another group to mark Done or reopen it. A far-right Mark done/Reopen button
-  appears on row hover or keyboard focus. Touch users use a 450 ms long press,
-  then drag; ordinary taps and vertical scrolling remain session navigation.
+  the active rows to mark Done or reopen it. A Done-only page shows a reopen
+  target during drag. The far-right button stacks an up chevron, checkmark, and
+  down chevron. It emphasizes down for Mark done and up for Reopen, appears on
+  row hover or keyboard focus, and has a 42 px touch target. Touch users use a
+  450 ms long press, then drag; ordinary taps and vertical scrolling remain
+  session navigation.
   A drag movement is swallowed so it cannot accidentally activate the row.
 - The action button and **d** shortcut provide non-drag alternatives. The
   shortcut toggles the selected/focused session and is inactive while typing,
@@ -80,7 +92,8 @@ session-opening behavior.
 ## Verification
 
 - [ ] Verify group priority and pagination keep questions and working sessions
-  prominent and place 24-hour idle sessions in Done / older.
+  prominent and place 24-hour idle sessions in Done / older. Verify that Done
+  is the only group divider and the age markers appear only inside Done.
 - [ ] Verify pending questions, working sessions, and local drafts do not age
   automatically.
 - [ ] Mark Done, reopen, restart the store, and verify persistence; then update
