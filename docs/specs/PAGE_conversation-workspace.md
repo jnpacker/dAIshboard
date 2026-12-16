@@ -1,10 +1,12 @@
-# Compact Transcript Component
+# Conversation Workspace Component
 
 ## Purpose
 
-Show an OpenCode session transcript in the compact dashboard and let the user
-reply, switch the session's agent, or request OpenCode-native context
-compaction without leaving the dashboard.
+Show an OpenCode session transcript in the dashboard's shared conversation
+workspace — persistently beside Agents & Sessions in the full view, and as
+the on-demand left two-thirds in compact view — and let the user reply,
+switch the session's agent, or request OpenCode-native context compaction
+without leaving the dashboard.
 
 ## Sources
 
@@ -25,6 +27,15 @@ compaction without leaving the dashboard.
   question workspace is hidden until a session is opened. Today's Usage
   behavior and budget indicators are specified in
   [PAGE_today-usage.md](PAGE_today-usage.md).
+- The full view keeps its collapsible stats cards above a two-column row: the
+  workspace sits on the left (about two-thirds) and Agents & Sessions on the
+  right. The workspace is always visible — it shows an empty state
+  ("No conversation open") until a session is selected, restores the
+  last-viewed session's conversation once its row is available after a
+  reload, and any later explicit selection cancels that restore. One
+  workspace panel serves both views: switching views moves it between the
+  active view's grid without closing the conversation or discarding drafts.
+  The full view does not show the fifteen-square session status graph.
 - A session row or horizontal status square opens its pending question or
   transcript in one tap. The active workspace occupies the left two-thirds,
   Agents & Sessions occupies the right third, and System is hidden. Opening a
@@ -35,9 +46,9 @@ compaction without leaving the dashboard.
   discarding its draft. The transcript-header actions share a consistent
   height on wide compact displays. On phones, the workspace retains its
   “‹ Sessions” navigation.
-- Creating a session from compact view opens the newly created Plan-agent
-  session in the transcript workspace; creating from the full dashboard
-  continues to open OpenCode in a new tab.
+- Creating a session opens the newly created Plan-agent session in the
+  workspace from either view; the picker's copy says the new session opens
+  here with OpenCode's Plan agent.
 - Opening a session loads the newest transcript page and fetches its current
   agent/model plus eligible choices from OpenCode for that session's project.
   Agents in `subagent` mode and hidden agents are excluded; `primary`, `all`,
@@ -124,13 +135,12 @@ compaction without leaving the dashboard.
   tab. If no eligible Plan agent is configured for the selected project,
   creation fails with an explanatory error rather than silently using another
   agent.
-- A successful New session action opens the new session in the compact
-  conversation. Completion desktop notifications and the latest-actionable
-  shortcut follow the same view-specific handoff: compact mode opens the
-  in-dashboard transcript, full mode opens OpenCode in a new tab, and pending
-  question notifications continue to open the answer form. Compact handoffs
-  select the session and mark it viewed; full-view completions advance the
-  compact selection.
+- A successful New session action opens the new session in the conversation
+  workspace from either view. Completion desktop notifications and the
+  latest-actionable shortcut open the in-dashboard transcript in both views,
+  and pending question notifications open the inline answer form. Every
+  handoff selects the session and marks it viewed; selecting the open
+  session again is a no-op.
 - Drafts and retry IDs live in JavaScript memory, keyed by session ID. Drafts
   survive switching sessions while the page remains open, but are not stored
   in browser storage or the dashboard database. An unsent text or image draft
@@ -224,9 +234,9 @@ compaction content are not written to SQLite or server logs.
   while errors and actionable warnings remain visible.
 - [ ] Verify newly created sessions start on Plan and fail clearly when Plan is
   unavailable for a project.
-- [ ] Verify completion alerts and new-session launches open the compact
-  transcript in compact mode, while full mode keeps the OpenCode Web UI
-  handoff and pending-question alerts keep opening the answer form.
+- [ ] Verify completion alerts and new-session launches open the conversation
+  workspace in either view, and pending-question alerts keep opening the
+  answer form.
 - [ ] Verify the square-grid working spinner, reduced-motion behavior, inline
   icon Send, keyboard tooltip, and right-aligned reply status on the context line.
 - [ ] Verify screenshot paste, previews/removal, image limits, image-only
@@ -250,7 +260,8 @@ compaction content are not written to SQLite or server logs.
   and scroll position.
 - [ ] Verify row and status-square clicks open the same session/question in one
   tap, mark completed sessions viewed, and switch between default and active
-  compact layouts; verify compact New session opens the Plan conversation.
+  compact layouts; verify New session opens the Plan conversation in the
+  shared workspace from either view.
 - [ ] On a wide compact display, verify selecting the open session again or
   using “‹ Close” returns to the overview without ending the session or losing
   the draft, and that transcript header actions have matching heights.

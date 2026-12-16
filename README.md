@@ -17,11 +17,11 @@ A local, dependency-free dashboard that shows, in one page:
   dashboard views — until the question is answered, cancelled, or closed.
 - **Notifications** — permission requests, unanswered OpenCode questions,
   session completions and failures (from the OpenCode event stream), GPU VRAM
-  alerts, and connect/disconnect events. The same area carries the recorded
-  notification history: the newest page shows the live interactive feed,
-  and ‹ Older steps back through read-only stored pages of the shared pager.
-  Press **n** to jump to the newest one that still needs attention; the
-  Notifications panel's **Shortcuts** help explains keyboard navigation
+  alerts, and connect/disconnect events. In the full view a **bell in the
+  header** carries an attention count and opens a dismissible drawer with the
+  live feed, the recorded notification history, the sound controls, and the
+  **Shortcuts** help; the compact view has no notifications surface. Press
+  **n** to jump to the newest one that still needs attention
 - **Costs & usage** — a persistent SQLite record of every OpenCode session
   (subagent children and archived sessions included) with cost and token
   totals in dedicated columns, presented one calendar month at a time (the
@@ -39,13 +39,11 @@ A local, dependency-free dashboard that shows, in one page:
 - **Session history** — the Agents & Sessions panel is the one session
   table: it pages through recorded history with the status filter and
   title search (subagent children stay out of the list, like the live view,
-  while the store keeps them for cost aggregation). One shared pager steps
-  the sessions list and the Notifications history together: ‹ Older sits at
-  the bottom-left of the sessions panel and Newer › at the bottom-right of
-  the notifications panel, and each click moves both one page; a list that
-  runs out holds its empty state while the other keeps paging, a button
-  disables only when neither list can move that way, and the filter or
-  search returns both lists to their newest page. Timestamps stay relative
+  while the store keeps them for cost aggregation). The sessions panel has
+  its own ‹ Older / Newer › pager, and the notification drawer's pager steps
+  notification history separately — each list stops at its own boundary,
+  and the filter or search returns the sessions list to its newest page.
+  Timestamps stay relative
   ("2h ago") for the last day and switch to absolute dates for older items,
   and live rows overlay the stored ones so
   status and totals stay fresh between history refreshes. Sessions are grouped
@@ -76,6 +74,16 @@ A local, dependency-free dashboard that shows, in one page:
   run's history backfill is still in progress the card says so, since
   today's numbers may be incomplete until it finishes. See the
   [Today's Usage component spec](docs/specs/PAGE_today-usage.md).
+- **Full view** — the main dashboard keeps its collapsible stats cards
+  (**Today's usage**, **Hardware**, and **llama.cpp**) at the top; below
+  them a persistent conversation workspace shares the row with **Agents &
+  Sessions**. Clicking a session row opens its conversation (or its pending
+  question's answer controls) in the workspace and highlights the row;
+  the last-viewed conversation reopens on reload, and the workspace shows
+  an empty state until something is selected. Notifications live behind
+  the header bell instead of a dedicated column. The full view does not
+  show the fifteen-square horizontal session graph — that stays a compact
+  header feature.
 - **Compact view** — a second layout for short, wide touch displays (the
   little monitor that sits under a main one). A floating button at the
   bottom-right toggles between the main dashboard and compact view, and the
@@ -94,8 +102,10 @@ A local, dependency-free dashboard that shows, in one page:
   returns to the default stats-and-sessions layout without ending the session
   or discarding its draft.
   Completion pop-ups and the latest-actionable shortcut open in-dashboard chat
-  while compact mode is active; full view retains the OpenCode Web UI handoff,
-  and pending-question notifications still open the answer form. The transcript
+  in both views, and pending-question notifications still open the answer
+  form. The conversation workspace is shared between views: an open
+  transcript or question stays with its session across the toggle. The
+  transcript
   renders in the OpenCode web UI output style — user and assistant prose uses
   readable proportional typography and is formatted as Markdown
   (headings, emphasis, links, nested/task lists, quotes, tables, and fenced
@@ -139,11 +149,11 @@ A local, dependency-free dashboard that shows, in one page:
   retried with the same request ID. **Compact**
   invokes OpenCode's native context-compaction action;
   entering `/compact` invokes that action instead of sending it as prompt text.
-  New sessions always start with OpenCode's Plan agent. Creating from compact
-  view opens that new conversation in the inline workspace; the full dashboard
-  continues to open it in a new tab. Stop/cancel and general slash-command
+  New sessions always start with OpenCode's Plan agent. Creating a session
+  opens that new conversation in the shared workspace from either view.
+  Stop/cancel and general slash-command
   support are not included. See the
-  [compact transcript interaction spec](docs/specs/PAGE_compact-transcript.md)
+  [conversation workspace spec](docs/specs/PAGE_conversation-workspace.md)
   for the API and behavior contract. The wide compact layout and keyboard
   shortcuts above apply to short, wide displays. Previous/next arrows page
   through individual question fields. Single-choice answers advance to the
@@ -194,10 +204,9 @@ until it restarts. See [Sign-in & security](#sign-in--security).
 
 Notifications do not expose session commands; the whole pending-question card is
 clickable and opens the answer form. **Session failed** and **Session completed**
-notifications in the full dashboard link to OpenCode without submitting a
-retry. Desktop completion pop-ups and **n** use the current view: they open the
-OpenCode web UI in a new tab in full view, or the in-dashboard transcript in
-compact view. Opening one marks the session viewed: its card ages from blue to
+notifications open the session's conversation in the workspace (a modified click
+on a linked row still opens the OpenCode web UI). Desktop completion pop-ups and
+**n** do the same in either view. Opening one marks the session viewed: its card ages from blue to
 grey immediately and its notification rows dim to the aged color at the same
 time, in both panels. The
 viewed state is kept by the server, so it survives reloads and restarts and
@@ -207,24 +216,24 @@ after ten minutes. Once a question is answered, cancelled, or closed, its
 notification mutes the same way: the `?` icon, the text, and the status label
 drop to the aged color so the panel no longer looks like something is waiting.
 Press **n** to open the newest notification that still needs attention: a
-  pending question opens its inline answer pane in compact view or its answer
-  dialog in the full dashboard, and an unattended **Session completed**
-  notification opens the conversation in the current view (inline transcript
-  in compact, OpenCode in a new tab in full), marking the session viewed and
+  pending question opens its inline answer pane and an unattended
+  **Session completed** notification opens the conversation, in the shared
+  workspace either way, marking the session viewed and
   muting the notification exactly like clicking its row. Newer notifications
   outrank older ones regardless of kind.
 Failed sessions, warnings, settled questions, and completions you already
 opened are skipped, so repeated presses walk through the remaining actionable
 items. When nothing is actionable — or the backend is offline or still
-connecting — a quiet status line under the panel header explains instead of
-opening anything. The Notifications panel's **Shortcuts** disclosure
+connecting — a quiet status line explains instead of
+opening anything, and the full view opens the drawer so that status is
+visible. The drawer's **Shortcuts** disclosure
 explains the **n** shortcut and question-answer keys: arrow keys move through
 choices, **Enter** selects a single choice or submits an answer, and **Space**
 toggles a multi-select choice. The **n** shortcut is enabled by default and
 does not have a separate toggle. Typing into the search box or an answer field
 never triggers it, and it stays inert while a question is being answered in
 either view.
-The Notifications panel has separate **Question** and **Completion** bell
+The notification drawer has separate **Question** and **Completion** bell
 controls, on by default and green when active. Click either to mute/unmute that
 sound; the first click also requests browser notification permission if needed.
 A muted bell is struck through, and unsupported or blocked browser alerts are
@@ -240,10 +249,9 @@ require another gesture to resume audio.
 
 The header’s **A−** and **A+** controls adjust dashboard text from 80% to 150%
 in 10% steps. The percentage button resets text to the 100% default, and the
-selected size is remembered across reloads. The question dialog is exempt: it
-always renders at its original text size, so the popup stays compact and
-matches the core dashboard page. Next to them, the **Log off** button shows
-the time left in the current sign-in session and ends that session when
+selected size is remembered across reloads. Next to them, the **Log off**
+button shows the time left in the current sign-in session and ends that
+session when
 clicked. If the logout request fails, the dashboard stays open and shows an
 error so you can retry.
 
@@ -255,25 +263,21 @@ the dashboard, changes are saved immediately. Green is the default; saved
 themes are remembered across reloads. Status colors remain distinct from each
 theme’s accent colors.
 
-Click anywhere on a pending question card in the full dashboard (or its desktop
-notification) to open the matching OpenCode form. The dialog grows to show
-every question and only scrolls once the form fills the screen. In compact
-view, the form appears in the left workspace, which expands while System is
-hidden; previous/next arrows page through individual fields. Forms with more
+Click anywhere on a pending question card (or its desktop
+notification) to open the matching OpenCode form in the shared workspace.
+The form shows every question and only scrolls once it fills the
+workspace; previous/next arrows page through individual fields. Forms with more
 than one visible question number each question; single-question forms keep the
 compact layout. Answers render as full cards that show the entire choice
 — including its description when provided — with larger, higher-contrast
 text for quick scanning; no dropdowns. Selected cards show a checkmark
-alongside the green highlight. In compact view, choosing a single-choice
+alongside the green highlight. Choosing a single-choice
 answer advances to the next field; choosing an answer on the last page submits
 the form and returns to that session's conversation. Other pending questions
 remain available from their sessions instead of opening automatically.
 Multi-select and typed answers use the page arrows and an explicit
-**Submit answer** action so a partial answer is not sent accidentally. In the
-full dashboard, picking a single-choice card submits immediately when it is
-the form's only question;
-forms with several questions, a multi-select list, or a typed value collect
-answers and submit them together with the **Submit answer** card or Enter. Multi-select
+**Submit answer** action so a partial answer is not sent accidentally.
+Multi-select
 choices toggle on click or Space. Arrow keys move between answer cards,
 and Enter selects the focused card. The dashboard submits answers through
 the local server; OpenCode credentials are never sent to the browser. A
@@ -281,14 +285,15 @@ question is shown as answered only after OpenCode confirms the reply.
 Replies or cancellations made in another OpenCode client are reflected when
 their events arrive. If a question is no longer pending or OpenCode rejects
 a reply, the form displays an error and remains unanswered.
-In the full dashboard, each live or historical session card opens its
-conversation in the OpenCode web UI in a new tab. In compact view, tapping a
-session card opens its transcript inline instead.
+Each live or historical session card opens its
+conversation in the shared workspace. A modified click (middle-click,
+Ctrl/Cmd-click) on a row still opens the OpenCode web UI in a new tab, and
+**Open in OpenCode ↗** in the transcript header does the same.
 
 Use **New session** in the Agents & Sessions panel — present in both the
 full and compact views — to create an empty OpenCode session with the Plan
-agent. In full view it opens in a new tab; in compact view it opens directly
-in the compact conversation workspace. The project picker combines OpenCode's
+agent. It opens directly in the shared conversation workspace from either
+view. The project picker combines OpenCode's
 existing project list with direct child folders of `DASH_PROJECT_ROOT`
 (`~/workspace_git` by default), removes duplicate locations, and only allows
 the server-verified choices to be submitted: type into the picker to filter

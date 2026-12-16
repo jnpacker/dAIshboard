@@ -441,6 +441,225 @@ h1 {
   .cols { grid-template-columns: 1fr; }
 }
 
+/* ---------- full view: persistent conversation workspace ---------- */
+
+/* The shared workspace panel joins Agents & Sessions below the stats cards.
+   Both columns own their scrolling, so the conversation and the session
+   list stay put while the page scrolls past the cards above them. */
+.main-cols .panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 440px;
+  height: calc(100dvh - 96px);
+  overflow: hidden;
+}
+
+/* The workspace is always visible in the full view; without a conversation
+   it explains what to select. Its internal chain mirrors the compact
+   layout: .compact-detail flexes, the transcript body scrolls. While a
+   transcript is open the panel lets the composer's choice menus escape
+   upward over the message pane, as the compact layout does. */
+.main-cols .compact-status-panel { display: flex; }
+
+body.compact-transcript-active .main-cols .compact-status-panel {
+  position: relative;
+  z-index: 4;
+  overflow: visible;
+}
+
+.main-cols #sessions {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.workspace-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 220px;
+  padding: 24px 16px;
+  color: var(--dim);
+  text-align: center;
+}
+
+.workspace-empty[hidden] { display: none; }
+
+.workspace-empty-glyph svg {
+  width: 44px;
+  height: 44px;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  fill: none;
+  opacity: 0.55;
+}
+
+.workspace-empty-title {
+  margin: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.workspace-empty-hint {
+  margin: 0;
+  max-width: 34ch;
+}
+
+/* Selecting a session highlights its row in either list. */
+#sessions li.selected {
+  background: var(--hover);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+@media (max-width: 980px) {
+  /* The compact stacked-layout caps do not constrain the full view's
+     persistent workspace. */
+  .main-cols #status-detail,
+  body.compact-transcript-active .main-cols #status-detail {
+    height: auto;
+    max-height: none;
+  }
+  .main-cols .transcript-body { max-height: none; }
+}
+
+@media (max-width: 860px) {
+  .main-cols .panel {
+    height: auto;
+    max-height: 75dvh;
+    min-height: 320px;
+  }
+}
+
+/* ---------- notification bell and drawer (full view) ---------- */
+
+/* The bell lives in the header; the compact view keeps its own header
+   without a notifications surface. */
+.notifications-control { position: relative; }
+
+body.compact-view .notifications-control { display: none; }
+
+.notifications-bell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.notifications-bell:hover { background: var(--hover); }
+.notifications-bell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.notifications-bell .bell-icon {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.bell-count {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--amber);
+  color: var(--bg);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+}
+
+.bell-count[hidden] { display: none; }
+
+/* The drawer drops from the bell, carries the notification feed with its
+   own pager, and keeps the sound controls and shortcut help. */
+.notifications-drawer {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  width: min(460px, calc(100vw - 24px));
+  max-height: min(72vh, 620px);
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.notifications-drawer[hidden] { display: none; }
+
+.drawer-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-soft);
+  margin-bottom: 8px;
+}
+
+.drawer-heading h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding-bottom: 7px;
+  font-size: 0.7857rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--dim);
+}
+
+.drawer-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.drawer-close:hover { background: var(--hover); }
+.drawer-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.notifications-drawer .alert-controls { flex: none; padding-bottom: 4px; }
+
+.notifications-drawer .notes {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.notifications-drawer .notes-status { flex: none; }
+
+.notifications-drawer .history-pager {
+  flex: none;
+  border-top: 1px solid var(--border-soft);
+  margin-top: 6px;
+}
+
 /* ---------- collapsible cards ---------- */
 
 /* Whole card is clickable (see app.js). A collapsed card is a single row —
@@ -2173,9 +2392,9 @@ body.compact-view header .pills { gap: 5px; }
 
 .sessions li.has-question .status { color: var(--amber); }
 
-/* Compact rows open the dashboard's inline transcript instead of the
+/* Session rows open the dashboard's inline transcript instead of the
    OpenCode launch link; the transcript header retains that escape hatch. */
-#compact-sessions .session-open-hint { display: none; }
+.sessions .session-open-hint { display: none; }
 
 #compact-question-host form {
   display: flex;
