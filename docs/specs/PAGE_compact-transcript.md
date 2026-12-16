@@ -124,9 +124,13 @@ compaction without leaving the dashboard.
   compact selection.
 - Drafts and retry IDs live in JavaScript memory, keyed by session ID. Drafts
   survive switching sessions while the page remains open, but are not stored
-  in browser storage or the dashboard database. Successful sends clear only
-  the unchanged submitted draft. If delivery is ambiguous, the textarea locks
-  and **Retry send** reuses the same message ID to prevent duplicate turns.
+  in browser storage or the dashboard database. An unsent text or image draft
+  adds a pencil marker beside its session title in Agents & Sessions and
+  prevents automatic 24-hour Done aging. Successful sends clear only the
+  unchanged submitted draft, updating the marker; if delivery is ambiguous, the
+  textarea locks and **Retry send** reuses the same message ID to prevent
+  duplicate turns. Session grouping, Done state, and draft protection are
+  specified in [PAGE_sessions.md](PAGE_sessions.md).
 - **Compact** requests OpenCode-native context compaction. Typing exactly
   `/compact` and submitting calls the same operation rather than sending that
   command as prompt text. The dashboard reports that compaction was queued and

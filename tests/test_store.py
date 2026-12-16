@@ -144,6 +144,34 @@ class TestSessionPersistence(unittest.TestCase):
         self.assertEqual(total, 1)
         self.assertEqual(items[0]["cost"], 1.25)
 
+    def test_done_override_survives_restart_and_new_activity_clears_it(self):
+        old_update = store.now_ms() - 26 * 60 * 60 * 1000
+        self.store.upsert_sessions([session_record(updated_ms=old_update)])
+        self.assertTrue(self.store.set_session_done("ses_a", False))
+        self.assertFalse(self.store.query_sessions()[0][0]["is_done"])
+
+        self.store.close()
+        reopened = store.DashboardStore(self.store.path)
+        self.addCleanup(reopened.close)
+        item = reopened.query_sessions()[0][0]
+        self.assertEqual(item["done_state"], 0)
+        self.assertFalse(item["is_done"])
+
+        reopened.upsert_sessions([session_record(updated_ms=old_update + 1)])
+        item = reopened.query_sessions()[0][0]
+        self.assertNotIn("done_state", item)
+        self.assertTrue(item["is_done"])
+
+    def test_manual_done_state_can_be_cleared_to_automatic(self):
+        old_update = store.now_ms() - 26 * 60 * 60 * 1000
+        self.store.upsert_sessions([session_record(updated_ms=old_update)])
+        self.assertTrue(self.store.set_session_done("ses_a", True))
+        self.assertTrue(self.store.query_sessions()[0][0]["is_done"])
+        self.assertTrue(self.store.set_session_done("ses_a", None))
+        item = self.store.query_sessions()[0][0]
+        self.assertNotIn("done_state", item)
+        self.assertTrue(item["is_done"])
+
 
 class TestViewedState(unittest.TestCase):
     def setUp(self):
@@ -229,6 +257,8 @@ class TestViewedState(unittest.TestCase):
         with conn:
             conn.execute("ALTER TABLE sessions DROP COLUMN viewed_ms")
             conn.execute("ALTER TABLE notifications DROP COLUMN viewed_ms")
+            conn.execute("ALTER TABLE sessions DROP COLUMN done_state")
+            conn.execute("ALTER TABLE sessions DROP COLUMN done_activity_ms")
         conn.close()
 
         reopened = store.DashboardStore(path)
@@ -238,6 +268,7 @@ class TestViewedState(unittest.TestCase):
         items, _ = reopened.query_sessions()
         by_id = {row["id"]: row for row in items}
         self.assertIn("viewed_ms", by_id["ses_a"])
+        self.assertNotIn("done_state", by_id["ses_a"])
 
 
 class TestSessionQueries(unittest.TestCase):
@@ -303,6 +334,58 @@ class TestSessionQueries(unittest.TestCase):
         self.assertEqual([row["id"] for row in items], ["ses_work", "ses_done"])
         items, _ = self.store.query_sessions(limit=2, offset=4)
         self.assertEqual([row["id"] for row in items], ["ses_gone"])
+
+    def test_query_groups_pending_working_viewed_and_old_sessions_before_paging(self):
+        target = temp_store(self)
+        old = store.now_ms() - 26 * 60 * 60 * 1000
+        recent = store.now_ms() - 60 * 60 * 1000
+        target.upsert_sessions(
+            [
+                session_record(id="ses_question", status="completed", updated_ms=old),
+                session_record(id="ses_unviewed", status="completed", updated_ms=recent + 3000),
+                session_record(id="ses_working", status="working", updated_ms=old),
+                session_record(id="ses_recent_failure", status="failed", updated_ms=recent + 2000),
+                session_record(id="ses_viewed", status="completed", updated_ms=recent + 1000),
+                session_record(id="ses_old", status="completed", updated_ms=old),
+            ]
+        )
+        target.mark_session_viewed("ses_viewed")
+        target.record_notification(
+            {
+                "ts": store.now_ms(),
+                "kind": "question",
+                "text": "Question needs response",
+                "session_id": "ses_question",
+                "form_id": "form_q",
+                "form_status": "pending",
+            }
+        )
+
+        first, total = target.query_sessions(limit=3)
+        self.assertEqual(total, 6)
+        self.assertEqual(
+            [row["id"] for row in first],
+            ["ses_question", "ses_unviewed", "ses_working"],
+        )
+        rest, _ = target.query_sessions(limit=3, offset=3)
+        self.assertEqual(
+            [row["id"] for row in rest],
+            ["ses_viewed", "ses_recent_failure", "ses_old"],
+        )
+        self.assertTrue(rest[-1]["is_done"])
+
+    def test_draft_ids_prevent_automatic_aging(self):
+        old = store.now_ms() - 26 * 60 * 60 * 1000
+        self.store.upsert_sessions(
+            [
+                session_record(id="ses_draft", updated_ms=old),
+                session_record(id="ses_old", updated_ms=old),
+            ]
+        )
+        items, _ = self.store.query_sessions(draft_ids=["ses_draft"])
+        by_id = {item["id"]: item for item in items}
+        self.assertFalse(by_id["ses_draft"]["is_done"])
+        self.assertTrue(by_id["ses_old"]["is_done"])
 
     def test_agent_and_project_filters(self):
         _, total = self.store.query_sessions(agent_id="build")

@@ -199,6 +199,7 @@ class State:
         self._seen_event_ids = set()
         self._event_id_order = deque()
         self._viewed = {}  # session_id -> viewed_ms for sessions the user opened
+        self._done_states = {}  # session_id -> dashboard-only 0/1 override
         if store is not None:
             self._viewed.update(store.viewed_sessions())
             # recent_notifications is newest-first; the in-memory feed appends.
@@ -303,16 +304,48 @@ class State:
         if self.store is not None:
             self.store.clear_session_viewed(session_id)
 
+    def set_session_done(self, session_id: str, done: bool | None) -> bool:
+        """Persist a dashboard-only Done choice without changing OpenCode state."""
+        if not session_id:
+            return False
+        if self.store is not None:
+            if not self.store.set_session_done(session_id, done):
+                return False
+        else:
+            with self.lock:
+                if not any(
+                    row.get("id") == session_id
+                    for row in self.data.get("opencode", {}).get("sessions", [])
+                ):
+                    return False
+        with self.lock:
+            self._done_states[session_id] = 1 if done else 0
+        return True
+
     def snapshot(self) -> dict:
         with self.lock:
             data = json.loads(json.dumps(self.data))
             viewed = dict(self._viewed)
+            done_states = dict(self._done_states)
+        session_rows = data.get("opencode", {}).get("sessions", [])
+        pending_sessions = {
+            note.get("session_id")
+            for note in data.get("notifications", [])
+            if note.get("session_id") and note.get("form_status") == "pending"
+        }
+        if self.store is not None:
+            done_states.update(
+                self.store.session_done_states(row.get("id") for row in session_rows)
+            )
         # The collector rebuilds session rows every poll, so the viewed state
         # is merged back in here rather than living in the rows themselves.
-        for row in data.get("opencode", {}).get("sessions", []):
+        for row in session_rows:
             viewed_ms = viewed.get(row.get("id"))
             if viewed_ms:
                 row["viewed_ms"] = viewed_ms
+            if row.get("id") in done_states and done_states[row.get("id")] is not None:
+                row["done_state"] = done_states[row["id"]]
+            row["has_question"] = row.get("id") in pending_sessions
         data["server"] = {"started_ms": STARTED_MS}
         return data
 
@@ -2225,6 +2258,11 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 if status and status not in SESSION_STATUSES:
                     self._send_json(400, {"error": "Unknown session status filter."})
                     return
+                draft_ids = [
+                    item
+                    for item in (query.get("drafts") or [""])[0].split(",")
+                    if FORM_ID_RE.fullmatch(item)
+                ][:50]
                 items, total = store.query_sessions(
                     limit=limit,
                     offset=offset,
@@ -2233,6 +2271,7 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                     model_id=(query.get("model") or [""])[0] or None,
                     project_id=(query.get("project") or [""])[0] or None,
                     q=(query.get("q") or [""])[0] or None,
+                    draft_ids=draft_ids,
                 )
                 oc_url, _ = opencode_auth()
                 if oc_url:
@@ -2332,6 +2371,31 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                     return
                 state.mark_session_viewed(session_id)
                 self._send_json(200, {"ok": True, "session_id": session_id})
+                return
+            done = re.fullmatch(r"/api/opencode/session/([^/]+)/done", path)
+            if done:
+                session_id = done.group(1)
+                if not FORM_ID_RE.fullmatch(session_id):
+                    self._send_json(404, {"error": "Session not found."})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    payload = json.loads(self.rfile.read(length)) if 0 < length <= 128 else None
+                except (ValueError, json.JSONDecodeError):
+                    payload = None
+                if (
+                    not isinstance(payload, dict)
+                    or set(payload) != {"done"}
+                    or (payload["done"] is not None and not isinstance(payload["done"], bool))
+                ):
+                    self._send_json(400, {"error": "A boolean done value is required."})
+                    return
+                if not state.set_session_done(session_id, payload["done"]):
+                    self._send_json(404, {"error": "Session not found."})
+                    return
+                self._send_json(
+                    200, {"ok": True, "session_id": session_id, "done": payload["done"]}
+                )
                 return
             if path.startswith("/api/opencode/session/"):
                 self._proxy_form("POST")
