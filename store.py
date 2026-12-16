@@ -20,9 +20,9 @@ import time
 from pathlib import Path
 
 # Schema history: 2 added viewed_ms columns (with _migrate() for v1
-# databases); 3 added the usage_messages table. Later changes are additive,
-# so existing databases pick them up on open.
-SCHEMA_VERSION = 3
+# databases); 3 added the usage_messages table; 4 added dashboard-only session
+# Done state. Later changes are additive, so existing databases pick them up.
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_ms       INTEGER,
     busy_ms          INTEGER,
     viewed_ms        INTEGER,
+    done_state       INTEGER,
+    done_activity_ms INTEGER,
     first_seen_ms    INTEGER NOT NULL,
     last_synced_ms   INTEGER NOT NULL,
     deleted          INTEGER NOT NULL DEFAULT 0
@@ -151,6 +153,12 @@ ON CONFLICT(id) DO UPDATE SET
     created_ms       = excluded.created_ms,
     updated_ms       = excluded.updated_ms,
     busy_ms          = excluded.busy_ms,
+    done_state       = CASE
+        WHEN excluded.updated_ms > COALESCE(sessions.done_activity_ms, sessions.updated_ms, 0)
+        THEN NULL ELSE sessions.done_state END,
+    done_activity_ms = CASE
+        WHEN excluded.updated_ms > COALESCE(sessions.done_activity_ms, sessions.updated_ms, 0)
+        THEN NULL ELSE sessions.done_activity_ms END,
     last_synced_ms   = excluded.last_synced_ms,
     deleted          = 0
 """
@@ -270,11 +278,16 @@ class DashboardStore:
             )
 
     def _migrate(self) -> None:
-        """Add columns introduced after the first release (v1 databases)."""
+        """Add columns introduced after the first release."""
         for table in ("sessions", "notifications"):
             columns = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
             if "viewed_ms" not in columns:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN viewed_ms INTEGER")
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(sessions)")}
+        if "done_state" not in columns:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN done_state INTEGER")
+        if "done_activity_ms" not in columns:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN done_activity_ms INTEGER")
 
     def close(self) -> None:
         with self.lock:
@@ -379,6 +392,50 @@ class DashboardStore:
         except sqlite3.Error as exc:
             log(f"clear_session_viewed failed: {exc}")
 
+    def set_session_done(self, session_id: str, done: bool | None) -> bool:
+        """Persist a dashboard-only Done/reopen choice for an existing session.
+
+        The activity timestamp snapshots the current upstream update time. A
+        later session update clears the choice so a newly active session is
+        automatically returned to the live groups.
+        """
+        if not session_id:
+            return False
+        try:
+            with self.lock, self._conn:
+                if done is None:
+                    cursor = self._conn.execute(
+                        "UPDATE sessions SET done_state = NULL, done_activity_ms = NULL WHERE id = ?",
+                        (session_id,),
+                    )
+                else:
+                    cursor = self._conn.execute(
+                        "UPDATE sessions SET done_state = ?, "
+                        "done_activity_ms = COALESCE(updated_ms, 0) WHERE id = ?",
+                        (1 if done else 0, session_id),
+                    )
+                return cursor.rowcount > 0
+        except sqlite3.Error as exc:
+            log(f"set_session_done failed: {exc}")
+            return False
+
+    def session_done_states(self, session_ids) -> dict:
+        """Return persisted manual Done overrides for the requested sessions."""
+        ids = list(dict.fromkeys(session_ids))
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        try:
+            with self.lock:
+                rows = self._conn.execute(
+                    f"SELECT id, done_state FROM sessions WHERE id IN ({placeholders})",
+                    ids,
+                ).fetchall()
+            return {row["id"]: row["done_state"] for row in rows}
+        except sqlite3.Error as exc:
+            log(f"session_done_states failed: {exc}")
+            return {}
+
     def viewed_sessions(self) -> dict:
         """session_id -> viewed_ms for every session the user has opened."""
         try:
@@ -419,15 +476,18 @@ class DashboardStore:
         model_id=None,
         project_id=None,
         q=None,
+        draft_ids=None,
         include_children=False,
     ):
-        """(items, total) from stored history, newest-updated first.
+        """Return a group-ordered page and total from stored session history.
 
         Sub-agent child sessions are excluded by default — the merged
         sessions panel shows top-level sessions only, like the live view —
         while the store keeps them (include_children=True) for cost
         aggregation. Deleted sessions are included by default;
         status='deleted' selects only those, any other status excludes them.
+        Attention groups are ordered before applying pagination; update time
+        orders sessions within a group.
         """
         where, params = ["1=1"], []
         if not include_children:
@@ -450,6 +510,10 @@ class DashboardStore:
         if q:
             where.append("s.title LIKE ? ESCAPE '\\'")
             params.append("%" + _escape_like(q) + "%")
+        draft_ids = list(dict.fromkeys(draft_ids or []))[:50]
+        draft_clause = ""
+        if draft_ids:
+            draft_clause = f" AND s.id NOT IN ({','.join('?' for _ in draft_ids)})"
         clause = " AND ".join(where)
         try:
             with self.lock:
@@ -460,14 +524,35 @@ class DashboardStore:
                 ).fetchone()["n"]
                 # The WHERE clause is assembled from constant fragments only;
                 # every value is bound via parameters (see noqa below).
+                cutoff = now_ms() - 24 * 60 * 60 * 1000
                 session_sql = (
-                    "SELECT s.*, COALESCE(a.name, s.agent_id, '') AS agent_name "  # noqa: S608
+                    "SELECT * FROM ("
+                    "SELECT s.*, COALESCE(a.name, s.agent_id, '') AS agent_name, "
+                    "EXISTS (SELECT 1 FROM notifications n "
+                    "WHERE n.session_id = s.id AND n.kind = 'question' "
+                    "AND n.form_status = 'pending') AS has_question, "
+                    "CASE WHEN s.done_state = 1 OR (s.done_state IS NULL "
+                    "AND s.status != 'working' "
+                    "AND COALESCE(s.updated_ms, s.created_ms, s.first_seen_ms, 0) <= ? "
+                    f"{draft_clause} "
+                    "AND NOT EXISTS (SELECT 1 FROM notifications n "
+                    "WHERE n.session_id = s.id AND n.kind = 'question' "
+                    "AND n.form_status = 'pending')) THEN 1 ELSE 0 END AS is_done "
                     "FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
-                    f"WHERE {clause} "
-                    "ORDER BY COALESCE(s.updated_ms, 0) DESC, s.id DESC "
+                    f"WHERE {clause}"
+                    ") grouped "
+                    "ORDER BY CASE "
+                    "WHEN has_question = 1 THEN 0 "
+                    "WHEN status = 'completed' AND viewed_ms IS NULL AND is_done = 0 THEN 1 "
+                    "WHEN status = 'working' THEN 2 "
+                    "WHEN status = 'completed' AND viewed_ms IS NOT NULL AND is_done = 0 THEN 3 "
+                    "WHEN status NOT IN ('working', 'completed') AND is_done = 0 THEN 4 "
+                    "ELSE 5 END, COALESCE(updated_ms, 0) DESC, id DESC "
                     "LIMIT ? OFFSET ?"
                 )
-                rows = self._conn.execute(session_sql, [*params, limit, offset]).fetchall()
+                rows = self._conn.execute(
+                    session_sql, [cutoff, *draft_ids, *params, limit, offset]
+                ).fetchall()
             return [_session_item(row) for row in rows], total
         except sqlite3.Error as exc:
             log(f"query_sessions failed: {exc}")
@@ -967,6 +1052,10 @@ def _session_item(row) -> dict:
     }
     if row["viewed_ms"]:
         item["viewed_ms"] = row["viewed_ms"]
+    if row["done_state"] is not None:
+        item["done_state"] = row["done_state"]
+    item["is_done"] = bool(row["is_done"])
+    item["has_question"] = bool(row["has_question"])
     return item
 
 

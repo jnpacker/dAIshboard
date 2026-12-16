@@ -49,7 +49,16 @@ A local, dependency-free dashboard that shows, in one page:
   each day's sessions, with stronger month rulers while paging back;
   timestamps stay relative ("2h ago") for the last day and switch to
   absolute dates for older items, and live rows overlay the stored ones so
-  status and totals stay fresh between history refreshes
+  status and totals stay fresh between history refreshes. Sessions are grouped
+  by attention and state: Questions, Completed · not viewed, Working,
+  Completed · viewed, other recent sessions, then Done / older. A session
+  becomes Done after 24 hours without updates unless it is working, has a pending
+  question, or has an unsent draft; users can also mark Done early or reopen
+  it. Drag a row across a group divider, use its far-right Done/Reopen control,
+  or press **d** for the selected session. The dashboard-only Done choice
+  persists and resets when new session activity arrives. Normal row clicks and
+  taps continue opening the session or its pending question. See the
+  [session list spec](docs/specs/PAGE_sessions.md).
 - **Today's usage** — a collapsible daily-totals card at the top of the page:
   cost, tokens in/out, and context-cache traffic for the local day, the
   number of sessions active today, and a 7-day cost trend with today's bar
@@ -123,9 +132,10 @@ A local, dependency-free dashboard that shows, in one page:
   inserts a newline. On wide displays, an icon-only Send button sits beside the
   text box with keyboard instructions on hover. Up to four PNG/JPEG/WebP
   screenshots (5 MiB each, 10 MiB total) can be pasted, previewed, removed, and
-  sent, including image-only replies. Replies are queued through OpenCode,
-  drafts (including images) are kept per session in the current page only, and
-  ambiguous delivery can be retried with the same request ID. **Compact**
+  sent, including image-only replies. Replies are queued through OpenCode;
+  drafts (including images) stay per session in the current page only and
+  appear as a pencil indicator in Agents & Sessions. Ambiguous delivery can be
+  retried with the same request ID. **Compact**
   invokes OpenCode's native context-compaction action;
   entering `/compact` invokes that action instead of sending it as prompt text.
   New sessions always start with OpenCode's Plan agent. Creating from compact

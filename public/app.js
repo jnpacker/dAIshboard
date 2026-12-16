@@ -44,6 +44,7 @@ const QUESTION_SOUND_COOLDOWN_MS = 60 * 1000;
 const NOTIFICATION_DISPLAY_MS = 30 * 1000;
 const NOTES_STATUS_CLEAR_MS = 5000;
 const SESSION_COMPLETED_FRESH_MS = 10 * 60 * 1000;
+const SESSION_DONE_AFTER_MS = 24 * 60 * 60 * 1000;
 
 let lastFetchOk = 0;
 let backendOnline = true;
@@ -84,6 +85,10 @@ const transcriptDrafts = new Map(); // per-tab drafts, keyed by session ID
 const transcriptSendAttempts = new Map(); // retain idempotency IDs across session switches
 const transcriptCompactAttempts = new Map();
 const transcriptCompactions = new Map(); // session id -> { since, knownIds }
+let sessionFeedbackTimer = null;
+let sessionDrag = null;
+let touchSessionDrag = null;
+let suppressSessionClick = null;
 
 /* ---------- helpers ---------- */
 
@@ -262,6 +267,52 @@ const isAgedCompleted = (s) => {
   const updated = s.updated_ms || s.updated || 0;
   return Boolean(s.viewed_ms) || Date.now() - updated >= SESSION_COMPLETED_FRESH_MS;
 };
+
+function isSessionDone(s) {
+  if (s && s.done_state != null) return Number(s.done_state) === 1;
+  if (
+    !s || s.status === "working" || s.has_question ||
+    pendingQuestionBySession.has(s.id) || sessionDraftExists(s.id)
+  ) return false;
+  const updated = Number(s.updated_ms || s.updated || s.created_ms || s.created || 0);
+  return updated > 0 && Date.now() - updated >= SESSION_DONE_AFTER_MS;
+}
+
+function sessionDraftExists(sessionId) {
+  const draft = transcriptDrafts.get(sessionId);
+  return Boolean(
+    draft && (
+      (typeof draft === "string" ? draft : draft.text || "").trim() ||
+      (typeof draft === "object" && Array.isArray(draft.images) && draft.images.length)
+    )
+  );
+}
+
+function updateSessionDraftIndicator(sessionId, draft = transcriptDrafts.get(sessionId)) {
+  if (!sessionId) return;
+  const hasDraft = Boolean(
+    draft && (
+      (typeof draft === "string" ? draft : draft.text || "").trim() ||
+      (typeof draft === "object" && Array.isArray(draft.images) && draft.images.length)
+    )
+  );
+  document.querySelectorAll(".session-card[data-session-id]").forEach((card) => {
+    if (card.dataset.sessionId !== sessionId) return;
+    const title = card.querySelector(".title, strong");
+    if (!title) return;
+    let indicator = card.querySelector(".session-draft-indicator");
+    if (hasDraft && !indicator) {
+      indicator = document.createElement("span");
+      indicator.className = "session-draft-indicator";
+      indicator.textContent = "✎ Draft";
+      indicator.setAttribute("aria-label", "Unsent draft");
+      indicator.title = "Unsent draft";
+      title.insertAdjacentElement("afterend", indicator);
+    } else if (!hasDraft && indicator) {
+      indicator.remove();
+    }
+  });
+}
 
 const levelClass = (pct) => (pct == null ? "" : pct >= 90 ? "hot" : pct >= 75 ? "warn" : "");
 
@@ -833,10 +884,12 @@ function transcriptActionId() {
 }
 
 function transcriptDraft(t) {
-  transcriptDrafts.set(t.sessionId, {
+  const draft = {
     text: $("transcript-prompt").value,
     images: t.images.slice(),
-  });
+  };
+  transcriptDrafts.set(t.sessionId, draft);
+  updateSessionDraftIndicator(t.sessionId, draft);
 }
 
 function transcriptDraftMatchesAttempt(t, attempt) {
@@ -2093,6 +2146,7 @@ async function sendTranscriptPrompt() {
           text: draft.text === attempt.text ? "" : draft.text,
           images: draft.images.filter((image) => !sentIds.has(image.id)),
         });
+        updateSessionDraftIndicator(t.sessionId);
       }
     }
   }
@@ -2150,6 +2204,7 @@ async function compactTranscriptContext(commandDraft = null) {
     if (commandDraft && $("transcript-prompt").value === commandDraft) {
       $("transcript-prompt").value = "";
       transcriptDrafts.set(t.sessionId, "");
+      updateSessionDraftIndicator(t.sessionId, "");
     }
     void refreshTranscript(t);
   } catch (error) {
@@ -2962,12 +3017,47 @@ function renderMarkdownInline(raw, spans = []) {
   return html;
 }
 
-/* One session card, shared by the merged panel. Stored history rows carry
- * created_ms/updated_ms/viewed_ms; live rows carry updated/viewed_ms. The
- * live overlay refreshes status, tokens, and cost in place. `link` renders
- * the OpenCode launch anchor. Compact mode intercepts the row click and opens
- * its inline conversation instead. Pending questions outrank status: the
- * label reads Question and the dot becomes an amber ? in both dashboard views. */
+const SESSION_GROUPS = [
+  { key: "questions", label: "Questions" },
+  { key: "completed-unviewed", label: "Completed · not viewed" },
+  { key: "working", label: "Working" },
+  { key: "completed-viewed", label: "Completed · viewed" },
+  { key: "other", label: "Other recent sessions" },
+  { key: "done", label: "Done / older" },
+];
+
+function sessionGroupKey(s) {
+  const question = Boolean(s.has_question || pendingQuestionBySession.has(s.id));
+  if (question) return "questions";
+  const done = isSessionDone(s);
+  if (s.status === "completed" && !s.viewed_ms && !done) return "completed-unviewed";
+  if (s.status === "working") return "working";
+  if (!["working", "completed"].includes(s.status) && !done) return "other";
+  if (s.status === "completed" && s.viewed_ms && !done) return "completed-viewed";
+  return "done";
+}
+
+function sortSessionRows(rows) {
+  const rank = new Map(SESSION_GROUPS.map((group, index) => [group.key, index]));
+  return rows.slice().sort((a, b) => {
+    const groupDiff = rank.get(sessionGroupKey(a)) - rank.get(sessionGroupKey(b));
+    if (groupDiff) return groupDiff;
+    const updatedA = Number(a.updated_ms || a.updated || a.created_ms || a.created || 0);
+    const updatedB = Number(b.updated_ms || b.updated || b.created_ms || b.created || 0);
+    return updatedB - updatedA || String(a.id).localeCompare(String(b.id));
+  });
+}
+
+function sessionDoneToggleHtml(s) {
+  const done = isSessionDone(s);
+  const action = done ? "Reopen" : "Mark done";
+  return `<button class="session-done-toggle" type="button" draggable="true" data-session-done-toggle` +
+  ` data-session-id="${esc(s.id)}" aria-label="${action} ${esc(s.title || "session")}"` +
+    ` title="${action}; drag anywhere on the row to move"><span aria-hidden="true">⠿</span></button>`;
+}
+
+/* One session card, shared by the merged panel. Pending questions outrank all
+ * other groups; execution status remains separate from the dashboard's Done state. */
 function sessionCardContentHtml(s) {
   const status = s.deleted ? "deleted" : (s.status || "idle");
   const updatedTs = s.updated_ms || s.updated || 0;
@@ -2980,10 +3070,14 @@ function sessionCardContentHtml(s) {
     s.created_ms ? `started ${ago(s.created_ms)}` : "",
   ].filter(Boolean);
   const aged = isAgedCompleted({ ...s, updated: updatedTs });
-  const hasQuestion = pendingQuestionBySession.has(s.id);
+  const hasQuestion = Boolean(s.has_question || pendingQuestionBySession.has(s.id));
   const statusText = hasQuestion
     ? "Question"
     : status.charAt(0).toUpperCase() + status.slice(1);
+  const draft = sessionDraftExists(s.id);
+  const draftMark = draft
+    ? '<span class="session-draft-indicator" aria-label="Unsent draft" title="Unsent draft">✎ Draft</span>'
+    : "";
   const dot = hasQuestion
     ? '<span class="sdot" aria-hidden="true">?</span>'
     : '<span class="sdot"></span>';
@@ -2997,12 +3091,13 @@ function sessionCardContentHtml(s) {
       </div>
       <div class="session-title-line">
         <div class="title" title="${esc(s.title)}">${esc(s.title)}</div>
+        ${draftMark}
         ${s.open_url ? '<span class="session-open-hint" aria-hidden="true">↗</span>' : ""}
-  </div>
+      </div>
       <div class="sess-meta">${bits.map(esc).join(" · ")}</div>`;
   const card = s.open_url
-    ? `<a class="session-card" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Session: ${esc(s.title)}">${content}</a>`
-    : `<div class="session-card" data-session-id="${esc(s.id)}">${content}</div>`;
+    ? `<a class="session-card" draggable="true" data-session-id="${esc(s.id)}" href="${esc(s.open_url)}" target="_blank" rel="noopener noreferrer" aria-label="Session: ${esc(s.title)}">${content}</a>`
+    : `<div class="session-card" draggable="true" data-session-id="${esc(s.id)}">${content}</div>`;
   return card;
 }
 
@@ -3010,29 +3105,87 @@ function sessionCardHtml(s) {
   const status = s.deleted ? "deleted" : (s.status || "idle");
   const updatedTs = s.updated_ms || s.updated || 0;
   const aged = isAgedCompleted({ ...s, updated: updatedTs });
-  const hasQuestion = pendingQuestionBySession.has(s.id);
+  const hasQuestion = Boolean(s.has_question || pendingQuestionBySession.has(s.id));
   const selected = lastActioned && lastActioned.id === s.id ? " selected" : "";
+  const group = sessionGroupKey(s);
+  const done = isSessionDone(s);
   return (
-    `<li class="${status}${aged ? " aged" : ""}${hasQuestion ? " has-question" : ""}${selected}">` +
-    `${sessionCardContentHtml(s)}</li>`
+    `<li class="${status}${aged ? " aged" : ""}${done ? " done" : ""}${hasQuestion ? " has-question" : ""}${selected}"` +
+    ` data-session-group="${group}" data-session-id="${esc(s.id)}">` +
+    `${sessionCardContentHtml(s)}${sessionDoneToggleHtml(s)}</li>`
   );
 }
 
 function mobileSessionRowHtml(row) {
   const status = row.deleted ? "deleted" : row.status || "idle";
-  const pending = pendingQuestionBySession.has(row.id);
+  const pending = Boolean(row.has_question || pendingQuestionBySession.has(row.id));
   const selected = lastActioned && lastActioned.id === row.id ? " selected" : "";
+  const done = isSessionDone(row);
+  const draft = sessionDraftExists(row.id);
   const statusLabel = pending ? "Needs answer" : status.charAt(0).toUpperCase() + status.slice(1);
   const action = pending ? "Answer ›" : row.deleted ? "" : "Chat ›";
+  const draftMark = draft
+    ? '<span class="session-draft-indicator" aria-label="Unsent draft" title="Unsent draft">✎ Draft</span>'
+    : "";
   return (
-    `<li class="${esc(status)}${pending ? " has-question" : ""}${selected}">` +
-    `<button type="button" class="session-card mobile-session-row" data-session-id="${esc(row.id)}"` +
+    `<li class="${esc(status)}${done ? " done" : ""}${pending ? " has-question" : ""}${selected}"` +
+    ` data-session-group="${sessionGroupKey(row)}" data-session-id="${esc(row.id)}">` +
+    `<button type="button" draggable="true" class="session-card mobile-session-row" data-session-id="${esc(row.id)}"` +
     `${row.deleted && !pending ? " disabled" : ""}>` +
     `<strong>${esc(row.title || "OpenCode session")}</strong>` +
+    `${draftMark}` +
     `<span class="status">${esc(statusLabel)}</span>` +
     `${row.agent ? `<span class="agent">${esc(row.agent)}</span>` : ""}` +
-    `${action ? `<span class="mobile-row-action">${action}</span>` : ""}</button></li>`
+    `${action ? `<span class="mobile-row-action">${action}</span>` : ""}</button>` +
+    `${row.missing ? "" : sessionDoneToggleHtml(row)}</li>`
   );
+}
+
+function renderGroupedSessions(rows, mobile = false) {
+  const ordered = sortSessionRows(rows);
+  if (!ordered.length) return "";
+  let html = "";
+  let previousGroup = "";
+  let prevDay = null;
+  let prevMonth = null;
+  const groupsShown = new Set(ordered.map(sessionGroupKey));
+  if (groupsShown.size === 1 && groupsShown.has("done")) {
+    html += '<li class="rule session-group-rule reopen-drop-empty" data-drop-group="completed-viewed">' +
+      "<span>Drop here to reopen</span></li>";
+  }
+  for (const row of ordered) {
+    const group = sessionGroupKey(row);
+    if (group !== previousGroup) {
+      const groupDef = SESSION_GROUPS.find((item) => item.key === group);
+      html += `<li class="rule session-group-rule" data-drop-group="${group}"` +
+        ` aria-label="${esc(groupDef.label)}"><span>${esc(groupDef.label)}</span></li>`;
+      previousGroup = group;
+      prevDay = null;
+      prevMonth = null;
+    }
+    if (!mobile) {
+      const updatedTs = row.updated_ms || row.updated || row.created_ms || row.created || 0;
+      if (updatedTs) {
+        const day = dayKey(updatedTs);
+        const month = day.slice(0, 7);
+        const currentMonth = monthKey(Date.now());
+        const monthChanged = month !== prevMonth && (prevDay !== null || month !== currentMonth);
+        if (monthChanged) {
+          html += `<li class="rule month-rule" aria-hidden="true"><span>${esc(monthLabel(month))}</span></li>`;
+        } else if (day !== prevDay) {
+          html += `<li class="rule day-rule" aria-hidden="true"><span>${esc(dayRuleLabel(day))}</span></li>`;
+        }
+        prevDay = day;
+        prevMonth = month;
+      }
+    }
+    html += mobile ? mobileSessionRowHtml(row) : sessionCardHtml(row);
+  }
+  if (!groupsShown.has("done")) {
+    html += '<li class="rule session-group-rule done-drop-empty" data-drop-group="done">' +
+      "<span>Done / older</span></li>";
+  }
+  return html;
 }
 
 function renderMobileSessions(list, rows, liveRows) {
@@ -3040,14 +3193,13 @@ function renderMobileSessions(list, rows, liveRows) {
   for (const row of liveRows) {
     if (!sessions.has(row.id)) sessions.set(row.id, row);
   }
-  const needsAnswer = [...pendingQuestionBySession.keys()].map((id) => sessions.get(id) || { id });
-  const otherSessions = [...sessions.values()].filter((row) => !pendingQuestionBySession.has(row.id));
-  const html = [
-    needsAnswer.length ? '<li class="mobile-session-group">Needs answer</li>' : "",
-    ...needsAnswer.map(mobileSessionRowHtml),
-    needsAnswer.length && otherSessions.length ? '<li class="mobile-session-group">Other sessions</li>' : "",
-    ...otherSessions.map(mobileSessionRowHtml),
-  ].join("") || '<li class="compact-hint">No sessions yet.</li>';
+  for (const sessionId of pendingQuestionBySession.keys()) {
+    if (!sessions.has(sessionId)) {
+      sessions.set(sessionId, { id: sessionId, status: "idle", has_question: true, missing: true });
+    }
+  }
+  const html = renderGroupedSessions([...sessions.values()], true)
+    || '<li class="compact-hint">No sessions yet.</li>';
   if (list.dataset.mobileRows === html) return;
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.sessionId : "";
   const scrollTop = list.scrollTop;
@@ -3088,6 +3240,8 @@ function mergeLiveRow(row, live) {
     directory: live.directory || row.directory,
     open_url: live.open_url || row.open_url,
     updated_ms: live.updated || row.updated_ms,
+    done_state: live.done_state != null ? live.done_state : row.done_state,
+    has_question: Boolean(live.has_question || row.has_question),
   };
 }
 
@@ -3114,8 +3268,6 @@ function renderMergedSessions() {
     if (!liveRows.length) {
       const reason = live && live.error ? ` — ${live.error}` : "";
       html = `<li class="idle"><div class="ntext" style="margin-left:16px">No sessions${esc(reason)}</div></li>`;
-    } else {
-      html = liveRows.map(sessionCardHtml).join("");
     }
   } else if (!items.length) {
     const filtered = sessionHistory.status || sessionHistory.query;
@@ -3128,38 +3280,19 @@ function renderMergedSessions() {
     } else if (!filtered && liveRows.length) {
       // Fresh store: fall back to live rows until the history catches up.
       rows.push(...liveRows);
-      html = liveRows.map(sessionCardHtml).join("");
     } else {
       const emptyText = filtered ? "No sessions match" : "No sessions recorded";
       html = `<li class="idle"><div class="ntext" style="margin-left:16px">${esc(emptyText)}</div></li>`;
     }
   } else {
     const liveById = liveSessionMap();
-    const currentMonth = monthKey(Date.now());
-    let prevDay = null;
-    let prevMonth = null;
-    items.forEach((row, index) => {
+    items.forEach((row) => {
       const s = mergeLiveRow(row, liveById.get(row.id));
       rows.push(s);
-      const updatedTs = s.updated_ms || s.updated || 0;
-      if (updatedTs) {
-        // Horizontal rulers between session groups: one per day, and a
-        // stronger one when the month changes while paging back.
-        const day = dayKey(updatedTs);
-        const month = day.slice(0, 7);
-        const monthChanged = month !== prevMonth && (index > 0 || month !== currentMonth);
-        if (monthChanged) {
-          html += `<li class="rule month-rule" aria-hidden="true"><span>${esc(monthLabel(month))}</span></li>`;
-        } else if (day !== prevDay) {
-          html += `<li class="rule day-rule" aria-hidden="true"><span>${esc(dayRuleLabel(day))}</span></li>`;
-        }
-        prevDay = day;
-        prevMonth = month;
-      }
-      html += sessionCardHtml(s);
     });
   }
 
+  if (rows.length) html = renderGroupedSessions(rows);
   el.innerHTML = html;
   compactSessionRows = rows;
   if (isMobileCompact()) {
@@ -3443,6 +3576,280 @@ function sessionViewedEndpoint(sessionId) {
   return `/api/opencode/session/${encodeURIComponent(sessionId)}/viewed`;
 }
 
+function sessionDoneEndpoint(sessionId) {
+  return `/api/opencode/session/${encodeURIComponent(sessionId)}/done`;
+}
+
+function updateSessionDoneCopies(sessionId, doneState) {
+  const rows = [
+    ...compactSessionRows,
+    ...sessionHistory.items,
+    ...((liveOpencode && liveOpencode.sessions) || []),
+  ];
+  const seen = new Set();
+  for (const row of rows) {
+    if (!row || row.id !== sessionId || seen.has(row)) continue;
+    seen.add(row);
+    if (doneState == null) delete row.done_state;
+    else row.done_state = doneState ? 1 : 0;
+  }
+}
+
+function sessionActionMessage(message, sessionId = "", undoState = undefined) {
+  const region = $("session-action-feedback");
+  if (!region) return;
+  if (sessionFeedbackTimer) clearTimeout(sessionFeedbackTimer);
+  region.replaceChildren();
+  const text = document.createElement("span");
+  text.textContent = message;
+  region.append(text);
+  if (sessionId && undoState !== undefined) {
+    const undo = document.createElement("button");
+    undo.type = "button";
+    undo.className = "session-undo-button";
+    undo.textContent = "Undo";
+    undo.addEventListener("click", () => {
+      void setSessionDone(sessionId, undoState, {
+        message: undoState === null ? "Restored automatic status" : undoState ? "Marked done" : "Reopened",
+        allowUndo: false,
+      });
+    }, { once: true });
+    region.append(undo);
+  }
+  region.hidden = false;
+  sessionFeedbackTimer = setTimeout(() => {
+    region.hidden = true;
+    region.replaceChildren();
+  }, 6000);
+}
+
+async function setSessionDone(sessionId, doneState, options = {}) {
+  if (!sessionId || (doneState !== null && typeof doneState !== "boolean")) return;
+  const row = findSessionRow(sessionId) ||
+    sessionHistory.items.find((item) => item.id === sessionId);
+  if (!row) return;
+  const activeControl = document.activeElement && document.activeElement.closest
+    ? document.activeElement.closest(
+      ".session-card[data-session-id], [data-session-done-toggle][data-session-id]"
+    )
+    : null;
+  const restoreFocus = Boolean(activeControl && activeControl.dataset.sessionId === sessionId);
+  const focusToggle = Boolean(activeControl && activeControl.matches("[data-session-done-toggle]"));
+  const refocus = () => {
+    if (!restoreFocus) return;
+    const selector = focusToggle ? "[data-session-done-toggle]" : ".session-card";
+    const target = [...document.querySelectorAll(`${selector}[data-session-id]`)]
+      .find((element) => element.dataset.sessionId === sessionId && element.getClientRects().length);
+    if (target) target.focus({ preventScroll: true });
+  };
+  const previous = row.done_state == null ? null : Number(row.done_state) === 1;
+  updateSessionDoneCopies(sessionId, doneState);
+  renderMergedSessions();
+  refocus();
+  if (options.announce !== false) {
+    sessionActionMessage(
+      options.message || (
+        doneState === null ? "Restored automatic session status"
+          : doneState ? "Marked done" : "Reopened"
+      ),
+      sessionId,
+      options.allowUndo === false ? undefined : previous
+    );
+  }
+  try {
+    const response = await fetch(sessionDoneEndpoint(sessionId), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ done: doneState }),
+    });
+    if (handleAuthLoss(response)) throw new Error("Dashboard session expired.");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  } catch (error) {
+    updateSessionDoneCopies(sessionId, previous);
+    renderMergedSessions();
+    refocus();
+    sessionActionMessage("Could not update this session's Done state.");
+  }
+}
+
+function clearSessionDrag(list) {
+  if (!list) return;
+  list.classList.remove("session-dragging");
+  list.querySelectorAll(".dragging, .drop-target").forEach((element) => {
+    element.classList.remove("dragging", "drop-target");
+  });
+}
+
+function sessionDropTarget(list, target) {
+  const item = target && target.closest("li.session-group-rule[data-drop-group], li[data-session-group]");
+  if (!item || !list.contains(item)) return null;
+  const group = item.dataset.dropGroup || item.dataset.sessionGroup;
+  return group ? { item, done: group === "done" } : null;
+}
+
+function selectSessionDropTarget(list, target) {
+  list.querySelectorAll(".drop-target").forEach((item) => item.classList.remove("drop-target"));
+  const drop = sessionDropTarget(list, target);
+  if (!drop) return null;
+  drop.item.classList.add("drop-target");
+  return drop;
+}
+
+function finishSessionDrag(id, list, done) {
+  clearSessionDrag(list);
+  sessionDrag = null;
+  touchSessionDrag = null;
+  suppressSessionClick = { id, until: Date.now() + 350 };
+  const row = findSessionRow(id) || sessionHistory.items.find((item) => item.id === id);
+  if (row && isSessionDone(row) !== done) void setSessionDone(id, done);
+}
+
+function initializeSessionDoneInteractions() {
+  const lists = [$("sessions"), $("compact-sessions")].filter(Boolean);
+  document.addEventListener("click", (event) => {
+    if (!suppressSessionClick || Date.now() > suppressSessionClick.until) {
+      suppressSessionClick = null;
+      return;
+    }
+    const card = event.target.closest &&
+      event.target.closest(
+        ".session-card[data-session-id], [data-session-done-toggle][data-session-id]"
+      );
+    if (!card || card.dataset.sessionId !== suppressSessionClick.id) return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressSessionClick = null;
+  }, true);
+  for (const list of lists) {
+    list.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-session-done-toggle]");
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const row = findSessionRow(button.dataset.sessionId) ||
+        sessionHistory.items.find((item) => item.id === button.dataset.sessionId);
+      if (row) void setSessionDone(button.dataset.sessionId, !isSessionDone(row));
+    });
+    list.addEventListener("dragstart", (event) => {
+      const card = event.target.closest(
+        ".session-card[data-session-id], [data-session-done-toggle][data-session-id]"
+      );
+      if (!card) return;
+      const row = findSessionRow(card.dataset.sessionId) ||
+        sessionHistory.items.find((item) => item.id === card.dataset.sessionId);
+      if (!row) {
+        event.preventDefault();
+        return;
+      }
+      sessionDrag = { id: card.dataset.sessionId, list };
+      list.classList.add("session-dragging");
+      card.classList.add("dragging");
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", card.dataset.sessionId);
+    });
+    list.addEventListener("dragover", (event) => {
+      if (!sessionDrag || sessionDrag.list !== list) return;
+      const drop = selectSessionDropTarget(list, event.target);
+      if (!drop) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    });
+    list.addEventListener("drop", (event) => {
+      if (!sessionDrag || sessionDrag.list !== list) return;
+      const drop = sessionDropTarget(list, event.target);
+      if (!drop) return;
+      event.preventDefault();
+      finishSessionDrag(sessionDrag.id, list, drop.done);
+    });
+    list.addEventListener("dragend", () => {
+      clearSessionDrag(list);
+      sessionDrag = null;
+    });
+    list.addEventListener("touchstart", (event) => {
+      if (event.touches.length !== 1) return;
+      const card = event.target.closest(
+        ".session-card[data-session-id], [data-session-done-toggle][data-session-id]"
+      );
+      if (!card) return;
+      const touch = event.touches[0];
+      const state = {
+        id: card.dataset.sessionId,
+        list,
+        card,
+        x: touch.clientX,
+        y: touch.clientY,
+        xNow: touch.clientX,
+        yNow: touch.clientY,
+        dragging: false,
+        timer: null,
+      };
+      touchSessionDrag = state;
+      state.timer = setTimeout(() => {
+        if (touchSessionDrag !== state) return;
+        state.dragging = true;
+        list.classList.add("session-dragging");
+        card.classList.add("dragging");
+      }, 450);
+    }, { passive: true });
+  }
+  document.addEventListener("touchmove", (event) => {
+    const state = touchSessionDrag;
+    if (!state || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    state.xNow = touch.clientX;
+    state.yNow = touch.clientY;
+    if (!state.dragging) {
+      if (Math.hypot(touch.clientX - state.x, touch.clientY - state.y) > 10) {
+        clearTimeout(state.timer);
+        touchSessionDrag = null;
+      }
+      return;
+    }
+    event.preventDefault();
+    selectSessionDropTarget(
+      state.list,
+      document.elementFromPoint(touch.clientX, touch.clientY)
+    );
+  }, { passive: false });
+  document.addEventListener("touchend", (event) => {
+    const state = touchSessionDrag;
+    if (!state) return;
+    clearTimeout(state.timer);
+    if (state.dragging) {
+      const target = document.elementFromPoint(state.xNow, state.yNow);
+      const drop = sessionDropTarget(state.list, target);
+      if (drop) finishSessionDrag(state.id, state.list, drop.done);
+      else {
+        suppressSessionClick = { id: state.id, until: Date.now() + 350 };
+        clearSessionDrag(state.list);
+        touchSessionDrag = null;
+      }
+    } else {
+      touchSessionDrag = null;
+    }
+  }, { passive: true });
+  document.addEventListener("touchcancel", () => {
+    if (!touchSessionDrag) return;
+    clearTimeout(touchSessionDrag.timer);
+    clearSessionDrag(touchSessionDrag.list);
+    touchSessionDrag = null;
+  }, { passive: true });
+  document.addEventListener("keydown", (event) => {
+    if (!doneShortcutShouldFire(event)) return;
+    const focusedCard = event.target.closest &&
+      event.target.closest(".session-card[data-session-id], [data-session-done-toggle][data-session-id]");
+    const sessionId = focusedCard && focusedCard.dataset.sessionId
+      ? focusedCard.dataset.sessionId
+      : lastActioned && lastActioned.id;
+    if (!sessionId) return;
+    const row = findSessionRow(sessionId) ||
+      sessionHistory.items.find((item) => item.id === sessionId);
+    if (!row) return;
+    event.preventDefault();
+    void setSessionDone(sessionId, !isSessionDone(row));
+  });
+}
+
 /* Viewing a session — from its block, card, linked notification, or the
  * completion pop-up — ages it immediately and dims its notification rows. */
 function markSessionViewed(sessionId) {
@@ -3570,6 +3977,15 @@ function notificationShortcutShouldFire(event) {
   if (event.ctrlKey || event.altKey || event.metaKey) return false;
   if (event.repeat || event.isComposing) return false;
   if (typeof event.key !== "string" || event.key.toLowerCase() !== "n") return false;
+  return !isTypingTarget(event.target);
+}
+
+function doneShortcutShouldFire(event) {
+  if (activeQuestion || document.querySelector("dialog[open]")) return false;
+  if (transcript && (transcript.agentMenuOpen || transcript.modelMenuOpen)) return false;
+  if (event.ctrlKey || event.altKey || event.metaKey) return false;
+  if (event.repeat || event.isComposing || event.keyCode === 229) return false;
+  if (typeof event.key !== "string" || event.key.toLowerCase() !== "d") return false;
   return !isTypingTarget(event.target);
 }
 
@@ -4574,6 +4990,8 @@ async function fetchSessionHistory(offset = sessionHistory.offset) {
     });
     if (sessionHistory.status) params.set("status", sessionHistory.status);
     if (sessionHistory.query) params.set("q", sessionHistory.query);
+    const draftIds = [...transcriptDrafts.keys()].filter(sessionDraftExists);
+    if (draftIds.length) params.set("drafts", draftIds.slice(0, 50).join(","));
     const response = await fetch(`/api/history/sessions?${params}`, { cache: "no-store" });
     if (handleAuthLoss(response)) return;
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -5485,6 +5903,7 @@ $("cost-next").addEventListener("click", () => {
 loadMutedCompletionKeys();
 initializeSoundPreferences();
 initializeNotificationShortcut();
+initializeSessionDoneInteractions();
 initializeSavedAlerts();
 initializeCollapsibleCards();
 initializeViewToggle();

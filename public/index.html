@@ -181,6 +181,10 @@
                     <dt><kbd>Enter</kbd></dt>
                     <dd>Select a single choice or submit an answer. Use <kbd>Space</kbd> to toggle a multi-select choice.</dd>
                   </div>
+                  <div>
+                    <dt><kbd>d</kbd></dt>
+                    <dd>Mark the selected session Done or reopen it. Inactive while typing or answering.</dd>
+                  </div>
                 </dl>
               </div>
             </details>
@@ -436,6 +440,8 @@
       </form>
     </dialog>
 
+    <div class="session-action-feedback" id="session-action-feedback"
+         role="status" aria-live="polite" hidden></div>
     <footer class="dashboard-footer">
       <div class="theme-controls">
         <label for="theme-select">Theme</label>

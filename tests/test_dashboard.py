@@ -1948,7 +1948,7 @@ class TestHistoryEndpoints(ServiceTestCase):
         self.assertEqual([row["id"] for row in payload["items"]], ["ses_work"])
         _, payload = self.get_json("/api/history/sessions?limit=2&offset=1")
         self.assertEqual(payload["total"], 3)
-        self.assertEqual([row["id"] for row in payload["items"]], ["ses_fail", "ses_work"])
+        self.assertEqual([row["id"] for row in payload["items"]], ["ses_done", "ses_fail"])
 
     def test_notification_history(self):
         _, payload = self.get_json("/api/history/notifications?kind=question")
@@ -2025,6 +2025,70 @@ class TestHistoryEndpoints(ServiceTestCase):
         _, history = self.get_json("/api/history/sessions")
         hist_row = next(r for r in history["items"] if r["id"] == "ses_done")
         self.assertIn("viewed_ms", hist_row)
+
+    def test_session_done_endpoint_persists_override_and_reopen(self):
+        self.state.update(
+            "opencode",
+            {
+                "connected": True,
+                "sessions": [
+                    {
+                        "id": "ses_done",
+                        "title": "Done session",
+                        "status": "completed",
+                        "updated": 4000,
+                    }
+                ],
+            },
+        )
+        request = urllib.request.Request(
+            self.base + "/api/opencode/session/ses_done/done",
+            method="POST",
+            data=json.dumps({"done": True}).encode(),
+            headers={"Cookie": self.cookie, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertTrue(json.loads(response.read())["done"])
+
+        _, summary = self.get_json("/api/summary")
+        row = next(item for item in summary["opencode"]["sessions"] if item["id"] == "ses_done")
+        self.assertEqual(row["done_state"], 1)
+        _, history = self.get_json("/api/history/sessions")
+        hist_row = next(item for item in history["items"] if item["id"] == "ses_done")
+        self.assertEqual(hist_row["done_state"], 1)
+        self.assertTrue(hist_row["is_done"])
+
+        request = urllib.request.Request(
+            self.base + "/api/opencode/session/ses_done/done",
+            method="POST",
+            data=json.dumps({"done": False}).encode(),
+            headers={"Cookie": self.cookie, "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertFalse(json.loads(response.read())["done"])
+        _, summary = self.get_json("/api/summary")
+        row = next(item for item in summary["opencode"]["sessions"] if item["id"] == "ses_done")
+        self.assertEqual(row["done_state"], 0)
+        _, history = self.get_json("/api/history/sessions")
+        hist_row = next(item for item in history["items"] if item["id"] == "ses_done")
+        self.assertFalse(hist_row["is_done"])
+
+    def test_session_done_endpoint_validates_payload_and_session(self):
+        for path, payload in (
+            ("/api/opencode/session/ses_done/done", {"done": "yes"}),
+            ("/api/opencode/session/not%20valid/done", {"done": True}),
+        ):
+            request = urllib.request.Request(
+                self.base + path,
+                method="POST",
+                data=json.dumps(payload).encode(),
+                headers={"Cookie": self.cookie, "Content-Type": "application/json"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertIn(raised.exception.code, {400, 404})
+            raised.exception.close()
 
     def test_mark_session_viewed_rejects_unknown_ids(self):
         request = urllib.request.Request(
@@ -3799,6 +3863,40 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn(".notes li.viewed .ntext", css)
         self.assertIn(".notes li.viewed .form-status", css)
         self.assertIn("color: var(--aged);", css)
+
+    def test_session_done_grouping_shortcut_drag_and_draft_indicator(self):
+        _, js, _ = self.get("/app.js")
+        for expected in (
+            "SESSION_DONE_AFTER_MS = 24 * 60 * 60 * 1000",
+            "function isSessionDone(s)",
+            'label: "Questions"',
+            'label: "Completed · not viewed"',
+            'label: "Working"',
+            'label: "Completed · viewed"',
+            'label: "Done / older"',
+            "function sessionGroupKey(s)",
+            "function initializeSessionDoneInteractions()",
+            "touchSessionDrag",
+            "doneShortcutShouldFire",
+            "function updateSessionDraftIndicator",
+            "✎ Draft",
+            "sessionDoneEndpoint",
+        ):
+            self.assertIn(expected, js)
+        self.assertIn("data-session-done-toggle", js)
+        self.assertIn("event.preventDefault();\n      event.stopPropagation();", js)
+        _, body, _ = self.get("/")
+        self.assertIn("<kbd>d</kbd>", body)
+        self.assertIn("Mark the selected session Done or reopen it", body)
+        _, css, _ = self.get("/style.css")
+        for expected in (
+            ".session-done-toggle",
+            '.session-dragging li.session-group-rule[data-drop-group="done"]',
+            ".session-draft-indicator",
+            ".session-action-feedback",
+            "@media (hover: none)",
+        ):
+            self.assertIn(expected, css)
 
     def test_compact_view_toggle_and_session_cards(self):
         """The compact view for short, wide touch displays: a floating toggle,
