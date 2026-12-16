@@ -816,6 +816,16 @@ ul.sessions, ul.notes {
   outline-offset: -2px;
 }
 
+.session-done-toggle--above-done {
+  --session-toggle-mark: #16a34a;
+  --session-toggle-bg: #dcfce7;
+}
+
+.session-done-toggle--below-done {
+  --session-toggle-mark: #2563eb;
+  --session-toggle-bg: #dbeafe;
+}
+
 .session-done-toggle {
   position: absolute;
   z-index: 1;
@@ -829,7 +839,7 @@ ul.sessions, ul.notes {
   padding: 2px;
   border: 1px solid transparent;
   border-radius: 5px;
-  background: transparent;
+  background: var(--session-toggle-bg);
   color: var(--dim);
   opacity: 0;
   pointer-events: none;
@@ -846,11 +856,14 @@ ul.sessions, ul.notes {
   stroke-linejoin: round;
 }
 
-.session-done-toggle .done-check { stroke-width: 2; }
+.session-done-toggle .done-check {
+  stroke: var(--session-toggle-mark);
+  stroke-width: 2;
+}
 
 .session-done-toggle [data-direction="up"] .done-chevron-up,
 .session-done-toggle [data-direction="down"] .done-chevron-down {
-  stroke: var(--accent);
+  stroke: var(--session-toggle-mark);
   stroke-width: 2.75;
 }
 
@@ -864,12 +877,11 @@ ul.sessions, ul.notes {
 }
 
 .session-done-toggle:hover {
-  color: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--session-toggle-mark);
 }
 
 .session-done-toggle:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--session-toggle-mark);
   outline-offset: 2px;
   opacity: 1;
   pointer-events: auto;

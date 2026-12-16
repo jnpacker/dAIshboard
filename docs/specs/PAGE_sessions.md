@@ -57,10 +57,12 @@ session-opening behavior.
 - Mouse users can start a drag anywhere on a session row and drop it on Done or
   the active rows to mark Done or reopen it. A Done-only page shows a reopen
   target during drag. The far-right button stacks an up chevron, checkmark, and
-  down chevron. It emphasizes down for Mark done and up for Reopen, appears on
-  row hover or keyboard focus, and has a 42 px touch target. Touch users use a
-  450 ms long press, then drag; ordinary taps and vertical scrolling remain
-  session navigation.
+  down chevron. The chevrons are larger than the unchanged checkmark. Above the
+  Done boundary, the control uses a green checkmark on a pastel-green button;
+  below it, the checkmark is blue on a pastel-blue button. It emphasizes down
+  for Mark done and up for Reopen, appears on row hover or keyboard focus, and
+  has a 42 px touch target. Touch users use a 450 ms long press, then drag;
+  ordinary taps and vertical scrolling remain session navigation.
   A drag movement is swallowed so it cannot accidentally activate the row.
 - The action button and **d** shortcut provide non-drag alternatives. The
   shortcut toggles the selected/focused session and is inactive while typing,
