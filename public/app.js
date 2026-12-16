@@ -1216,11 +1216,13 @@ function renderTranscriptComposer(t) {
   const modelDefault = $("transcript-model-default");
   const modelMenuStatus = $("transcript-model-menu-status");
   const textarea = $("transcript-prompt");
+  const resizeHandle = $("transcript-prompt-resize");
   const send = $("transcript-send");
   const compact = $("transcript-compact");
   if (
     !agentToggle || !agentLabel || !agentMenu || !modelToggle || !modelLabel ||
-    !modelMenu || !modelDefault || !modelMenuStatus || !textarea || !send || !compact
+    !modelMenu || !modelDefault || !modelMenuStatus || !textarea || !resizeHandle ||
+    !send || !compact
   ) return;
 
   const selectedAgent = t.agents.find(
@@ -1289,6 +1291,8 @@ function renderTranscriptComposer(t) {
   const uncertainSend = Boolean(t.sendAttempt && t.sendAttempt.uncertain);
   const canRetryUnchanged = !uncertainSend || transcriptDraftMatchesAttempt(t, t.sendAttempt);
   textarea.disabled = uncertainSend;
+  resizeHandle.disabled = textarea.disabled;
+  updateTranscriptPromptResizeValue();
   renderTranscriptSendLabel(t);
   send.disabled =
     t.agentLoading || Boolean(t.agentError) || Boolean(t.modelSyncError) ||
@@ -1309,6 +1313,144 @@ function renderTranscriptComposer(t) {
   renderTranscriptActivity(t);
   if (t.agentMenuOpen) positionTranscriptChoiceMenu("agent");
   if (t.modelMenuOpen) positionTranscriptChoiceMenu("model");
+}
+
+function transcriptPromptResizeBounds(textarea) {
+  const style = window.getComputedStyle(textarea);
+  const minHeight = Number.parseFloat(style.minHeight);
+  const maxHeight = Number.parseFloat(style.maxHeight);
+  const safeMin = Number.isFinite(minHeight) ? minHeight : 58;
+  return {
+    minHeight: safeMin,
+    maxHeight: Number.isFinite(maxHeight) ? Math.max(safeMin, maxHeight) : 320,
+  };
+}
+
+function clampTranscriptPromptHeight(height, minHeight, maxHeight) {
+  return Math.min(Math.max(height, minHeight), Math.max(minHeight, maxHeight));
+}
+
+function transcriptPromptHeightAfterDrag(startHeight, startY, currentY, minHeight, maxHeight) {
+  return clampTranscriptPromptHeight(
+    startHeight + startY - currentY,
+    minHeight,
+    maxHeight,
+  );
+}
+
+function updateTranscriptPromptResizeValue(clampCurrent = false) {
+  const textarea = $("transcript-prompt");
+  const handle = $("transcript-prompt-resize");
+  if (!textarea || !handle) return;
+
+  const { minHeight, maxHeight } = transcriptPromptResizeBounds(textarea);
+  handle.setAttribute("aria-valuemin", String(Math.round(minHeight)));
+  handle.setAttribute("aria-valuemax", String(Math.round(maxHeight)));
+
+  const currentHeight = textarea.getBoundingClientRect().height;
+  if (currentHeight <= 0) return;
+  const height = clampTranscriptPromptHeight(currentHeight, minHeight, maxHeight);
+  if (clampCurrent && Math.abs(height - currentHeight) > 1) {
+    textarea.style.height = `${Math.round(height)}px`;
+  }
+  const value = Math.round(height);
+  handle.setAttribute("aria-valuenow", String(value));
+  handle.setAttribute("aria-valuetext", `${value} pixels high`);
+}
+
+function setTranscriptPromptHeight(height) {
+  const textarea = $("transcript-prompt");
+  if (!textarea) return;
+  const { minHeight, maxHeight } = transcriptPromptResizeBounds(textarea);
+  const value = Math.round(
+    clampTranscriptPromptHeight(height, minHeight, maxHeight),
+  );
+  textarea.style.height = `${value}px`;
+  updateTranscriptPromptResizeValue();
+}
+
+function initializeTranscriptPromptResize() {
+  const textarea = $("transcript-prompt");
+  const handle = $("transcript-prompt-resize");
+  if (!textarea || !handle || handle.dataset.resizeInitialized === "true") return;
+  handle.dataset.resizeInitialized = "true";
+
+  let drag = null;
+  const stopDragging = (event) => {
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+    drag = null;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", stopDragging);
+    window.removeEventListener("pointercancel", stopDragging);
+  };
+  const onPointerMove = (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    event.preventDefault();
+    const { minHeight, maxHeight } = transcriptPromptResizeBounds(textarea);
+    setTranscriptPromptHeight(
+      transcriptPromptHeightAfterDrag(
+        drag.startHeight,
+        drag.startY,
+        event.clientY,
+        minHeight,
+        maxHeight,
+      ),
+    );
+  };
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (handle.disabled || !event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    handle.focus({ preventScroll: true });
+    drag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startHeight: textarea.getBoundingClientRect().height,
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", stopDragging);
+    window.addEventListener("pointercancel", stopDragging);
+  });
+
+  handle.addEventListener("keydown", (event) => {
+    if (handle.disabled) return;
+    const { minHeight, maxHeight } = transcriptPromptResizeBounds(textarea);
+    const currentHeight = textarea.getBoundingClientRect().height;
+    let nextHeight;
+    switch (event.key) {
+      case "ArrowUp":
+        nextHeight = currentHeight + 16;
+        break;
+      case "ArrowDown":
+        nextHeight = currentHeight - 16;
+        break;
+      case "PageUp":
+        nextHeight = currentHeight + 64;
+        break;
+      case "PageDown":
+        nextHeight = currentHeight - 64;
+        break;
+      case "Home":
+        nextHeight = minHeight;
+        break;
+      case "End":
+        nextHeight = maxHeight;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    setTranscriptPromptHeight(nextHeight);
+  });
+
+  updateTranscriptPromptResizeValue(true);
+  window.addEventListener("resize", () => updateTranscriptPromptResizeValue(true));
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener(
+      "resize",
+      () => updateTranscriptPromptResizeValue(true),
+    );
+  }
 }
 
 function renderTranscriptSendLabel(t) {
@@ -5275,6 +5417,7 @@ function initializeViewToggle() {
   $("view-toggle").addEventListener("click", () => applyViewMode(!compactView));
 }
 
+initializeTranscriptPromptResize();
 tick();
 setInterval(tick, POLL_MS);
 setInterval(updateClock, 1000);
