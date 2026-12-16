@@ -87,6 +87,11 @@
           reopenDone.classList.contains("session-done-toggle--below-done") &&
           getComputedStyle(reopenDone).backgroundColor === "rgb(219, 234, 254)" &&
           color(reopenDone, ".done-check") === "rgb(37, 99, 235)");
+        check(`${layout}: emphasized chevrons stay neutral and distinct from the colored checkmark`,
+          color(markDone, ".done-chevron-down") === "rgb(51, 65, 85)" &&
+          color(reopenDone, ".done-chevron-up") === "rgb(51, 65, 85)" &&
+          color(markDone, ".done-chevron-down") !== color(markDone, ".done-check") &&
+          color(reopenDone, ".done-chevron-up") !== color(reopenDone, ".done-check"));
         const ageMarker = fixture.querySelector(".session-age-rule > span");
         check(`${layout}: age markers accept a Done drop`, sessionDropTarget(fixture, ageMarker).done);
         check(`${layout}: action-required and unviewed completion rows say why they are prominent`,

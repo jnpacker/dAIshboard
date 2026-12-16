@@ -3901,6 +3901,7 @@ class TestDashboardServer(unittest.TestCase):
             "--session-toggle-bg: #dcfce7",
             "--session-toggle-mark: #2563eb",
             "--session-toggle-bg: #dbeafe",
+            "--session-toggle-chevron-active: #334155",
             ".sessions:not(.session-dragging) li.reopen-drop-empty",
             '.session-dragging li.session-group-rule[data-drop-group="done"]',
             ".session-draft-indicator",
@@ -3912,6 +3913,7 @@ class TestDashboardServer(unittest.TestCase):
         self.assertIn("markDownBounds.width >= 12", fixture)
         self.assertIn("rgb(220, 252, 231)", fixture)
         self.assertIn("rgb(219, 234, 254)", fixture)
+        self.assertIn("rgb(51, 65, 85)", fixture)
 
     def test_compact_view_toggle_and_session_cards(self):
         """The compact view for short, wide touch displays: a floating toggle,
