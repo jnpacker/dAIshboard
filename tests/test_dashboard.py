@@ -1149,6 +1149,14 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
     transcript_models: ClassVar[list] = []
     agent_queries: ClassVar[list] = []
     model_queries: ClassVar[list] = []
+    # Cold-location simulation: /api/agent serves an empty list until
+    # GET /api/location resolves the location (OpenCode registers lazily).
+    agent_gets: ClassVar[int] = 0
+    agent_list_sequence: ClassVar[list] = []
+    agents_empty_until_location: ClassVar[bool] = False
+    location_queries: ClassVar[list] = []
+    location_status: ClassVar[int] = 200
+    location_resolved: ClassVar[bool] = False
     posted_prompt: ClassVar[object] = None
     switched_agent: ClassVar[object] = None
     switched_model: ClassVar[object] = None
@@ -1159,6 +1167,7 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
         "data": {"id": "ses_created", "title": "New session"}
     }
     create_session_status: ClassVar[int] = 201
+    create_session_calls: ClassVar[int] = 0
 
     def log_message(self, *args):
         pass
@@ -1244,7 +1253,28 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/agent":
             self.__class__.agent_queries.append(query)
-            self._reply({"location": {}, "data": self.transcript_agents or OC_AGENTS_SAMPLE})
+            agents = self.transcript_agents or OC_AGENTS_SAMPLE
+            if self.agents_empty_until_location and not self.location_resolved:
+                agents = []
+            elif self.agent_list_sequence:
+                agents = self.agent_list_sequence[
+                    min(self.agent_gets, len(self.agent_list_sequence) - 1)
+                ]
+            self.__class__.agent_gets += 1
+            self._reply({"location": {}, "data": agents})
+            return
+        if parsed.path == "/api/location":
+            self.__class__.location_queries.append(query)
+            if self.location_status != 200:
+                self._reply({"error": "location unavailable"}, self.location_status)
+                return
+            self.__class__.location_resolved = True
+            self._reply(
+                {
+                    "directory": query.get("location[directory]", [""])[0],
+                    "project": None,
+                }
+            )
             return
         if parsed.path == "/api/model":
             self.__class__.model_queries.append(query)
@@ -1321,6 +1351,7 @@ class FakeOpenCodeHandler(BaseHTTPRequestHandler):
                 self._reply({"data": {"ok": True}})
             return
         if parsed.path == "/api/session":
+            self.__class__.create_session_calls += 1
             length = int(self.headers.get("Content-Length", "0"))
             self.__class__.created_session_payload = json.loads(self.rfile.read(length))
             self._reply(self.create_session_response, self.create_session_status)
@@ -3155,6 +3186,155 @@ class TestOpenCodeSessionEndpoints(ServiceTestCase):
             {"id": "build", "name": "Build", "mode": "primary", "hidden": False}
         ]
         FakeOpenCodeHandler.created_session_payload = None
+        posts_before = FakeOpenCodeHandler.create_session_calls
+        agent_gets_before = FakeOpenCodeHandler.agent_gets
+        try:
+            request = urllib.request.Request(
+                self.dashboard_base + "/api/opencode/session",
+                data=json.dumps({"directory": str(self.workspace_repo.resolve())}).encode(),
+                headers={"Content-Type": "application/json", "Cookie": self.cookie},
+                method="POST",
+            )
+            with (
+                patch.object(server, "AGENT_LOOKUP_RETRY_SECONDS", 0),
+                self.assertRaises(urllib.error.HTTPError) as ctx,
+            ):
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(ctx.exception.code, 409)
+            self.assertEqual(
+                json.loads(ctx.exception.read()),
+                {"error": "This project does not have an available Plan agent."},
+            )
+            ctx.exception.close()
+            self.assertIsNone(FakeOpenCodeHandler.created_session_payload)
+            # The read-only listing is retried the full budget before the 409,
+            # and the session-creation POST is never sent.
+            self.assertEqual(
+                FakeOpenCodeHandler.agent_gets - agent_gets_before,
+                server.AGENT_LOOKUP_ATTEMPTS,
+            )
+            self.assertEqual(FakeOpenCodeHandler.create_session_calls, posts_before)
+        finally:
+            FakeOpenCodeHandler.transcript_agents = previous_agents
+
+    def test_create_session_warms_cold_location_before_listing_agents(self):
+        """First New-session attempt succeeds even for a cold location.
+
+        OpenCode registers a directory's location lazily: /api/agent returns
+        an empty list until GET /api/location resolves the location. The
+        create-session flow warms the location first, so one attempt is
+        enough and the agent listing runs exactly once.
+        """
+        saved = (
+            FakeOpenCodeHandler.agents_empty_until_location,
+            FakeOpenCodeHandler.location_resolved,
+            FakeOpenCodeHandler.location_queries,
+            FakeOpenCodeHandler.agent_gets,
+            FakeOpenCodeHandler.create_session_calls,
+            FakeOpenCodeHandler.created_session_payload,
+        )
+        FakeOpenCodeHandler.agents_empty_until_location = True
+        FakeOpenCodeHandler.location_resolved = False
+        FakeOpenCodeHandler.location_queries = []
+        FakeOpenCodeHandler.agent_gets = 0
+        FakeOpenCodeHandler.create_session_calls = 0
+        FakeOpenCodeHandler.created_session_payload = None
+        try:
+            status, payload = self.post_json(
+                "/api/opencode/session", {"directory": str(self.workspace_repo.resolve())}
+            )
+            self.assertEqual(status, 201)
+            self.assertEqual(payload["session_id"], "ses_created")
+            self.assertEqual(payload["agent"], "plan")
+            self.assertEqual(len(FakeOpenCodeHandler.location_queries), 1)
+            self.assertEqual(FakeOpenCodeHandler.agent_gets, 1)
+            self.assertEqual(FakeOpenCodeHandler.create_session_calls, 1)
+        finally:
+            (
+                FakeOpenCodeHandler.agents_empty_until_location,
+                FakeOpenCodeHandler.location_resolved,
+                FakeOpenCodeHandler.location_queries,
+                FakeOpenCodeHandler.agent_gets,
+                FakeOpenCodeHandler.create_session_calls,
+                FakeOpenCodeHandler.created_session_payload,
+            ) = saved
+
+    def test_create_session_retries_agent_listing_until_plan_agent_appears(self):
+        """A slow location load still creates the session on one attempt.
+
+        The first agent listing comes back empty and the second carries the
+        Plan agent; the bounded read-only retry finds it without the user
+        resubmitting, and the session POST happens exactly once.
+        """
+        agents = [{"id": "plan", "name": "Plan", "mode": "primary", "hidden": False}]
+        saved = (
+            FakeOpenCodeHandler.agent_list_sequence,
+            FakeOpenCodeHandler.agent_gets,
+            FakeOpenCodeHandler.create_session_calls,
+            FakeOpenCodeHandler.created_session_payload,
+        )
+        FakeOpenCodeHandler.agent_list_sequence = [[], agents]
+        FakeOpenCodeHandler.agent_gets = 0
+        FakeOpenCodeHandler.create_session_calls = 0
+        FakeOpenCodeHandler.created_session_payload = None
+        try:
+            with patch.object(server, "AGENT_LOOKUP_RETRY_SECONDS", 0):
+                status, payload = self.post_json(
+                    "/api/opencode/session", {"directory": str(self.workspace_repo.resolve())}
+                )
+            self.assertEqual(status, 201)
+            self.assertEqual(payload["agent"], "plan")
+            self.assertEqual(FakeOpenCodeHandler.agent_gets, 2)
+            self.assertEqual(FakeOpenCodeHandler.create_session_calls, 1)
+            self.assertEqual(
+                FakeOpenCodeHandler.created_session_payload,
+                {"location": {"directory": str(self.workspace_repo.resolve())}, "agent": "plan"},
+            )
+        finally:
+            (
+                FakeOpenCodeHandler.agent_list_sequence,
+                FakeOpenCodeHandler.agent_gets,
+                FakeOpenCodeHandler.create_session_calls,
+                FakeOpenCodeHandler.created_session_payload,
+            ) = saved
+
+    def test_create_session_treats_unresolvable_location_as_nonfatal(self):
+        """A 404 from the location warm-up falls through to the agent lookup."""
+        saved = (
+            FakeOpenCodeHandler.location_status,
+            FakeOpenCodeHandler.location_queries,
+            FakeOpenCodeHandler.create_session_calls,
+        )
+        FakeOpenCodeHandler.location_status = 404
+        FakeOpenCodeHandler.location_queries = []
+        posts_before = FakeOpenCodeHandler.create_session_calls
+        try:
+            status, payload = self.post_json(
+                "/api/opencode/session", {"directory": str(self.workspace_repo.resolve())}
+            )
+            self.assertEqual(status, 201)
+            self.assertEqual(payload["session_id"], "ses_created")
+            self.assertEqual(len(FakeOpenCodeHandler.location_queries), 1)
+            self.assertEqual(FakeOpenCodeHandler.create_session_calls, posts_before + 1)
+        finally:
+            (
+                FakeOpenCodeHandler.location_status,
+                FakeOpenCodeHandler.location_queries,
+                FakeOpenCodeHandler.create_session_calls,
+            ) = saved
+
+    def test_create_session_reports_location_warmup_failure(self):
+        """A hard warm-up failure surfaces the load-agents error, no POST."""
+        saved = (
+            FakeOpenCodeHandler.location_status,
+            FakeOpenCodeHandler.agent_gets,
+            FakeOpenCodeHandler.create_session_calls,
+            FakeOpenCodeHandler.created_session_payload,
+        )
+        FakeOpenCodeHandler.location_status = 500
+        agent_gets_before = FakeOpenCodeHandler.agent_gets
+        posts_before = FakeOpenCodeHandler.create_session_calls
+        FakeOpenCodeHandler.created_session_payload = None
         try:
             request = urllib.request.Request(
                 self.dashboard_base + "/api/opencode/session",
@@ -3164,15 +3344,22 @@ class TestOpenCodeSessionEndpoints(ServiceTestCase):
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(request, timeout=5)
-            self.assertEqual(ctx.exception.code, 409)
+            self.assertEqual(ctx.exception.code, 502)
             self.assertEqual(
                 json.loads(ctx.exception.read()),
-                {"error": "This project does not have an available Plan agent."},
+                {"error": "Could not load agents for this project."},
             )
             ctx.exception.close()
+            self.assertEqual(FakeOpenCodeHandler.agent_gets, agent_gets_before)
+            self.assertEqual(FakeOpenCodeHandler.create_session_calls, posts_before)
             self.assertIsNone(FakeOpenCodeHandler.created_session_payload)
         finally:
-            FakeOpenCodeHandler.transcript_agents = previous_agents
+            (
+                FakeOpenCodeHandler.location_status,
+                FakeOpenCodeHandler.agent_gets,
+                FakeOpenCodeHandler.create_session_calls,
+                FakeOpenCodeHandler.created_session_payload,
+            ) = saved
 
     def test_create_session_rejects_arbitrary_and_noncanonical_paths(self):
         for directory in (

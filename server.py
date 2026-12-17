@@ -116,6 +116,11 @@ MAX_NOTIFICATIONS = 50
 MAX_SESSION_ROWS = 14
 MAX_FORM_REPLY_BYTES = 1024 * 1024
 MAX_PROJECT_REQUEST_BYTES = 4096
+# New-session agent lookup: OpenCode registers a project location lazily, and
+# the first agent listing for a cold location comes back empty. The location
+# warm-up plus this bounded read-only retry hides that startup race.
+AGENT_LOOKUP_ATTEMPTS = 3
+AGENT_LOOKUP_RETRY_SECONDS = 0.25
 MAX_TRANSCRIPT_PROMPT_BYTES = 64 * 1024
 MAX_TRANSCRIPT_ACTION_BYTES = 14 * 1024 * 1024
 MAX_TRANSCRIPT_IMAGE_BYTES = 5 * 1024 * 1024
@@ -425,6 +430,23 @@ def unwrap_page(payload):
     if isinstance(payload, list):
         return payload, None
     return [], None
+
+
+def find_plan_agent(available_agents):
+    """Pick the eligible Plan agent from an OpenCode agent listing."""
+    return next(
+        (
+            agent
+            for agent in (available_agents if isinstance(available_agents, list) else [])
+            if isinstance(agent, dict)
+            and isinstance(agent.get("id"), str)
+            and isinstance(agent.get("name"), str)
+            and not agent.get("hidden", False)
+            and agent.get("mode") in (None, "primary", "all")
+            and (agent["id"].casefold() == "plan" or agent["name"].casefold() == "plan")
+        ),
+        None,
+    )
 
 
 # Retryable failures treated by collectors as "remote endpoint unavailable".
@@ -1690,6 +1712,31 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 {"projects": projects, "connected": connected, "error": error},
             )
 
+        def _warm_opencode_location(self, url: str, password: str, location_query: str) -> bool:
+            """Resolve the project location before listing its agents.
+
+            OpenCode registers a directory's location lazily: the first
+            /api/agent call for a cold location returns an empty list, so a
+            first New-session attempt would report a missing Plan agent.
+            GET /api/location resolves the location first; a 404 is not an
+            error here — the agent lookup still runs and decides.
+            """
+            try:
+                unwrap(
+                    opencode_api_request(f"{url}/api/location?{location_query}", password, "GET")
+                )
+            except urllib.error.HTTPError as exc:
+                status_code = exc.code
+                exc.close()
+                if status_code == 404:
+                    return True
+                self._send_json(502, {"error": "Could not load agents for this project."})
+                return False
+            except NETWORK_ERRORS:
+                self._send_json(502, {"error": "Could not reach OpenCode to load agents."})
+                return False
+            return True
+
         def _create_session(self) -> None:
             directory = self._read_project_directory()
             if directory is None:
@@ -1712,31 +1759,27 @@ def make_handler(state: State, store: DashboardStore = None, auth: AuthManager =
                 )
                 return
 
-            agent_query = urllib.parse.urlencode({"location[directory]": directory})
-            try:
-                available_agents = unwrap(
-                    opencode_api_request(f"{url}/api/agent?{agent_query}", password, "GET")
-                )
-            except urllib.error.HTTPError as exc:
-                exc.close()
-                self._send_json(502, {"error": "Could not load agents for this project."})
+            location_query = urllib.parse.urlencode({"location[directory]": directory})
+            if not self._warm_opencode_location(url, password, location_query):
                 return
-            except NETWORK_ERRORS:
-                self._send_json(502, {"error": "Could not reach OpenCode to load agents."})
-                return
-            plan_agent = next(
-                (
-                    agent
-                    for agent in (available_agents if isinstance(available_agents, list) else [])
-                    if isinstance(agent, dict)
-                    and isinstance(agent.get("id"), str)
-                    and isinstance(agent.get("name"), str)
-                    and not agent.get("hidden", False)
-                    and agent.get("mode") in (None, "primary", "all")
-                    and (agent["id"].casefold() == "plan" or agent["name"].casefold() == "plan")
-                ),
-                None,
-            )
+            plan_agent = None
+            for attempt in range(AGENT_LOOKUP_ATTEMPTS):
+                try:
+                    available_agents = unwrap(
+                        opencode_api_request(f"{url}/api/agent?{location_query}", password, "GET")
+                    )
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    self._send_json(502, {"error": "Could not load agents for this project."})
+                    return
+                except NETWORK_ERRORS:
+                    self._send_json(502, {"error": "Could not reach OpenCode to load agents."})
+                    return
+                plan_agent = find_plan_agent(available_agents)
+                if plan_agent is not None:
+                    break
+                if attempt + 1 < AGENT_LOOKUP_ATTEMPTS:
+                    time.sleep(AGENT_LOOKUP_RETRY_SECONDS)
             if plan_agent is None:
                 self._send_json(
                     409,
