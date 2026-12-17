@@ -130,7 +130,11 @@ without leaving the dashboard.
   restores its previously open transcript, or the compact entry view if there
   was no transcript.
 - The shared New session action creates the session with the Plan agent selected
-  from OpenCode's project-scoped agent list. In compact view it opens the
+  from OpenCode's project-scoped agent list. The lookup resolves the project
+  location first — OpenCode registers locations lazily and would otherwise
+  serve an empty agent list on a cold project — and retries the read-only
+  agent listing briefly, so the first attempt succeeds without a resubmit. In
+  compact view it opens the
   session in the inline conversation workspace; in full view it opens a new
   tab. If no eligible Plan agent is configured for the selected project,
   creation fails with an explanatory error rather than silently using another
@@ -203,7 +207,7 @@ are never returned to the browser.
 | `POST /api/opencode/session/{sessionID}/model` | `POST /api/session/{sessionID}/model` | Accepts only `{model: {id, providerID, variant?}}`; strings are bounded and control characters are rejected. Returns `{ok: true}` after upstream success. |
 | `POST /api/opencode/session/{sessionID}/prompt` | `POST /api/session/{sessionID}/prompt` | Accepts `{id, text}` and optional `files` with up to four inline PNG/JPEG/WebP data URLs. Text is limited to 64 KiB; each image is limited to 5 MiB and aggregate image bytes to 10 MiB. ID must match `msg_…`. Forwards `delivery: "queue"` and returns `{ok: true}` without echoing prompt content. |
 | `POST /api/opencode/session/{sessionID}/compact` | `POST /api/session/{sessionID}/compact` | Accepts only `{id}` with a `msg_…` retry ID. Forwards `delivery: "steer"` and returns `{ok: true}` once accepted. |
-| `POST /api/opencode/session` | `GET /api/agent?location[directory]=…`, then `POST /api/session` | Creates the validated project session with the configured eligible Plan agent. Returns `409` if no Plan agent is available; it never silently falls back to another agent. |
+| `POST /api/opencode/session` | `GET /api/location?location[directory]=…` (warm-up), then `GET /api/agent?location[directory]=…` (bounded read-only retry), then `POST /api/session` | Creates the validated project session with the configured eligible Plan agent. The warm-up resolves the project location first because OpenCode registers locations lazily and otherwise serves an empty agent list for a cold location; the session-creation POST is never retried. Returns `409` if no Plan agent is available; it never silently falls back to another agent. |
 
 The existing `GET /api/opencode/session/{sessionID}/messages` remains a
 read-only, cursor-paginated history proxy. Message content, drafts, and

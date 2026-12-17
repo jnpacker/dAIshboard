@@ -590,7 +590,7 @@ so switching between worktrees keeps one shared history.
 
 | Source        | Endpoints / files                                                     |
 | ------------- | --------------------------------------------------------------------- |
-| OpenCode      | `GET /api/info`, `/api/project`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/agent`, `/api/model`, `/api/permission/request`, `/api/session/{id}/message` (paginated, usage metadata only), per-session form routes, SSE `/api/event`; `POST /api/session` creates a session at a selected location with the Plan agent |
+| OpenCode      | `GET /api/info`, `/api/project`, `/api/session` (paginated for the full backfill), `/api/session/active`, `/api/location`, `/api/agent`, `/api/model`, `/api/permission/request`, `/api/session/{id}/message` (paginated, usage metadata only), per-session form routes, SSE `/api/event`; `POST /api/session` creates a session at a selected location with the Plan agent |
 | llama.cpp     | `GET /health`, `GET /slots`, `GET /props` (no `--metrics` needed)     |
 | CPU / RAM     | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`                        |
 | GPUs          | `nvidia-smi --query-gpu=index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw` |
