@@ -72,8 +72,10 @@ session-opening behavior.
 - The action button and **d** shortcut provide non-drag alternatives. The
   shortcut toggles the selected/focused session and is inactive while typing,
   composing, answering a question, or using a dialog or agent/model menu.
-  Feedback announces the change and offers Undo. The action button remains
-  visible on touch devices and has an accessible action-specific name.
+  Feedback announces the change and offers Undo; the feedback toast floats
+  above the bottom-right view toggle and above the phone navigation bar so the
+  Undo control stays clear. The action button remains visible on touch
+  devices and has an accessible action-specific name.
 - A pencil **Draft** marker appears beside a session title when its unsent
   composer contains text or images. It updates as drafts change and disappears
   when the submitted draft is cleared or the user removes the remaining draft.

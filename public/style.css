@@ -1145,11 +1145,14 @@ ul.sessions, ul.notes {
 
 .session-card.dragging { opacity: 0.35; }
 
+/* The toast hovers above the floating view toggle pinned to the bottom-right
+   corner (16px offset + 42px button + 8px gap) so its Undo control stays
+   readable instead of hiding beneath the toggle. */
 .session-action-feedback {
   position: fixed;
   z-index: 20;
   right: 14px;
-  bottom: 14px;
+  bottom: 66px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -3499,6 +3502,14 @@ body.mobile-compact .view-toggle {
   inset: 6px auto auto 8px;
   width: 44px;
   height: 44px;
+}
+
+/* On phones the toggle moves to the top-left, but the bottom navigation bar
+   claims the bottom edge: lift the toast above the bar and its safe area. */
+body.mobile-compact .session-action-feedback {
+  right: 8px;
+  bottom: calc(56px + env(safe-area-inset-bottom));
+  max-width: calc(100vw - 16px);
 }
 
 body.mobile-compact .compact-grid {

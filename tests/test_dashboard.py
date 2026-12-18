@@ -4493,6 +4493,14 @@ class TestDashboardServer(unittest.TestCase):
             '.view-toggle[aria-pressed="true"] .toggle-line-1 { transform: none; }',
             css,
         )
+        # The session action toast floats above the view toggle in their
+        # shared bottom-right corner and above the phone navigation bar.
+        self.assertIn("bottom: 66px", css)
+        self.assertIn("body.mobile-compact .session-action-feedback", css)
+        self.assertIn(
+            "bottom: calc(56px + env(safe-area-inset-bottom));",
+            css,
+        )
         # The transcript reuses the two-thirds workspace and scrolls inside
         # the left pane.
         self.assertIn(
